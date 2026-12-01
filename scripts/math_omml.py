@@ -387,6 +387,7 @@ def align_cases_left(mathml_root, omml, stats: dict | None = None) -> int:
         stats["cases_aligned"] = stats.get("cases_aligned", 0) + changed
     return changed
 
+
 def wrap_leading_unary_in_delim(mathml_root, stats: dict | None = None) -> int:
     r"""把定界组里「组首一元正负号 + 紧随其后的那一项」包成一个 mrow。
 
@@ -496,6 +497,7 @@ def wrap_leading_unary_in_delim(mathml_root, stats: dict | None = None) -> int:
     if stats is not None:
         stats["delim_wraps"] = stats.get("delim_wraps", 0) + wrapped
     return wrapped
+
 
 def find_xslt() -> Path:
     """定位 MML2OMML.XSL。"""
@@ -1233,6 +1235,7 @@ def failure_message_text(exc) -> str:
     当场失配，属 schema 变更 —— 所以单独一支，把「不带前缀」钉成显式契约。
     """
     return _truncate_failure_text(str(exc))
+
 
 def latex_to_omml_safe(latex: str, display: bool = False,
                        raw_spacing: bool = False, stats: dict | None = None):

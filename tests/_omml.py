@@ -102,9 +102,6 @@ def omml_available() -> bool:
     return omml_unavailable_reason() is None
 
 
-def _evaluate() -> bool:
-    return omml_available()
-
 
 # ⚠️ 这里必须**调用** `omml_available()`，不能只传函数名。
 # `pytest.mark.skipif(not omml_available, ...)` 里 `omml_available` 是函数对象、

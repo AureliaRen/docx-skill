@@ -230,8 +230,9 @@ MATH_FONT="楷体"   python scripts/docx_mathify.py in.docx -o out.docx
 
 `fix_fonts.py` already obeys this split: for a run inside `m:oMath` it rewrites
 `ascii`/`hAnsi`/`cs` to Times New Roman and deliberately leaves `eastAsia` alone
-(`scripts/fix_fonts.py:13-14`, implemented at `scripts/fix_fonts.py:179-190`, where
-the math runs are collected by `id()` before the rewrite loop). Do not "finish the
+(see module docstring: grep `公式 run.*m:oMath.*只改 ascii` in `scripts/fix_fonts.py`;
+implemented at the `# 公式 run：只管 ascii/hAnsi/cs=TNR，eastAsia 不动` comment block,
+where the math runs are collected by `id()` into `math_ids` before the rewrite loop). Do not "finish the
 job" by adding `insert(0, rFonts)` for every run — see
 [font-scheme](font-scheme.md#和公式链的交界) for why that breaks `m:r` child order.
 
@@ -509,7 +510,7 @@ italic in Word.
 
 Since this round the converter repairs it in `split_runs_for_upright()`
 (`scripts/math_omml.py:222`, called from `latex_to_omml_lxml` at
-`scripts/math_omml.py:1083`): it classifies each run's characters and rebuilds the
+`scripts/math_omml.py:1085`): it classifies each run's characters and rebuilds the
 run as segments, giving every digit run, operator, and whitelisted function name
 its own `m:rPr/m:sty val="p"`.
 
@@ -877,8 +878,8 @@ and may only warn.
 
 | Layer | Function | Criterion | Failure mode it can have |
 |---|---|---|---|
-| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:857`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
-| residue | `assert_no_latex_residue` (`scripts/math_omml.py:961`) | whitespace token that *is* a command | a command glued to its neighbour |
+| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:859`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
+| residue | `assert_no_latex_residue` (`scripts/math_omml.py:963`) | whitespace token that *is* a command | a command glued to its neighbour |
 | health check | `docx_validate`, code `omml_latex_residue` | same token shape, warning only | same as residue |
 
 The pre-emptive layer is the only one that can say **why** a command is
@@ -925,12 +926,12 @@ token that starts with `C:` and never matches.
 
 The same shape test is used in `docx_validate.py` (`LATEX_RESIDUE_RE`,
 `scripts/docx_validate.py:324`) and in `math_omml.find_latex_residue`
-(`scripts/math_omml.py:904`), so a document is judged by the same rule before and
+(`scripts/math_omml.py:906`), so a document is judged by the same rule before and
 after it is written. What differs is the consequence, not the test.
 
 ### The commands layer 1 refuses by name
 
-All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:623`) groups
+All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:625`) groups
 them. The right-hand column is the replacement that ships in the error message.
 
 | Command | Write instead |
@@ -1021,7 +1022,7 @@ them. The right-hand column is the replacement that ships in the error message.
 
 ### The five context-dependent names
 
-`CONTEXT_RULES` (`scripts/math_omml.py:699`) holds the names a blacklist cannot
+`CONTEXT_RULES` (`scripts/math_omml.py:701`) holds the names a blacklist cannot
 handle: each converts cleanly in one position and leaks in another, measured in
 both directions on the same build.
 
@@ -1033,9 +1034,9 @@ both directions on the same build.
 | `\def` | `macro_use` | `\def\foo{1}\foo` → `['1']` | `\def\foo{1}` alone → reported, empty formula |
 | `\newcommand` | `macro_use` | `\newcommand{\x}{1}\x` → `['1']` | `\newcommand{\x}{1}` alone → reported, empty formula |
 
-The rule bodies are in `_rule_bigop_prefix` (`scripts/math_omml.py:743`),
-`_rule_left_right` (`:754`) and `_rule_macro_use` (`:766`); `BIG_OPERATORS`
-(`:606`) is the 25-name set the first two consult. `\limits` is **not** a no-op:
+The rule bodies are in `_rule_bigop_prefix` (`scripts/math_omml.py:745`),
+`_rule_left_right` (`:756`) and `_rule_macro_use` (`:768`); `BIG_OPERATORS`
+(`:608`) is the 25-name set the first two consult. `\limits` is **not** a no-op:
 on a big operator it flips `m:limLoc` from `subSup` to `undOvr`, stacking the
 limits above and below, and on a function name (`\max`, `\lim`, `\sup`, `\inf`,
 `\det`, `\gcd`, `\Pr`) it swaps `m:sSub` for `m:limLow`. `\nolimits` is the one

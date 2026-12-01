@@ -12,7 +12,7 @@
 | | `fix_fonts.py`（本文主角） | `docx_create.py`（`add_styles` 一族） |
 |---|---|---|
 | 时机 | **事后修**既有 `.docx`：遍历 `styles.xml` / `document.xml` 就地改写 | **生成时建**样式：spec 里一次写定 |
-| 绑定函数 | `set_fonts(rpr, ea)`（`scripts/fix_fonts.py:92`）——删旧 `w:rFonts` 后 `rpr.insert(0, rf)` | `_set_style_fonts(style, latin, east_asia)`（`scripts/docx_create.py:279`）——`rpr.insert_element_before(rf, "w:b", …)` |
+| 绑定函数 | `set_fonts(rpr, ea)`（`scripts/fix_fonts.py:92`）——删旧 `w:rFonts` 后 `rpr.insert(0, rf)` | `_set_style_fonts(style, latin, east_asia)`（`scripts/docx_create.py:279`）——`rpr.insert_element_before(rf, *successors("rFonts"))`（`successors` 来自 `docx_crossref`，按 `RPR_ORDER` 算出 `rFonts` 之后的所有兄弟标签，保证插入位置符合 `CT_RPr` 的 xsd:sequence） |
 | 怎么表达 | CLI 参数 `--heading-threshold` + 三层判定 | spec 键 `font` / `font_east_asia`（`SKILL.md` 的 `## Creating a document` 一节） |
 | 测试锚点 | 本文「解包自检」的 `(dup, not_first, total)` 判据 | `tests/test_style_fonts.py`（5 条） |
 
@@ -33,8 +33,9 @@
 - **`w:rFonts` 只能有一个**：`fix_fonts` 侧靠 `dedupe_rpr()`；`docx_create` 侧钉在
   `test_existing_rfonts_is_extended_not_duplicated`（已有 `rFonts` 就地更新，不追加第二个）。
 - **`w:rFonts` 必须是 `w:rPr` 的第一个子元素**：`fix_fonts` 侧就是本文铁律 2 的 `rpr.insert(0, rf)`；
-  `docx_create` 侧交给 `rpr.insert_element_before(rf, "w:b", …)`，由 python-docx 的 `CT_RPr`
-  序列表落位，钉在 `test_rfonts_stays_before_later_rpr_children`。
+  `docx_create` 侧交给 `rpr.insert_element_before(rf, *successors("rFonts"))`（`successors` 按
+  `RPR_ORDER` 算出 `rFonts` 之后的所有兄弟标签），由 python-docx 的 `CT_RPr` 序列表落位，
+  钉在 `test_rfonts_stays_before_later_rpr_children`。
 
 **唯一的实现差异，别互相抄**：`fix_fonts.py` 是 lxml 裸元素管线，只有 `insert(0, …)` 一条路；
 `docx_create.py` 跑在 python-docx 的 `CT_RPr` 上，必须走 `insert_element_before()` 让库排序列——

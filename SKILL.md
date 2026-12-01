@@ -1308,8 +1308,8 @@ this round is about: a silent delivery defect, not a missing feature.
 
 | Layer | Where it runs | What it covers | What it does |
 |---|---|---|---|
-| 1. Pre-emptive rejection | `scripts/math_omml.py:1041`, before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
-| 2. Post-conversion residue | `scripts/math_omml.py:1087`, after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
+| 1. Pre-emptive rejection | `scripts/math_omml.py:1043`, before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
+| 2. Post-conversion residue | `scripts/math_omml.py:1089`, after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
 | 3. After-the-fact health check | `scripts/docx_validate.py`, code `omml_latex_residue` | documents already on disk | adds a warning; `ok` and the exit code stay put |
 
 Layer 1 is the only one that can explain *why*, because it works on the source
@@ -1444,7 +1444,7 @@ The allowed side, measured on the same build: after a big operator, a subscripte
 `\sum` with `\nolimits` converts with no report at all; inside a real delimited group
 the `\middle` form converts with no report; `\def`+`\foo{1}` followed by `\foo` converts to
 `['1']`, and so does `\newcommand`+`{`+`\x`+`}{1}` followed by `\x`. The big operators the rule
-knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:606`).
+knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:608`).
 
 Two details worth knowing before you edit a formula:
 

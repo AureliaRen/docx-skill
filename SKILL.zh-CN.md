@@ -782,8 +782,8 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 
 | 层 | 跑在哪 | 覆盖什么 | 做什么 |
 |---|---|---|---|
-| 1. 事前硬拒 | `scripts/math_omml.py:1041`，在 `keep_spacing` 之前 | 54 个已知 LaTeX 排版专属命令名，再加 5 个位置相关的 | 抛错，逐条点名并给出该改成什么 |
-| 2. 事后残留扫描 | `scripts/math_omml.py:1087`，在 `split_runs_for_upright` 之后 | **任意**命令，包括没听说过的 | 抛错，把在产物里查到的命令照原样报出来 |
+| 1. 事前硬拒 | `scripts/math_omml.py:1043`，在 `keep_spacing` 之前 | 54 个已知 LaTeX 排版专属命令名，再加 5 个位置相关的 | 抛错，逐条点名并给出该改成什么 |
+| 2. 事后残留扫描 | `scripts/math_omml.py:1089`，在 `split_runs_for_upright` 之后 | **任意**命令，包括没听说过的 | 抛错，把在产物里查到的命令照原样报出来 |
 | 3. 事后体检 | `scripts/docx_validate.py`，code `omml_latex_residue` | 已经落盘的文档 | 加一条 warning；`ok` 与退出码都不动 |
 
 层 1 是唯一能解释**为什么**的一层，因为它在源文本上工作、命令名那时还是名字 —— 但它需要一张清单，
@@ -911,7 +911,7 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 
 合法的一侧也实测了：大算符后接带下标的 `\sum` 再写 `\nolimits`，零命中；真的放在定界组里 `\middle` 形式零命中；
 `\def`+`\foo{1}` 后接 `\foo` 转出 `['1']`，`\newcommand`+`{`+`\x`+`}{1}` 后接 `\x` 同样转出 `['1']`。这条规则认的大算符
-就是 `BIG_OPERATORS` 里那 25 个（`scripts/math_omml.py:606`）。
+就是 `BIG_OPERATORS` 里那 25 个（`scripts/math_omml.py:608`）。
 
 动手改公式前值得知道的两个细节：
 

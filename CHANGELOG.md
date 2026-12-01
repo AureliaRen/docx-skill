@@ -5,6 +5,46 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.5] - 2026-12-01
+
+Documentation and hygiene only: no script changes behaviour, and the test suite
+reads exactly as it did in 1.3.4.
+
+### Fixed
+
+- **The note above `MIN_PASSED` named the wrong tests.** It said all six cases
+  that skip without Office live in the `\qquad` parity file. Two of them are in
+  `tests/test_create_formula_failures_schema.py` (`:377`, `:391`); the other
+  four are in `tests/test_qquad_entry_parity.py` (`:130` parametrised, `:146`,
+  `:162`). The floor and its arithmetic are untouched: `MIN_PASSED = 2412`,
+  +69 locally, +63 on the weakest leg, the six skipped cases being the difference.
+- **Two reference passages described a call that does not exist.**
+  `references/font-scheme.md` said `docx_create._set_style_fonts` places
+  `w:rFonts` with `rpr.insert_element_before(rf, "w:b", …)`. The call is
+  `rpr.insert_element_before(rf, *successors("rFonts"))`
+  (`scripts/docx_create.py:298`), where `successors` (`scripts/docx_crossref.py:170`,
+  imported at `docx_create.py:193`) derives every later sibling from `RPR_ORDER`.
+  The same file repeated the wrong signature in its "rFonts must come first"
+  section. `references/formula-guide.md` pointed at a `fix_fonts.py:13-14`
+  docstring range that no longer holds the explanation; it now names the comment
+  block to grep for instead of a line number.
+- **Sixteen line-number anchors in the live docs pointed at blank or wrong
+  lines.** Three in `SKILL.md`, three in `SKILL.zh-CN.md` and ten in
+  `references/formula-guide.md`; the corrected targets are
+  `math_omml.py:1043` (layer 1), `:1089` (layer 2), `:608` (`BIG_OPERATORS`),
+  `:1085` (`split_runs_for_upright` call site), `:859`
+  (`assert_no_unsupported_commands`), `:963` (`assert_no_latex_residue`), `:906`
+  (`find_latex_residue`), `:625` (`LATEX_ONLY_COMMANDS`), `:701` (`CONTEXT_RULES`),
+  `:745` / `:756` / `:768` (the three context rules). The code gained three
+  blank lines this release, so an anchor below line 390 that is not on this list
+  is stale by up to three lines.
+- **Three PEP 8 gaps and one dead helper.** `scripts/math_omml.py` needed a blank
+  line between each of three pairs of top-level functions (1284 → 1287 lines;
+  the token stream and `ast.dump` are unchanged, so this is whitespace only).
+  `tests/_omml.py` carried an unused `_evaluate()` wrapper. One test docstring
+  described the old two-level truncation as if it were still current; it now
+  reads as history.
+
 ## [1.3.4] - 2026-12-01
 
 ### Added
@@ -915,7 +955,8 @@ closed and the sample data in the tests was replaced with neutral fixtures.
 - An existing `X.bak` is overwritten on the next in-place apply. The command
   says so on stdout; it does not rotate backups.
 
-[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.4...HEAD
+[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.5...HEAD
+[1.3.5]: https://github.com/AureliaRen/docx-skill/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/AureliaRen/docx-skill/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/AureliaRen/docx-skill/releases/tag/v1.3.3
 [1.3.2]: https://github.com/AureliaRen/docx-skill/releases/tag/v1.3.2
