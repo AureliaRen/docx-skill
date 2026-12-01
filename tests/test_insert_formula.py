@@ -762,7 +762,7 @@ def test_raw_spacing_keeps_latex_spacing_instead_of_nbsp_run(tmp_path: Path):
     r"""``--raw-spacing``：不做 ``\quad → \ `` 改写，产物 **少一个 m:r**。
 
     默认路径经 ``math_omml.keep_spacing()``：
-    ``re.sub(r"\\(?:qquad|quad|,|;|:|!)", r"\\ ", latex)`` —— ``\quad`` 被改写成
+    ``re.sub(r"\\(qquad|quad|,|;|:|!)", lambda m: "\\ " * (2 if m.group(1) == "qquad" else 1), latex)`` —— ``\quad`` 被改写成
     控制空格 ``\ ``，产物里落成一个 **NBSP run**（``m:rPr/m:sty@val="p"`` +
     ``m:t`` = ``\u00a0``）。``--raw-spacing`` 跳过这一步，``\quad`` 原样进
     ``latex2mathml``，XSLT 把这个间距命令丢掉。

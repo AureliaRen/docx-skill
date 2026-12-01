@@ -15,7 +15,8 @@ r"""间距改写表的纯函数契约：`keep_spacing()` 的自洽性（P29-C �
 ## 钉的是什么
 
 「哪些间距命令能活下来」完全由 `keep_spacing()` 那一条正则决定
-（`scripts/math_omml.py` 里的 `re.sub(r"\\(?:qquad|quad|,|;|:|!)", r"\\ ", latex)`）。
+（`scripts/math_omml.py` 里的
+`re.sub(r"\\(qquad|quad|,|;|:|!)", lambda m: "\\ " * (2 if m.group(1) == "qquad" else 1), latex)`）。
 把它**改窄**（少列一条命令）或**改宽**（误伤别的命令）都不会有别的测试变红，
 所以这里两个方向各钉一遍：
 
@@ -66,14 +67,27 @@ def _spaced(cmd: str) -> str:
 # ── 窄方向：清单里每条命令都必须被改写 ──────────────────────────────────
 
 
+#: 每条命令改写后的**期望产物**：P30 起 ``\qquad`` 是两个控制空格，其余一个。
+#: 显式列表而不是「除 qquad 外都一个」的写法，是为了让 ``\qquad`` 的 2 有独立
+#: 落点 —— 退回 1（P30 修的那个 bug）或放大到 3 都会在 ``\qquad`` 这一行变红。
+EXPECTED = {cmd: "\\ " for cmd in SPACING_COMMANDS}
+EXPECTED[r"\qquad"] = "\\ \\ "
+
+
 @pytest.mark.parametrize("cmd", SPACING_COMMANDS)
 def test_keep_spacing_rewrites_to_control_space(cmd):
-    r"""每条间距命令都被改写成 `\ `（控制空格），一条不漏。
+    r"""每条间距命令都被改写成控制空格 ``\ ``；``\qquad`` 是两个（P30）。
 
     这是「活下来」的前提：漏改的命令会交给 latex2mathml 自己处理，而它要么丢
     （`\quad`）要么当未知命令泄漏（紧贴标识符时）。
+
+    数量也是契约：LaTeX 里 ``\qquad`` 约等于两个 ``\quad``，压成一个控制空格
+    就把语义压平了。后果是单条入口与批量入口 ``docx_mathify._PLAIN_CMD``（它把
+    ``\qquad`` 映射成两个 NBSP）分叉 —— 见 ``tests/test_qquad_entry_parity.py``。
     """
-    assert math_omml.keep_spacing(cmd) == "\\ ", "keep_spacing 没改写 %r" % cmd
+    assert math_omml.keep_spacing(cmd) == EXPECTED[cmd], (
+        "keep_spacing 改写 %r 的结果不对：%r（期望 %r）"
+        % (cmd, math_omml.keep_spacing(cmd), EXPECTED[cmd]))
 
 
 @pytest.mark.parametrize("cmd", SPACING_COMMANDS)

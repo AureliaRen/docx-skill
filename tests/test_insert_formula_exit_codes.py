@@ -62,24 +62,11 @@ SKILL = Path(__file__).resolve().parent.parent
 SCRIPTS = SKILL / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from _omml import needs_omml  # noqa: E402
+from _omml import needs_l2m, needs_omml  # noqa: E402
 
 # python-docx 是硬依赖（造 fixture 用），缺了直接失败而非 skip
 docx = pytest.importorskip("docx", reason="需要 python-docx 造 fixture")
 from docx_pack import unpack  # noqa: E402
-
-
-def _has_latex2mathml() -> bool:
-    """层 1 只依赖 latex2mathml（在它之前就抛），不需要 Office。"""
-    try:
-        import latex2mathml  # noqa: F401
-    except Exception:
-        return False
-    return True
-
-
-needs_l2m = pytest.mark.skipif(
-    not _has_latex2mathml(), reason="needs latex2mathml")
 
 
 # ---------------------------------------------------------------- helpers

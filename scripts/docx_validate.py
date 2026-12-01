@@ -43,6 +43,16 @@ Checks (health-check tier, NOT full XSD schema validation):
     this must not move ``ok`` or the exit code).  It is a different question
     from the empty-*slot* scan below: that one is content inside a delimiter
     group, this one is the formula as a whole.
+
+    All three OMML scans (the residue one above, this one, and the empty-slot
+    one after it) walk the body **and** the other parts a document can carry
+    a formula in: ``word/header*.xml``, ``word/footer*.xml``,
+    ``word/footnotes.xml`` and ``word/endnotes.xml``.  A chapter formula in a
+    running head is ordinary in a thesis and a formula in a footnote is
+    ordinary everywhere, so a report that only opened ``word/document.xml``
+    was answering a narrower question than the one its reader asks.  Parts
+    are picked from the package's real member names, and a document without
+    any of them is not scanned further - no issue, no ``count: 0`` noise.
   - **restricted run-property values** in every ``word/*.xml`` part: the
     enumerated children of ``<w:rPr>`` whose ``w:val`` comes from a closed
     value list.  Two severities, **decided by what Word 16.0 actually does with
@@ -485,6 +495,67 @@ def _rels_owner(rels_name: str) -> str:
     return posixpath.join(parent, stem) if parent else stem
 
 
+# ---------------------------------------------------------------------------
+# which parts the three OMML scans walk
+# ---------------------------------------------------------------------------
+# ``word/document.xml`` is not the only part that carries ``<m:oMath>``: a
+# header, a footer, a footnote and an endnote are each their own part, and
+# each is an ordinary place for a formula.  Scanning only the body meant the
+# report said "no OMML problems" about every part it never opened - true of
+# the body, misleading as a description of the document.
+#
+# Parts are picked by **member name from the package**, never by a hard-coded
+# ``header1.xml``: how many of them exist is a property of this document, not
+# of the format.  Same selection idiom as ``_RUN_PROPERTY_PARTS`` above (a
+# name regex over ``sorted(names)``, then ``zf.read``), so this file keeps one
+# answer to "which parts do I look at", not two.  An absent part is simply
+# not in ``names`` and is not scanned - a document with no header is the
+# normal case.
+_OMML_PARTS = re.compile(
+    r"^word/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml$")
+
+
+def _omml_part_roots(zf, names, issues, doc_root):
+    """``[(part, root), ...]`` for every OMML-bearing part, body first.
+
+    ``doc_root`` is handed in because :func:`validate` has already parsed the
+    body; reading it again would only re-run the same error branch.
+
+    A part that will not parse is reported **once** as
+    ``omml-part-unreadable`` (warning) and skipped.  That is this file's
+    existing contract for "the package is readable but this one part is not"
+    - ``footer-part-unreadable`` says the same thing for the footer checker,
+    and a health check must not trade its JSON report for a traceback.
+    Warning rather than error on purpose: this scan's business is formulas,
+    and a part it could not read must not be the reason a document that every
+    other check passed gets rejected.  The *body* keeps its own
+    ``bad-document-xml`` (error, exit 1) - that one is decided in
+    :func:`validate` before this function is called.
+    """
+    parts = [("word/document.xml", doc_root)]
+    for part in sorted(names):
+        if part == "word/document.xml" or not _OMML_PARTS.match(part):
+            continue
+        try:
+            parts.append((part, etree.fromstring(zf.read(part))))
+        except etree.XMLSyntaxError as exc:
+            _issue(issues, "warning", "omml-part-unreadable",
+                   f"{part}: {exc}; OMML in this part was not scanned")
+    return parts
+
+
+def _part_breakdown(hits) -> str:
+    """``[("word/document.xml", 1)]`` -> ``"word/document.xml (1)"``.
+
+    The per-part split is what makes the warning actionable: "one empty
+    slot" does not say which of five parts to open, and the repair
+    (re-convert or delete the formula) is done per part.  A body-only
+    document still reads the way it always did, because the list then holds
+    one entry.
+    """
+    return ", ".join(f"{part} ({count})" for part, count in hits)
+
+
 def validate(path: str) -> dict:
     issues: list[dict] = []
 
@@ -636,6 +707,14 @@ def validate(path: str) -> dict:
     # but a header did not (those parts are skipped individually above).
     _check_run_property_values(zf, names, issues)
 
+    # --- the parts the three OMML scans walk ------------------------------
+    # Body first, then every other part that can carry a formula.  The three
+    # scans below all walk this one list, so each part is read (and an
+    # unreadable part reported) exactly once.  Selecting them here rather
+    # than three times keeps the list — and any ``omml-part-unreadable``
+    # warning — from being produced once per scan.
+    omml_parts = _omml_part_roots(zf, names, issues, doc_root)
+
     # --- OMML delimiters with an empty slot -------------------------------
     # A ``<m:d>`` (delimiter group) holding an empty ``<m:e/>`` is drawn by Word
     # as a blank square.  It comes from ``MML2OMML.XSL``: a leading unary sign
@@ -651,23 +730,33 @@ def validate(path: str) -> dict:
     # exit code never changes, and a document with no ``<m:d>`` at all gets no
     # issue at all — no key, no noise.
     empty_slots = 0
-    for delim in doc_root.iter(f"{{{M}}}d"):
-        for child in delim:
-            if child.tag == f"{{{M}}}e" and len(child) == 0:
-                empty_slots += 1
+    slot_parts: list[tuple[str, int]] = []
+    for part, part_root in omml_parts:
+        in_part = 0
+        for delim in part_root.iter(f"{{{M}}}d"):
+            for child in delim:
+                if child.tag == f"{{{M}}}e" and len(child) == 0:
+                    in_part += 1
+        if in_part:
+            empty_slots += in_part
+            slot_parts.append((part, in_part))
     if empty_slots:
         # Same shape as every other issue in this file (severity / code / detail),
         # plus ``count``: that number is what a caller acts on ("how many squares"),
-        # and it is not recoverable from the prose.
+        # and it is not recoverable from the prose.  ``parts`` says *where* they
+        # are, because "one empty slot" without a part name sends the reader
+        # looking through five files.
         issues.append({
             "severity": "warning",
             "code": "omml_empty_slot",
-            "detail": (f"document.xml: {empty_slots} ``<m:d>`` slot(s) with an "
-                       f"empty ``<m:e/>``; Word draws each as a blank square. "
+            "detail": (f"{empty_slots} ``<m:d>`` slot(s) with an "
+                       f"empty ``<m:e/>`` in {_part_breakdown(slot_parts)}; "
+                       f"Word draws each as a blank square. "
                        f"Cause: a leading unary sign in a delimiter group is "
                        f"read as the slot separator (``m:sepChr``) by "
                        f"MML2OMML.XSL."),
             "count": empty_slots,
+            "parts": [part for part, _ in slot_parts],
         })
 
     # --- OMML formulas that are empty as a whole ---------------------------
@@ -705,21 +794,30 @@ def validate(path: str) -> dict:
     # ``math_omml``: this script must run where the conversion chain (and
     # Office's XSL) is absent.
     empty_omaths = 0
-    for omath in doc_root.iter(f"{{{M}}}oMath"):
-        if len(omath) == 0:
-            empty_omaths += 1
+    omath_parts: list[tuple[str, int]] = []
+    for part, part_root in omml_parts:
+        in_part = 0
+        for omath in part_root.iter(f"{{{M}}}oMath"):
+            if len(omath) == 0:
+                in_part += 1
+        if in_part:
+            empty_omaths += in_part
+            omath_parts.append((part, in_part))
     if empty_omaths:
         # Same shape as every other issue in this file (severity / code / detail),
         # plus ``count``: how many empty formulas there are, which a caller acts on
-        # and cannot recover from the prose.
+        # and cannot recover from the prose.  ``parts`` carries the per-part split
+        # for the same reason the empty-slot scan above does: the repair is done
+        # in one part at a time.
         # The ``Fix`` line below leans on the converter side, which has refused
         # this whole family of commands since P29; this scan is the after-the-fact
         # half for documents that already exist (see the block above).
         issues.append({
             "severity": "warning",
             "code": "omml_empty_omath",
-            "detail": (f"document.xml: {empty_omaths} ``<m:oMath>`` element(s) "
-                       f"have no children at all; Word shows nothing (or an "
+            "detail": (f"{empty_omaths} ``<m:oMath>`` element(s) have no "
+                       f"children at all in {_part_breakdown(omath_parts)}; "
+                       f"Word shows nothing (or an "
                        f"empty placeholder) where the formula should be. "
                        f"Cause: latex2mathml turns ``\\rule`` / ``\\hspace`` "
                        f"(and the rest of that family) into ``<mspace>``, for "
@@ -730,6 +828,7 @@ def validate(path: str) -> dict:
                        f"(it refuses these commands) or delete the empty "
                        f"formula."),
             "count": empty_omaths,
+            "parts": [part for part, _ in omath_parts],
         })
 
     # --- OMML text carrying leftover LaTeX commands -----------------------
@@ -772,33 +871,42 @@ def validate(path: str) -> dict:
     # equals a command, not whether one appears somewhere in it — see
     # ``LATEX_RESIDUE_RE``, which also records the boundaries it accepts.
     residue_runs = 0
+    residue_parts: list[tuple[str, int]] = []
     residue_cmds: list[str] = []
-    for math_text in doc_root.iter(f"{{{M}}}t"):
-        # Anchored match against each whitespace-separated **token**, not against
-        # the whole run and not a substring search.  ``split()`` also splits on
-        # NBSP, which is how the converter spaces text mode, so a command inside
-        # ``\text{…}`` still stands alone as a token.  See ``LATEX_RESIDUE_RE``
-        # for the two shapes this reconciles and the two boundaries it accepts.
-        hits = [tok for tok in (math_text.text or "").split()
-                if LATEX_RESIDUE_RE.match(tok)]
-        if not hits:
-            continue
-        # One issue for the whole document, not one per run: the caller needs
-        # "is this formula broken", and a 40-command formula would otherwise
-        # bury every other finding.
-        residue_runs += 1
-        for cmd in hits:
-            if cmd not in residue_cmds:      # de-duplicated, document order
-                residue_cmds.append(cmd)
+    for part, part_root in omml_parts:
+        runs_in_part = 0
+        for math_text in part_root.iter(f"{{{M}}}t"):
+            # Anchored match against each whitespace-separated **token**, not
+            # against the whole run and not a substring search.  ``split()``
+            # also splits on NBSP, which is how the converter spaces text mode,
+            # so a command inside ``\text{…}`` still stands alone as a token.
+            # See ``LATEX_RESIDUE_RE`` for the two shapes this reconciles and
+            # the two boundaries it accepts.
+            hits = [tok for tok in (math_text.text or "").split()
+                    if LATEX_RESIDUE_RE.match(tok)]
+            if not hits:
+                continue
+            runs_in_part += 1
+            for cmd in hits:
+                if cmd not in residue_cmds:  # de-duplicated, part order
+                    residue_cmds.append(cmd)
+        if runs_in_part:
+            residue_runs += runs_in_part
+            residue_parts.append((part, runs_in_part))
     if residue_runs:
         # Same shape as every other issue here (severity / code / detail), plus
-        # ``count`` (how many math runs are wrong — the number a caller acts on)
-        # and ``samples`` (the first three distinct command names, so the report
-        # says *which* commands without dumping the whole document).
+        # ``count`` (how many math runs are wrong — the number a caller acts on),
+        # ``samples`` (the first three distinct command names, so the report
+        # says *which* commands without dumping the whole document) and
+        # ``parts`` (which parts they are in).  Still **one issue for the whole
+        # document**, not one per run or per part: the caller needs "is this
+        # formula broken", and a 40-command formula would otherwise bury every
+        # other finding.
         issues.append({
             "severity": "warning",
             "code": "omml_latex_residue",
-            "detail": (f"document.xml: {residue_runs} ``<m:t>`` run(s) are a "
+            "detail": (f"{residue_runs} ``<m:t>`` run(s) in "
+                       f"{_part_breakdown(residue_parts)} are a "
                        f"LaTeX command name rendered as literal text "
                        f"({len(residue_cmds)} distinct); Word shows the "
                        f"backslash text in the formula. Cause: latex2mathml "
@@ -807,6 +915,7 @@ def validate(path: str) -> dict:
                        f"it into ``<m:t>``."),
             "count": residue_runs,
             "samples": residue_cmds[:3],
+            "parts": [part for part, _ in residue_parts],
         })
 
     # --- footer semantics -------------------------------------------------

@@ -91,6 +91,7 @@ from math_omml import (
     LatexSyntaxError,
     MathEnvError,
     OMMLStructureError,
+    failure_error_text,
     latex_to_omml_lxml,
 )
 from fix_phasor_dot import fix_phasor_dots
@@ -138,7 +139,7 @@ def _omml_stdlib(latex: str, display: bool, raw_spacing: bool = False,
     try:
         _LAST_PHASOR_FIXES = fix_phasor_dots(el)
     except Exception as exc:            # 修相量点出事不该让整条公式丢掉
-        _LAST_PHASOR_ERROR = f"{type(exc).__name__}: {str(exc)[:160]}"[:200]
+        _LAST_PHASOR_ERROR = failure_error_text(exc)
     return ET.fromstring(etree.tostring(el, encoding="unicode"))
 
 

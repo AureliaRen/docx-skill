@@ -1,7 +1,7 @@
 r"""LaTeX → OMML 共享引擎：latex2mathml + 微软 MML2OMML.XSL。
 
-被 `insert_formula.py`（按占位/位置插入单条公式）与 `docx_mathify.py`
-（把整篇文档里的线性公式批量转成原生公式）共用，避免两处各写一份转换逻辑。
+被 `insert_formula.py`（单条插入）、`docx_mathify.py`（整篇线性公式批转）与
+`docx_create.py`（spec 的 `latex` block）共用，避免三处各写一份转换逻辑。
 
 依赖：
     python -m pip install latex2mathml      # 纯 Python、零依赖、离线可用
@@ -570,9 +570,9 @@ def xslt():
 
 
 def keep_spacing(latex: str) -> str:
-    r"""间距命令会被 XSLT 丢掉（普通空格也会），改写为 ``\ ``（控制空格 → NBSP）。"""
+    r"""间距命令会被 XSLT 丢掉（普通空格也会），改写为 ``\ ``；``\qquad`` 是两个控制空格（P30）。"""
     import re
-    return re.sub(r"\\(?:qquad|quad|,|;|:|!)", r"\\ ", latex)
+    return re.sub(r"\\(qquad|quad|,|;|:|!)", lambda m: "\\ " * (2 if m.group(1) == "qquad" else 1), latex)
 
 
 # ── 控制序列守卫（P27-A）：LaTeX 专属命令硬拒 + 残留兜底 ─────────────────────
@@ -671,10 +671,10 @@ LATEX_ONLY_COMMANDS: dict[str, str] = {
     # 星号变体（\hspace*{1em}）不需要单独一条：_CMD_RE 的 (\*?) 把星号吃掉，
     # 命令名仍是 hspace（P29-A 实测：同样命中本表、同样被拒）。
     "rule": r"去掉 \rule：公式里不画横线 —— 横线用段落边框或表格边框；分数用 \frac；要上划线用 \overline{…}",
-    "hspace": r"去掉 \hspace：手写间距在 OMML 里存不住（XSL 没有 mspace 模板，整条公式会被吞空）；要间距就用 \quad（1em）/ \,（3/18em）/ \; / \: / \! / \ （控制空格）—— 这六个是本链路唯一能活下来的间距",
-    "hskip": r"去掉 \hskip：它是 TeX 原始的「水平跳距」命令（\hskip 1em），OMML 里没有对应节点、还会把整条公式吞空；改用 \quad / \, / \; / \: / \! / \ 这六个能活的间距",
+    "hspace": r"去掉 \hspace：手写间距在 OMML 里存不住（XSL 没有 mspace 模板，整条公式会被吞空）；要间距就用 \qquad（2em）/ \quad（1em）/ \,（3/18em）/ \; / \: / \! / \ （控制空格）—— 这七个是本链路唯一能活下来的间距",
+    "hskip": r"去掉 \hskip：它是 TeX 原始的「水平跳距」命令（\hskip 1em），OMML 里没有对应节点、还会把整条公式吞空；改用 \qquad（2em）/ \quad / \, / \; / \: / \! / \ 这七个能活的间距",
     "kern": r"去掉 \kern：它是 TeX 原始的「字距微调」命令（\kern 1pt，比 \hskip 少一个可拉伸量），同样会被吞成空公式；微调用 \, / \! ，整档间距用 \quad",
-    "mspace": r"去掉 \mspace：它是 MathML 风格的间距写法（\mspace{1mu}），本链路只认 LaTeX 那一族；改用 \quad / \, / \; / \: / \! / \ 控制空格",
+    "mspace": r"去掉 \mspace：它是 MathML 风格的间距写法（\mspace{1mu}），本链路只认 LaTeX 那一族；改用 \qquad（2em）/ \quad / \, / \; / \: / \! / \ 控制空格",
     "enspace": r"去掉 \enspace：它是「半个 em」的固定间距（0.5em），XSL 侧同样无处安放；要半档间距就用 \,（3/18em）或 \: ，整档用 \quad",
     "multicolumn": r"去掉 \multicolumn{}：单元格合并用 docx_edit 的 merge_cells",
     # —— 盒子：OMML 无对应结构 ——
@@ -1044,7 +1044,7 @@ def latex_to_omml_lxml(latex: str, display: bool = False,
     try:
         mathml = lconv.convert(src)
     except Exception as exc:
-        raise LatexSyntaxError(f"latex2mathml 转换失败: {latex!r} -> {exc}") from exc
+        raise LatexSyntaxError(f"latex2mathml 转换失败: {latex!r} -> {str(exc) or '上游未给出原因；常见是命令不完整或参数缺失'}") from exc
 
     # 兜底：latex2mathml 偶尔会让裸 & 漏进 MathML（& 对齐符没被环境吃掉时），
     # 裸 & 会让 lxml 抛 XMLSyntaxError —— 转成 &amp; 保证文档不炸
@@ -1178,12 +1178,61 @@ def assert_legal(omml, latex: str) -> None:
                     "\\kern、\\mspace、\\enspace）转成 <mspace>，而 MML2OMML.XSL "
                     "全文没有 mspace 模板，整条公式被吞掉；空组 {} 与「定义了却没用的 "
                     "\\def / \\newcommand」同样落成空公式。"
-                    "怎么做：把公式补全再转；要间距就用 \\quad（1em）/ \\,（3/18em）"
-                    "/ \\; / \\: / \\! / \\ （控制空格）—— 这六个是本链路唯一能"
-                    "活下来的间距；要横线用段落边框或表格边框；\\def / \\newcommand "
+                    "怎么做：把公式补全再转；要间距就用 \\qquad（2em）/ \\quad（1em）"
+                    "/ \\,（3/18em）/ \\; / \\: / \\! / \\ （控制空格）—— 这七个是本链路"
+                    "唯一能活下来的间距；要横线用段落边框或表格边框；\\def / \\newcommand "
                     "要么删掉，要么确保后面真的引用了它。"
                 )
 
+
+# ── 失败文案的长度预算（全仓单一定义，P30-J） ────────────────────────────────
+#
+# 「一条公式没转成」的原文会进四处出口：
+#   * docx_create.formula_failures[].error      （spec 的 latex block）
+#   * docx_mathify.stats["failed"][].error      （整篇批转，另带 kind）
+#   * stats["phasor_errors"][].error            （本模块与 docx_mathify）
+#   * insert_formula._LAST_PHASOR_ERROR         （单条插入）
+# 这四处以前各写一份自己的截断（内层 160 / 外层 200）：同一条层 1 文案（最长
+# 586 字符）从 docx_create 出来是完整的、从 docx_mathify 出来被切成 200 字符
+# —— 同一份源文本、同一台机器，两个入口给不同的诊断。上限与截断记号因此只
+# 在这里定义一次，其余入口 import 使用，改一处全仓生效。
+#
+# 1000 是实测值（P30-H，work/p30h/measure4.py），不是拍的：
+#   * 层 1 最长单条文案（\label）586 字符 + 17 字符类名前缀 = 603；
+#   * 同一条文案埋进 262 字符源文本 = 682；
+#   * 四命令同命中 = 867。
+# 留约 40% 余量取 1000：单条诊断整条到达下游，同时仍挡得住第三方库甩出的
+# 多 KB 异常消息（一条公式里塞十几个排版命令不属于可修场景）。
+FAILURE_ERROR_MAX_CHARS = 1000
+_TRUNCATION_MARK = "…"
+
+
+def _truncate_failure_text(text: str) -> str:
+    """截到预算内；被截的补一个省略号，短的一个字符都不动。"""
+    if len(text) <= FAILURE_ERROR_MAX_CHARS:
+        return text
+    return text[:FAILURE_ERROR_MAX_CHARS - len(_TRUNCATION_MARK)] + _TRUNCATION_MARK
+
+
+def failure_error_text(exc) -> str:
+    """``<异常类名>: <message>``，截到预算内（**带**类名前缀的口径）。
+
+    ``docx_create`` 的 ``formula_failures``、``docx_mathify`` / 本模块的
+    ``phasor_errors``、``insert_formula._LAST_PHASOR_ERROR`` 都走这一支：类名
+    是下游区分「守卫拒收」与「转换器报错」的第一手线索。
+    """
+    return _truncate_failure_text("%s: %s" % (type(exc).__name__, exc))
+
+
+def failure_message_text(exc) -> str:
+    """只有 message，**不带**类名前缀（``stats["failed"][].error`` 的既有契约）。
+
+    族 B 三处（``docx_mathify`` 的 ``_om_or_text`` 与 ``rebuild`` 的 eqnum /
+    seg 分支）历来不带前缀，类型信息由同一条记录里的 ``kind``
+    （``_classify_failure``）承担。加前缀会让按 ``error`` 首行做 grep 的下游
+    当场失配，属 schema 变更 —— 所以单独一支，把「不带前缀」钉成显式契约。
+    """
+    return _truncate_failure_text(str(exc))
 
 def latex_to_omml_safe(latex: str, display: bool = False,
                        raw_spacing: bool = False, stats: dict | None = None):
@@ -1219,7 +1268,7 @@ def latex_to_omml_safe(latex: str, display: bool = False,
         if stats is not None:
             stats.setdefault("phasor_errors", []).append(
                 {"latex": latex,
-                 "error": f"{type(exc).__name__}: {str(exc)[:160]}"[:200]})
+                 "error": failure_error_text(exc)})
     else:
         if stats is not None:
             stats["phasor_fixes"] = stats.get("phasor_fixes", 0) + n

@@ -23,9 +23,8 @@ Word 里就是一片空白。
   runner 上白 skip，等于没测（P27 首轮四腿全红的教训）。
 - 凡要真跑 XSLT 的（真转换产物）→ `needs_omml`。
 
-`needs_l2m` 本文件**自建**，与 `tests/test_math_latex_guard.py:63-73` 同源：
-不 import 那个模块，是为了避免测试文件之间互相 import 造成 collection 顺序耦合
-（那边一旦改名 / 拆文件，这里会在收集期炸）。
+`needs_l2m` 与 `needs_omml` 统一来自 `tests/_omml.py`（全仓唯一一处定义，P30-D
+起三份复制收口）：那边判 `latex2mathml` 能否 import，这边判 XSL 能否找到。
 
 ## 不许误伤（这条比「全部拒」更重要）
 
@@ -45,26 +44,13 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import math_omml  # noqa: E402
-from _omml import needs_omml  # noqa: E402
+from _omml import needs_l2m, needs_omml  # noqa: E402
 
 M = math_omml.M_NS
 
 
 def _m(tag: str) -> str:
     return "{%s}%s" % (M, tag)
-
-
-def _has_latex2mathml() -> bool:
-    """层 1 只依赖 latex2mathml（在它之前就抛），不需要 Office。"""
-    try:
-        import latex2mathml  # noqa: F401
-    except Exception:
-        return False
-    return True
-
-
-needs_l2m = pytest.mark.skipif(
-    not _has_latex2mathml(), reason="needs latex2mathml")
 
 
 def convert(latex: str, **kw):

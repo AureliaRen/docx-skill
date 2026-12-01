@@ -24,15 +24,17 @@ XSLT 会丢弃间距（连普通空格也丢）。实测（`work/p29c/probe_spac
 普通空格会被 XSLT 丢掉，所以 NBSP 出现在成品文本里 = 这条命令确实被改写、并且
 在 XSLT 之后仍然存在。
 
-## 两条与直觉相反、但按实测钉住的现状
+## 与直觉相反、但按实测钉住的现状
 
 1. `\!`（负细间距）同样被改写成控制空格 —— 负间距语义**丢了**，产物里是一个
    正的 NBSP。这是 `keep_spacing` 的现状（正则表不分正负），照实钉住：
    改成正解会让 `test_negative_thin_space_also_becomes_nbsp` 变红，届时应连同
    CHANGELOG 一起改，而不是让它悄悄漂移。
-2. `\qquad` 与 `\quad` 产物**完全相同**（各一个 NBSP）：正则交替里 `qquad`
-   先匹配、同样改写成单个 `\ `。LaTeX 语义上 `\qquad` 应是两个 `\quad`，
-   现状不是。同样照实钉住。
+2. `\qquad` 曾经与 `\quad` 产物**完全相同**（各一个 NBSP）—— **P30 已修正**：
+   正则对 `\qquad` 改写两次，产物是两个 NBSP。旧形态留在这里只为可追溯：它一度
+   被当成契约定住，正是教训 61/64 说的「把 bug 固化成契约」。`\qquad` 的现行
+   契约在 `test_qquad_is_two_nbsp_and_differs_from_quad` 与
+   `tests/test_qquad_entry_parity.py`。
 
 实测矩阵见 `docs/reports/P29-C-TESTS.md` 第 2 节。
 """
@@ -117,7 +119,7 @@ def test_spacing_command_is_not_silently_dropped(cmd):
     assert joined != "ab", "%s 的间距被静默删除（m:t=%r）" % (_spaced(cmd), texts)
 
 
-# ── (2) 两条与直觉相反的现状（照实钉住，改则须连带改文档）───────────────
+# ── (2) 现状钉子：负间距语义丢失（`\qquad` 已于 P30 修正）────────────────
 
 
 def test_negative_thin_space_also_becomes_nbsp():
@@ -133,18 +135,28 @@ def test_negative_thin_space_also_becomes_nbsp():
     assert not any("-" in t for t in texts), "不该凭空插入负号：%r" % (texts,)
 
 
-def test_qquad_currently_equals_quad_single_nbsp():
-    r"""`\qquad` 与 `\quad` 产物相同（各一个 NBSP），不是 LaTeX 语义。
+def test_qquad_is_two_nbsp_and_differs_from_quad():
+    r"""P30 起的契约：`\qquad` 落成**两个** NBSP，与 `\quad` 的单个不再等价。
 
-    成因：正则交替是 `(?:qquad|quad|,|;|:|!)`，`qquad` 先命中、被改写成单个
-    控制空格，所以两者等价。LaTeX 里 `\qquad` 应约等于两个 `\quad`。
-    钉住现状；要修正则本用例一起改（报告 §8 记了这条作为 P30 候选）。
+    历史（可追溯）：P29 时本用例断言 `quad_texts == qquad_texts`，把「两个入口
+    产物不一致」的缺陷固化成契约 —— 正则 `(?:qquad|quad|,|;|:|!)` 把 `\qquad`
+    与 `\quad` 一视同仁改写成单个控制空格，单条入口因此丢掉 LaTeX 语义
+    （`\qquad` ≈ 两个 `\quad`），而批量入口 `docx_mathify._PLAIN_CMD` 一直是
+    两个 NBSP。P30 修法后两侧对齐，本用例正面翻面而不是删除。
+
+    ⚠️ 计数必须**字符级**求和：两个 NBSP 会落进**同一个** `m:t` 节点
+    （实测 `m:t = ['a', '\xa0\xa0', 'b']`），`texts.count(NBSP)` 数的是
+    「整节点恰好等于一个 NBSP」的节点个数，会读成 0。
     """
     quad_texts = _texts(_convert(_spaced(r"\quad")))
     qquad_texts = _texts(_convert(_spaced(r"\qquad")))
-    assert quad_texts == qquad_texts, "\\quad 与 \\qquad 产物分叉了：%r vs %r" % (
-        quad_texts, qquad_texts)
-    assert quad_texts.count(NBSP) == 1
+    quad_nbsp = sum(t.count(NBSP) for t in quad_texts)
+    qquad_nbsp = sum(t.count(NBSP) for t in qquad_texts)
+    assert quad_nbsp == 1, r"\quad 应产 1 个 NBSP：m:t=%r" % (quad_texts,)
+    assert qquad_nbsp == 2, r"\qquad 应产 2 个 NBSP：m:t=%r" % (qquad_texts,)
+    assert quad_texts != qquad_texts, (
+        "\\quad 与 \\qquad 产物仍完全相同（P30 修法没生效）：%r"
+        % (quad_texts,))
 
 
 # ── (3) 承重墙证据：关掉改写，间距就没了 ────────────────────────────────

@@ -496,7 +496,7 @@ whose third formula is `\frac`:
  "output": "…/out.docx",
  "blocks": 4,
  "formula_failures": [{"block": 2, "latex": "\\frac",
-                       "error": "LatexSyntaxError: latex2mathml 转换失败: '\\\\frac' -> "}]}
+                       "error": "LatexSyntaxError: latex2mathml 转换失败: '\\\\frac' -> 上游未给出原因；常见是命令不完整或参数缺失"}]}
 ```
 
 (Shown decoded: in the bytes on the wire every non-ASCII character inside a JSON
@@ -879,7 +879,7 @@ does not and stays a fraction.
 
 One consequence worth knowing when you read the intermediate output: a spacing
 command (`\,` `\;` `\:` `\!` `\ `) is **one token**, not a backslash plus
-punctuation. It has to be, or the operand scan of a fraction pulls the backslash
+punctuation. (`\qquad` and `\quad` are word-form commands and were always one token; since P30 `\qquad` rewrites to two control spaces — 2 NBSP — while each of the other spacing commands still yields one.) It has to be, or the operand scan of a fraction pulls the backslash
 into the denominator and the brace closes early — `1/2 m/s` would come out as
 `\frac{1}{2\},\text{m/s}`, whose denominator renders as the literal `2},`. That
 was a live bug until this round; the shape that triggers it is "a fraction
@@ -1308,8 +1308,8 @@ this round is about: a silent delivery defect, not a missing feature.
 
 | Layer | Where it runs | What it covers | What it does |
 |---|---|---|---|
-| 1. Pre-emptive rejection | `scripts/math_omml.py:975`, before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
-| 2. Post-conversion residue | `scripts/math_omml.py:1021`, after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
+| 1. Pre-emptive rejection | `scripts/math_omml.py:1041`, before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
+| 2. Post-conversion residue | `scripts/math_omml.py:1087`, after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
 | 3. After-the-fact health check | `scripts/docx_validate.py`, code `omml_latex_residue` | documents already on disk | adds a warning; `ok` and the exit code stay put |
 
 Layer 1 is the only one that can explain *why*, because it works on the source
@@ -1390,10 +1390,10 @@ Spacing and rules — `MML2OMML.XSL` has no `mspace` template, so this family sw
 | Command | Write instead |
 |---|---|
 | `\rule` | Drop it; a horizontal rule is a paragraph or table border, a fraction is `\frac`, an overline is `\overline{…}` |
-| `\hspace` | Drop it; hand-written spacing cannot survive OMML (no `mspace` template, the whole formula is swallowed) — use `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space, the only six that live |
-| `\hskip` | Drop it; TeX's raw horizontal skip (`\hskip 1em`) has no OMML node and swallows the formula — use `\quad` / `\,` / `\;` / `\:` / `\!` / the control space |
+| `\hspace` | Drop it; hand-written spacing cannot survive OMML (no `mspace` template, the whole formula is swallowed) — use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space, the only seven that live (`\qquad` rewrites to two control spaces, i.e. two NBSP; each of the other six to one) |
+| `\hskip` | Drop it; TeX's raw horizontal skip (`\hskip 1em`) has no OMML node and swallows the formula — use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space |
 | `\kern` | Drop it; TeX's raw kerning adjustment (`\kern 1pt`, one stretch component fewer than `\hskip`) is swallowed the same way — kern with `\,` / `\!`, step spacing with `\quad` |
-| `\mspace` | Drop it; that is the MathML spelling (`\mspace{1mu}`) and this chain only knows the LaTeX family — use `\quad` / `\,` / `\;` / `\:` / `\!` / the control space |
+| `\mspace` | Drop it; that is the MathML spelling (`\mspace{1mu}`) and this chain only knows the LaTeX family — use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space |
 | `\enspace` | Drop it; a fixed half-em space (0.5em) has nowhere to go in the XSL — use `\,` (3/18em) or `\:` for half a step, `\quad` for a full one |
 
 `\hspace*{1em}` needs no row of its own: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`, so it hits the same row (measured, not read off the regex).
@@ -1444,7 +1444,7 @@ The allowed side, measured on the same build: after a big operator, a subscripte
 `\sum` with `\nolimits` converts with no report at all; inside a real delimited group
 the `\middle` form converts with no report; `\def`+`\foo{1}` followed by `\foo` converts to
 `['1']`, and so does `\newcommand`+`{`+`\x`+`}{1}` followed by `\x`. The big operators the rule
-knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:557`).
+knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:606`).
 
 Two details worth knowing before you edit a formula:
 

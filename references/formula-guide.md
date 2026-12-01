@@ -508,8 +508,8 @@ Digits, operators, and function names are not variables and must stand upright.
 italic in Word.
 
 Since this round the converter repairs it in `split_runs_for_upright()`
-(`scripts/math_omml.py:192`, called from `latex_to_omml_lxml` at
-`scripts/math_omml.py:498`): it classifies each run's characters and rebuilds the
+(`scripts/math_omml.py:222`, called from `latex_to_omml_lxml` at
+`scripts/math_omml.py:1083`): it classifies each run's characters and rebuilds the
 run as segments, giving every digit run, operator, and whitelisted function name
 its own `m:rPr/m:sty val="p"`.
 
@@ -557,7 +557,7 @@ spacing with it.
 
 Two scope limits, both deliberate:
 
-- the whitelist (`UPRIGHT_FUNCS`, `scripts/math_omml.py:112`) holds 34 names and
+- the whitelist (`UPRIGHT_FUNCS`, `scripts/math_omml.py:142`) holds 34 names and
   **excludes `E`**: in engineering and physics `E` is nearly always EMF or energy,
   an italic variable, so uprighting it wholesale would damage far more formulas
   than the rare expectation operator `E[·]` would gain;
@@ -579,7 +579,7 @@ stylesheet:
   `columnalign="left"`; a matrix's `mtd` carries no `columnalign` at all
   (`array{ll}` carries `left` too, and that is correct — it asked for `l`).
 
-`align_cases_left()` (`scripts/math_omml.py:323`) therefore reads the MathML tree
+`align_cases_left()` (`scripts/math_omml.py:353`) therefore reads the MathML tree
 that `latex_to_omml_lxml` still has in hand, decides which tables are cases-like,
 and only then rewrites the matching `m:m` to `mcJc=left`.
 
@@ -877,8 +877,8 @@ and may only warn.
 
 | Layer | Function | Criterion | Failure mode it can have |
 |---|---|---|---|
-| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:793`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
-| residue | `assert_no_latex_residue` (`scripts/math_omml.py:897`) | whitespace token that *is* a command | a command glued to its neighbour |
+| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:857`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
+| residue | `assert_no_latex_residue` (`scripts/math_omml.py:961`) | whitespace token that *is* a command | a command glued to its neighbour |
 | health check | `docx_validate`, code `omml_latex_residue` | same token shape, warning only | same as residue |
 
 The pre-emptive layer is the only one that can say **why** a command is
@@ -924,13 +924,13 @@ Unicode space character as a separator. `a`+NBSP+`\zzz`+NBSP+`b` therefore yield
 token that starts with `C:` and never matches.
 
 The same shape test is used in `docx_validate.py` (`LATEX_RESIDUE_RE`,
-`scripts/docx_validate.py:301`) and in `math_omml.find_latex_residue`
-(`scripts/math_omml.py:840`), so a document is judged by the same rule before and
+`scripts/docx_validate.py:324`) and in `math_omml.find_latex_residue`
+(`scripts/math_omml.py:904`), so a document is judged by the same rule before and
 after it is written. What differs is the consequence, not the test.
 
 ### The commands layer 1 refuses by name
 
-All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:570`) groups
+All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:623`) groups
 them. The right-hand column is the replacement that ships in the error message.
 
 | Command | Write instead |
@@ -987,10 +987,10 @@ them. The right-hand column is the replacement that ships in the error message.
 | Command | Write instead |
 |---|---|
 | `\rule` | a paragraph or table border; `\frac` for a fraction, `\overline{…}` for an overline |
-| `\hspace` | nothing for hand-written spacing — OMML cannot hold it (no `mspace` template, the whole formula is swallowed); `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space, the only six that live |
-| `\hskip` | TeX's raw horizontal skip (`\hskip 1em`) has no OMML node and swallows the formula; `\quad` / `\,` / `\;` / `\:` / `\!` / the control space |
+| `\hspace` | nothing for hand-written spacing — OMML cannot hold it (no `mspace` template, the whole formula is swallowed); `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space, the only seven that live (`\qquad` rewrites to two control spaces, i.e. two NBSP; each of the other six to one) |
+| `\hskip` | TeX's raw horizontal skip (`\hskip 1em`) has no OMML node and swallows the formula; `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space |
 | `\kern` | TeX's raw kerning adjustment (`\kern 1pt`) is swallowed the same way; kern with `\,` / `\!`, step spacing with `\quad` |
-| `\mspace` | the MathML spelling (`\mspace{1mu}`) this chain does not know; `\quad` / `\,` / `\;` / `\:` / `\!` / the control space |
+| `\mspace` | the MathML spelling (`\mspace{1mu}`) this chain does not know; `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space |
 | `\enspace` | a fixed half-em space with nowhere to go in the XSL; `\,` (3/18em) or `\:` for half a step, `\quad` for a full one |
 
 `\hspace*{1em}` needs no row: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`.
@@ -1021,7 +1021,7 @@ them. The right-hand column is the replacement that ships in the error message.
 
 ### The five context-dependent names
 
-`CONTEXT_RULES` (`scripts/math_omml.py:637`) holds the names a blacklist cannot
+`CONTEXT_RULES` (`scripts/math_omml.py:699`) holds the names a blacklist cannot
 handle: each converts cleanly in one position and leaks in another, measured in
 both directions on the same build.
 
@@ -1101,9 +1101,9 @@ numbering segment or `\tag`; cross-references belong to `docx_crossref`.
 
 `docx_validate` reports the same shape as a `warning` issue and never changes `ok`
 or the exit code, because "this document already shipped residue" is not "this
-run failed". It iterates `<m:t>` only (`scripts/docx_validate.py:701`) — a
-backslash in `<w:t>` is legitimate body text — and a clean document does not grow
-the key at all. Measured issue:
+run failed". It iterates `<m:t>` only (`scripts/docx_validate.py:878`), across document,
+headers, footers, footnotes and endnotes — a backslash in `<w:t>` is legitimate body
+text — and a clean document does not grow the key at all. Measured issue:
 
 ```json
 {"severity": "warning", "code": "omml_latex_residue", "count": 2, "samples": ["\\zzz", "\\eqno"]}
@@ -1219,7 +1219,7 @@ unit string", which is most of a physics hand-out. All five two-character
 spacing commands (`\,` `\;` `\:` `\!` `\ `) are now collected as a single
 `space` token before any operand scanning runs.
 
-This is separate from `keep_spacing()` above: that one is about what survives
+This is separate from `keep_spacing()` below: that one is about what survives
 the trip through MathML and the XSLT, this one is about tokenising the LaTeX
 source before the fraction builder ever sees it.
 
@@ -1521,7 +1521,7 @@ The second is the LaTeX.
 | `--after MARKER` | place the equation after the paragraph containing that text |
 | `--before MARKER` | place it before that paragraph |
 | `--display` | emit `m:oMathPara` — a centred display equation rather than inline |
-| `--raw-spacing` | keep `\quad`, `\,`, `\;`, `\:` as written |
+| `--raw-spacing` | keep `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as written (the XSLT then drops them) |
 | `--dump` | print the generated OMML and write nothing |
 
 `--after` and `--before` are mutually exclusive, and a marker that is not found is
@@ -1550,8 +1550,8 @@ Two things the script does for you:
   gets a zero-width space run appended (`\u200b`). Without it Word promotes the
   `m:oMath` to a display equation and the layout changes under you — the same
   problem pandoc records as issue #11674.
-- Spacing commands are rewritten before conversion. `\quad`, `\,`, `\;`, `\:`
-  and `\!` do not survive the trip through MathML and the stylesheet; the
-  characters are dropped and the formula closes up. `keep_spacing()` rewrites each
-  of them to `\ `, a control space, which does survive. `--raw-spacing` turns the
-  rewrite off, and is only useful when you are inspecting what the XSLT drops.
+- Spacing commands are rewritten before conversion. `\qquad`, `\quad`, `\,`, `\;`, `\:`
+  and `\!` do not survive MathML plus the stylesheet: the characters drop and the formula
+  closes up. `keep_spacing()` rewrites each to `\ `, a control space, which does survive
+  — except `\qquad`, which becomes two control spaces (2 NBSP). Before P30 it became one,
+  indistinguishable from `\quad` on every path that runs this rewrite.

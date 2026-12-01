@@ -36,8 +36,9 @@ XSLT 之后就是一个独立的 `<m:t>`，文本恰好是那条命令。所以�
 latex2mathml 抛 `ExtraLeftOrMissingRightError`（消息还是空串）。两态各两条钉在
 `test_context_*` 里 —— 只测放行那一半，等于没测「扫得准」。
 
-OMML 可用性判定统一走 `tests/_omml.py`（全仓唯一实现）。层 1 在 latex2mathml 之前
-就抛，所以那一半不依赖 Office；层 2 要真转出 OMML，`needs_omml` 标记不能省。
+两个门控（`needs_l2m` / `needs_omml`）统一走 `tests/_omml.py`（全仓唯一实现）。
+层 1 在 latex2mathml 之前就抛，所以那一半不依赖 Office（`needs_l2m`）；层 2 要真
+转出 OMML，`needs_omml` 标记不能省。
 """
 from __future__ import annotations
 
@@ -51,26 +52,13 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import math_omml  # noqa: E402
-from _omml import needs_omml  # noqa: E402
+from _omml import needs_l2m, needs_omml  # noqa: E402
 
 M = math_omml.M_NS
 
 
 def _m(tag: str) -> str:
     return "{%s}%s" % (M, tag)
-
-
-def _has_latex2mathml() -> bool:
-    """层 1 只依赖 latex2mathml（在它之前就抛），不需要 Office。"""
-    try:
-        import latex2mathml  # noqa: F401
-    except Exception:
-        return False
-    return True
-
-
-needs_l2m = pytest.mark.skipif(
-    not _has_latex2mathml(), reason="needs latex2mathml")
 
 
 def convert(latex: str, **kw):

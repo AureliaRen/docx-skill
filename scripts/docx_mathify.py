@@ -79,7 +79,7 @@ import linear_to_latex as L
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input` /
 # `_open_document`），这里只 import，不复制判定 —— 与 `docx_edit.py` 同形。
 from docx_read import InputError, _check_input, _open_document
-from math_omml import latex_to_omml_lxml
+from math_omml import latex_to_omml_lxml, failure_error_text, failure_message_text
 from fix_phasor_dot import fix_phasor_dots
 
 XMLSPACE = "{http://www.w3.org/XML/1998/namespace}space"
@@ -732,7 +732,7 @@ def _omml_with_phasor(tex: str, stats: dict | None = None):
         if stats is not None:
             stats.setdefault("phasor_errors", []).append(
                 {"latex": tex,
-                 "error": f"{type(exc).__name__}: {str(exc)[:160]}"[:200]})
+                 "error": failure_error_text(exc)})
         return om                         # 返回未修版本：公式本身仍然可用
     if n and stats is not None:
         stats["phasor_fixes"] = stats.get("phasor_fixes", 0) + n
@@ -795,7 +795,8 @@ def _om_or_text(tex: str, fallback: str, stats: dict) -> list:
     try:
         return [_omml_with_phasor(tex, stats)]
     except Exception as exc:
-        stats["failed"].append({"latex": tex, "error": str(exc)[:200],
+        stats["failed"].append({"latex": tex,
+                                "error": failure_message_text(exc),
                                 "kind": _classify_failure(stats, before)})
         return [_text_run(None, fallback)]
 
@@ -947,7 +948,8 @@ def rebuild(p_el, segs: list[dict], stats: dict,
         try:
             om = _omml_with_phasor(eqnum["latex"], stats)
         except Exception as exc:                       # 失败 → 退回普通段落
-            stats["failed"].append({"latex": eqnum["latex"], "error": str(exc)[:200],
+            stats["failed"].append({"latex": eqnum["latex"],
+                                    "error": failure_message_text(exc),
                                     "kind": _classify_failure(stats, before)})
         if om is not None:
             r = _run_tag()
@@ -1006,7 +1008,8 @@ def rebuild(p_el, segs: list[dict], stats: dict,
         try:
             om = _omml_with_phasor(seg["latex"], stats)
         except Exception as exc:                       # 失败 → 退回原文
-            stats["failed"].append({"latex": seg["latex"], "error": str(exc)[:200],
+            stats["failed"].append({"latex": seg["latex"],
+                                    "error": failure_message_text(exc),
                                     "kind": _classify_failure(stats, before)})
             p_el.append(_text_run(seg["atoms"][0]["rpr"],
                                   "".join(a["ch"] for a in seg["atoms"])))

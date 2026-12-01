@@ -5,6 +5,50 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.4] - 2026-12-01
+
+### Added
+
+- **`docx_validate` scans headers, footers, footnotes and endnotes for OMML problems.**
+  The three math checks - `omml_empty_slot`, `omml_empty_omath` and
+  `omml_latex_residue` - used to read `word/document.xml` only, so a formula
+  dropped into a header or a footnote was never inspected. They now cover
+  `document.xml`, `header*.xml`, `footer*.xml`, `footnotes.xml` and `endnotes.xml`
+  through one shared part table, still report one issue per document, and carry a
+  new `parts` key with a per-part count (`word/header1.xml (1)` in the detail).
+  A part whose XML does not parse is reported once as `omml-part-unreadable`
+  (warning) instead of aborting the run.
+
+### Changed
+
+- **`\qquad` now converts to two spaces instead of one.** Every path that runs
+  `keep_spacing()` - the single-formula entry (`insert_formula`, a `latex` block in
+  `docx_create`) and the OMML branch of the batch entry alike - rewrote all six
+  spacing commands to a single control space, so `x \qquad y` came out byte-identical
+  to `x \quad y`: one U+00A0, the double gap lost. Only the plain-text fallback in
+  `docx_mathify.py` kept two, so one source line could render at two different widths
+  depending on which branch it took. `\qquad` now emits two control spaces (2 NBSP)
+  while `\quad`, `\,`, `\;`, `\:` and `\!` keep one each, and the branches no longer
+  diverge. The negative thin space `\!` still lands as one NBSP, and `--raw-spacing`
+  still drops every spacing command; both are unchanged.
+- **The refusal messages name `\qquad`, and a silent upstream error now speaks.**
+  `LATEX_ONLY_COMMANDS` lets seven spacing commands through, so the replacement
+  list in the `\hspace` / `\hskip` / `\mspace` messages - and in the empty
+  `<m:oMath/>` message - now starts with `\qquad` (2em) and counts seven where it used
+  to count six. A `latex2mathml` failure whose message body is empty used to render
+  as `... -> ` and nothing else; it now carries a fallback sentence naming the
+  usual cause (an incomplete command or a missing argument).
+- **Failure messages are no longer cut off at 177 characters.** The `error`
+  field in `formula_failures[]` (and the phasor-fix log) was built as
+  `"{class}: {message}"[:200]` with the message itself already sliced to 160,
+  so the outer cap never applied and every long refusal lost its last two
+  sections (the replacement syntax and what to do). All seven places that build
+  such a string - four with the class prefix, three in `docx_mathify` without -
+  now share one definition, `math_omml.FAILURE_ERROR_MAX_CHARS = 1000`, and a
+  truncated value ends in `…`. The unprefixed records keep their shape: the
+  `kind` key already carries the type. The `needs_l2m` test gate lives in one
+  module (`tests/_omml.py`) instead of a second local copy.
+
 ## [1.3.3] - 2026-11-27
 
 ### Added
@@ -871,6 +915,8 @@ closed and the sample data in the tests was replaced with neutral fixtures.
 - An existing `X.bak` is overwritten on the next in-place apply. The command
   says so on stdout; it does not rotate backups.
 
+[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.4...HEAD
+[1.3.4]: https://github.com/AureliaRen/docx-skill/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/AureliaRen/docx-skill/releases/tag/v1.3.3
 [1.3.2]: https://github.com/AureliaRen/docx-skill/releases/tag/v1.3.2
 [1.3.1]: https://github.com/AureliaRen/docx-skill/releases/tag/v1.3.1

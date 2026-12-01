@@ -134,8 +134,8 @@ same zero-width space (U+200B) run ``docx_mathify`` appends inside table cells.
 
 Conversion goes through ``math_omml.latex_to_omml_safe()`` — LaTeX → OMML, then
 ``fix_phasor_dots`` (``m:limUpp`` → ``m:acc``; without it ``\\dot{I}`` renders as a
-large glyph with a floating dot), then a structural self-check.  ``math_omml`` is
-imported **inside** the block handler on purpose: it needs ``latex2mathml`` and
+large glyph with a floating dot), then a structural self-check.  That conversion
+call is imported **inside** the block handler on purpose: it needs ``latex2mathml``
 ``MML2OMML.XSL`` (shipped with Office), and a spec with no formula must keep
 working on a machine that has neither.
 
@@ -1302,10 +1302,10 @@ def _caption_glues_to_next_table(blocks: list, index: int) -> bool:
 def _latex_element(latex: str, display: bool):
     """One LaTeX string → the OMML element that carries it.
 
-    ``math_omml`` is imported here, not at module level, on purpose: it needs
-    ``latex2mathml`` and Microsoft's ``MML2OMML.XSL`.  A top-level import would
-    make ``docx_create`` itself unimportable on a machine without Office, so a
-    spec with no formula at all would stop working for an unrelated reason.
+    The conversion call is imported here, not at module level, on purpose: it
+    needs ``latex2mathml`` and Microsoft's ``MML2OMML.XSL``.  A top-level import
+    would make ``docx_create`` itself unimportable on a machine without Office,
+    so a spec with no formula would stop working for an unrelated reason.
 
     ``latex_to_omml_safe`` is the wrapper that also repairs phasor dots
     (``\\dot{I}`` → ``m:acc``); the bare ``latex_to_omml_lxml`` would leave
@@ -1502,7 +1502,10 @@ def add_block(doc, block: dict, blocks: list | None = None,
             formula_failures.append({
                 "block": index,
                 "latex": block["latex"],
-                "error": f"{type(exc).__name__}: {str(exc)[:160]}"[:200],
+                # Whole message, up to FAILURE_ERROR_MAX_CHARS: a layer-1
+                # rejection ends with the *replacement* syntax, so cutting it
+                # short would leave the caller knowing only that it failed.
+                "error": _failure_error_text(exc),
             })
             para.add_run(block["latex"])
         else:
@@ -1546,6 +1549,33 @@ def add_block(doc, block: dict, blocks: list | None = None,
         _apply_para_format(para, block,
                            skip_bookmark=own_bookmark or i > 0)
     return made
+
+
+# ---- how much of a failure message is kept ----------------------------------
+#
+# The budget is NOT defined here any more.  FAILURE_ERROR_MAX_CHARS, the
+# ellipsis mark and the formatter live in math_omml -- the formula engine all
+# four entry points share -- so docx_create, docx_mathify, insert_formula and
+# math_omml itself cannot drift apart again.  This file only re-exports them,
+# which is what callers and tests read
+# (docx_create.FAILURE_ERROR_MAX_CHARS / docx_create._failure_error_text).
+#
+# The history is worth keeping: this used to be a two-tier cut -- 160 characters
+# on the message, then 200 on the finished field.  The class prefix is a fixed
+# 17-20 characters, so the inner cap always fired first (17 + 160 = 177 < 200)
+# and the outer 200 was unreachable dead code.  Two tiers only mean something
+# when the outer one can bind, which here it cannot by construction -- so there
+# is exactly ONE cap, on the finished field.  The value, and how it was
+# measured, is documented in math_omml next to the constant.
+#
+# Imported here rather than at the top of the file: every document that quotes a
+# line number of this script is anchored above this point, and a top-of-file
+# import would shift all of them.  math_omml keeps latex2mathml, lxml and the
+# XSL out of import time, so this import is free and cannot make docx_create
+# unimportable on a machine without a formula toolchain.
+from math_omml import (                # noqa: F401 - re-exported, see above
+    FAILURE_ERROR_MAX_CHARS, _TRUNCATION_MARK,
+    failure_error_text as _failure_error_text)
 
 
 # ---- spec validation --------------------------------------------------------
