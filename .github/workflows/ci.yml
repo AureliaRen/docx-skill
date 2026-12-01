@@ -399,7 +399,18 @@ jobs:
           python - "$log" "$collect_log" <<'PY'
           import pathlib, re, sys
 
-          MIN_PASSED = 2349                        # monotone floor, measured on a clean clone
+          MIN_PASSED = 2412                        # monotone floor, measured on a clean clone
+                                                   # 2026-12-01 PR#10 four legs: ubuntu 2412/893
+                                                   # (both pythons), windows 2415/890 (both).
+                                                   # The floor is the WEAKEST leg (ubuntu).
+                                                   # +63 on the weakest leg = 69 newly collected
+                                                   # minus 6 that skip without Office (all six are
+                                                   # in the qquad-parity file: four parametrised
+                                                   # cases at :130 plus one each at :146/:162).
+                                                   # Most of the local delta reaches the
+                                                   # runner this time, unlike PR#9 where 182
+                                                   # of 232 skipped. Do NOT read the +69 local
+                                                   # delta as a floor.
                                                    # 2026-11-27 PR#9 four legs: ubuntu 2349/887
                                                    # (both pythons), windows 2352/884 (both).
                                                    # The floor is the WEAKEST leg (ubuntu).
