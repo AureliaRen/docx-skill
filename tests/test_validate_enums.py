@@ -37,13 +37,13 @@ Run:  python -m pytest tests/test_validate_enums.py -q
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+
+from _helpers import rewrite_part, run_cli  # noqa: E402
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPTS = SKILL / "scripts"
@@ -63,12 +63,7 @@ WARN_CODE = "nonstandard-run-property"
 
 # ---- helpers -----------------------------------------------------------------
 
-def run_validate(path) -> subprocess.CompletedProcess:
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), str(path)],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False)
-
+# run_validate → _helpers.run_cli
 
 def report_of(proc) -> dict:
     """stdout 必须整份是 JSON —— 校验器不许拿报告换 traceback。"""
@@ -89,25 +84,22 @@ def patch_run_properties(src: Path, dst: Path, snippet: str) -> Path:
     其余部件逐字节原样复制（``writestr`` 用同一个 ``ZipInfo``），所以包里唯一
     的差异就是 ``snippet`` —— 测试失败时不会混进别的变量。
     """
-    with zipfile.ZipFile(src) as zin, \
-            zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
-        for item in zin.infolist():
-            data = zin.read(item.filename)
-            if item.filename == "word/document.xml":
-                text = data.decode("utf-8")
-                at = text.find("<w:r>")
-                if at < 0:                      # 带属性的 run 开标签
-                    at = text.find("<w:r ")
-                    at += 5
-                else:
-                    at += 5
-                text = (text[:at]
-                        + '<w:rPr><w:rFonts w:ascii="Times New Roman" '
-                          'w:hAnsi="Times New Roman"/><w:sz w:val="24"/>'
-                        + snippet + "</w:rPr>"
-                        + text[at:])
-                data = text.encode("utf-8")
-            zout.writestr(item, data)
+    def _inject_rpr(data: bytes) -> bytes:
+        text = data.decode("utf-8")
+        at = text.find("<w:r>")
+        if at < 0:                      # 带属性的 run 开标签
+            at = text.find("<w:r ")
+            at += 5
+        else:
+            at += 5
+        text = (text[:at]
+                + '<w:rPr><w:rFonts w:ascii="Times New Roman" '
+                  'w:hAnsi="Times New Roman"/><w:sz w:val="24"/>'
+                + snippet + "</w:rPr>"
+                + text[at:])
+        return text.encode("utf-8")
+
+    rewrite_part(src, dst, "word/document.xml", _inject_rpr)
     return dst
 
 
@@ -146,7 +138,7 @@ FATAL = [
 def test_illegal_value_is_an_error(base_docx, tmp_path, tag, value):
     path = build(base_docx, tmp_path, f'<w:{tag} w:val="{value}"/>',
                  f"{tag}_{value}.docx")
-    proc = run_validate(path)
+    proc = run_cli("docx_validate.py", path, text=True)
     rep = report_of(proc)
 
     assert proc.returncode == 1, (tag, value, proc.stdout, proc.stderr)
@@ -168,7 +160,7 @@ def test_missing_val_is_an_error(base_docx, tmp_path, tag):
     三者全部 com_error 25272。
     """
     path = build(base_docx, tmp_path, f"<w:{tag}/>", f"{tag}_noval.docx")
-    proc = run_validate(path)
+    proc = run_cli("docx_validate.py", path, text=True)
     rep = report_of(proc)
 
     assert proc.returncode == 1
@@ -204,7 +196,7 @@ def test_vert_align_normal_is_reported_as_clean(base_docx, tmp_path):
     """
     path = build(base_docx, tmp_path, '<w:vertAlign w:val="normal"/>',
                  "va_normal.docx")
-    proc = run_validate(path)
+    proc = run_cli("docx_validate.py", path, text=True)
     rep = report_of(proc)
 
     assert proc.returncode == 0, proc.stdout
@@ -226,7 +218,7 @@ def test_effect_ants_is_an_error(base_docx, tmp_path):
     """
     path = build(base_docx, tmp_path, '<w:effect w:val="ants"/>',
                  "effect_ants.docx")
-    proc = run_validate(path)
+    proc = run_cli("docx_validate.py", path, text=True)
     rep = report_of(proc)
 
     assert proc.returncode == 1, proc.stdout
@@ -278,7 +270,7 @@ def test_word_opens_but_schema_forbids_is_never_an_error(base_docx, tmp_path):
     ]
     for snippet, expected in cases:
         path = build(base_docx, tmp_path, snippet, "wbx.docx")
-        proc = run_validate(path)
+        proc = run_cli("docx_validate.py", path, text=True)
         rep = report_of(proc)
         assert proc.returncode == 0, (snippet, proc.stdout)
         assert rep["ok"] is True, (snippet, rep)
@@ -300,7 +292,7 @@ def test_legal_highlight_is_clean(base_docx, tmp_path, value):
     """尤其 ``darkMagenta``：它就是被要求支持的那个值，绝不能报。"""
     path = build(base_docx, tmp_path, f'<w:highlight w:val="{value}"/>',
                  f"ok_hl_{value}.docx")
-    proc = run_validate(path)
+    proc = run_cli("docx_validate.py", path, text=True)
     rep = report_of(proc)
 
     assert proc.returncode == 0, (value, proc.stdout)
@@ -308,8 +300,8 @@ def test_legal_highlight_is_clean(base_docx, tmp_path, value):
     assert enum_issues(rep) == []
 
 
-@pytest.mark.parametrize("value", ["baseline", "normal", "subscript",
-                                  "superscript"])
+@pytest.mark.parametrize("value", [
+    "baseline", "normal", "subscript", "superscript"])
 def test_legal_vert_align_is_clean(base_docx, tmp_path, value):
     """``normal`` 必须在里面（P21）。
 
@@ -322,13 +314,13 @@ def test_legal_vert_align_is_clean(base_docx, tmp_path, value):
     """
     path = build(base_docx, tmp_path, f'<w:vertAlign w:val="{value}"/>',
                  f"ok_va_{value}.docx")
-    proc = run_validate(path)
+    proc = run_cli("docx_validate.py", path, text=True)
     assert proc.returncode == 0, (value, proc.stdout)
     assert enum_issues(report_of(proc)) == []
 
 
-@pytest.mark.parametrize("value", ["blinkBackground", "lights", "sparkle",
-                                  "none"])
+@pytest.mark.parametrize("value", [
+    "blinkBackground", "lights", "sparkle", "none"])
 def test_legal_effect_is_clean(base_docx, tmp_path, value):
     """Word 能打开的 ``ST_TextEffect`` 值一个都不许响。
 
@@ -337,7 +329,7 @@ def test_legal_effect_is_clean(base_docx, tmp_path, value):
     """
     path = build(base_docx, tmp_path, f'<w:effect w:val="{value}"/>',
                  f"ok_effect_{value}.docx")
-    assert enum_issues(report_of(run_validate(path))) == []
+    assert enum_issues(report_of(run_cli("docx_validate.py", path, text=True))) == []
 
 
 @pytest.mark.parametrize("value", [
@@ -348,14 +340,14 @@ def test_legal_effect_is_clean(base_docx, tmp_path, value):
 def test_legal_underline_is_clean(base_docx, tmp_path, value):
     path = build(base_docx, tmp_path, f'<w:u w:val="{value}"/>',
                  f"ok_u_{value}.docx")
-    assert enum_issues(report_of(run_validate(path))) == []
+    assert enum_issues(report_of(run_cli("docx_validate.py", path, text=True))) == []
 
 
 @pytest.mark.parametrize("value", ["auto", "FF0000", "000000", "ff00aa"])
 def test_legal_color_is_clean(base_docx, tmp_path, value):
     path = build(base_docx, tmp_path, f'<w:color w:val="{value}"/>',
                  f"ok_c_{value}.docx")
-    assert enum_issues(report_of(run_validate(path))) == []
+    assert enum_issues(report_of(run_cli("docx_validate.py", path, text=True))) == []
 
 
 @pytest.mark.parametrize("snippet", [
@@ -371,7 +363,7 @@ def test_absent_or_unrelated_value_is_clean(base_docx, tmp_path, snippet):
     ``ST_Underline`` 的值，混起来查就会误报。
     """
     path = build(base_docx, tmp_path, snippet, "ok_absent.docx")
-    assert enum_issues(report_of(run_validate(path))) == []
+    assert enum_issues(report_of(run_cli("docx_validate.py", path, text=True))) == []
 
 
 def test_plain_document_without_rpr_is_clean(tmp_path):
@@ -380,7 +372,7 @@ def test_plain_document_without_rpr_is_clean(tmp_path):
     path = tmp_path / "plain.docx"
     Document().save(str(path))
 
-    proc = run_validate(path)
+    proc = run_cli("docx_validate.py", path, text=True)
     rep = report_of(proc)
     assert proc.returncode == 0, proc.stdout
     assert rep["ok"] is True
@@ -393,7 +385,7 @@ def test_real_smoke_documents_are_clean():
     if not docs:
         pytest.skip("_smoke/*.docx not shipped with the repo")
     for doc in docs:
-        rep = report_of(run_validate(doc))
+        rep = report_of(run_cli("docx_validate.py", doc, text=True))
         assert enum_issues(rep) == [], (doc.name, rep["issues"])
 
 
@@ -416,7 +408,7 @@ def test_out_of_schema_but_word_opens_is_a_warning(base_docx, tmp_path,
     ``warning``：``ok`` 仍是 ``true``，退出码仍是 0，但报告里说清楚。
     """
     path = build(base_docx, tmp_path, snippet, f"warn_{tag}.docx")
-    proc = run_validate(path)
+    proc = run_cli("docx_validate.py", path, text=True)
     rep = report_of(proc)
 
     assert proc.returncode == 0, (snippet, proc.stdout)
@@ -429,7 +421,7 @@ def test_out_of_schema_but_word_opens_is_a_warning(base_docx, tmp_path,
 def test_warning_does_not_pollute_ok(base_docx, tmp_path):
     """warning 只出现在 issues 里，不许把 ``ok`` 翻成 false（P17 的 severity 契约）。"""
     path = build(base_docx, tmp_path, '<w:color w:val="red"/>', "warn_only.docx")
-    rep = report_of(run_validate(path))
+    rep = report_of(run_cli("docx_validate.py", path, text=True))
     assert rep["ok"] is True
     assert any(i["severity"] == "warning" for i in rep["issues"])
 
@@ -472,7 +464,7 @@ def test_illegal_value_in_any_run_property_part_is_caught(base_docx, tmp_path,
                 data = text.encode("utf-8")
             zout.writestr(item, data)
 
-    proc = run_validate(dst)
+    proc = run_cli("docx_validate.py", dst, text=True)
     rep = report_of(proc)
     assert proc.returncode == 1, (part, proc.stdout)
     got = enum_issues(rep)
@@ -486,7 +478,7 @@ def test_several_bad_values_are_each_reported(base_docx, tmp_path):
     path = build(base_docx, tmp_path,
                  '<w:highlight w:val="purple"/><w:vertAlign w:val="bogus"/>',
                  "two_bad.docx")
-    rep = report_of(run_validate(path))
+    rep = report_of(run_cli("docx_validate.py", path, text=True))
     got = enum_issues(rep)
     assert len(got) == 2
     details = " ".join(i["detail"] for i in got)
@@ -502,15 +494,8 @@ def test_unreadable_part_is_skipped_not_fatal(base_docx, tmp_path):
     枚举 issue 只是噪音。要紧的是**报告还在**（JSON on stdout，不是栈帧）。
     """
     dst = tmp_path / "broken_settings.docx"
-    with zipfile.ZipFile(base_docx) as zin, \
-            zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
-        for item in zin.infolist():
-            data = zin.read(item.filename)
-            if item.filename == "word/settings.xml":
-                data = b"<w:settings"
-            zout.writestr(item, data)
-
-    proc = run_validate(dst)
+    rewrite_part(base_docx, dst, "word/settings.xml", lambda _: b"<w:settings")
+    proc = run_cli("docx_validate.py", dst, text=True)
     rep = report_of(proc)                # 不许是 traceback
     assert enum_issues(rep) == []
     assert proc.stdout.strip().startswith("{")
@@ -518,5 +503,5 @@ def test_unreadable_part_is_skipped_not_fatal(base_docx, tmp_path):
 
 def test_report_shape_is_unchanged_for_healthy_doc(base_docx):
     """健康文档的报告形状不变：``{"ok": true, "issues": []}``。"""
-    rep = report_of(run_validate(base_docx))
+    rep = report_of(run_cli("docx_validate.py", base_docx, text=True))
     assert rep == {"ok": True, "issues": []}

@@ -732,8 +732,8 @@ def test_dump_switch_writes_nothing_and_prints_parsable_paragraph(tmp_path: Path
 
     proc = run_insert(up, r"\frac{a}{b}", "--dump")
     assert proc.returncode == 0, (
-        "rc=%s stderr=%r" % (proc.returncode,
-                            proc.stderr.decode("utf-8", "replace")))
+        "rc=%s stderr=%r" % (
+            proc.returncode, proc.stderr.decode("utf-8", "replace")))
 
     # ← 承重断言 1：文件一个字节都没动
     assert doc_sha(up) == sha_before, (
@@ -762,7 +762,7 @@ def test_raw_spacing_keeps_latex_spacing_instead_of_nbsp_run(tmp_path: Path):
     r"""``--raw-spacing``：不做 ``\quad → \ `` 改写，产物 **少一个 m:r**。
 
     默认路径经 ``math_omml.keep_spacing()``：
-    ``re.sub(r"\\(qquad|quad|,|;|:|!)", lambda m: "\\ " * (2 if m.group(1) == "qquad" else 1), latex)`` —— ``\quad`` 被改写成
+    ``re.sub(r"\\(qquad|quad|,|;|:|!)", lambda m: "\\ " * (2 if m.group(1) == "qquad" else 1), latex)`` — ``\quad`` 被改写成
     控制空格 ``\ ``，产物里落成一个 **NBSP run**（``m:rPr/m:sty@val="p"`` +
     ``m:t`` = ``\u00a0``）。``--raw-spacing`` 跳过这一步，``\quad`` 原样进
     ``latex2mathml``，XSLT 把这个间距命令丢掉。
@@ -945,6 +945,7 @@ def test_after_with_dump_is_rejected_as_usage_error(tmp_path: Path):
     assert "<w:p" not in stdout, (
         f"互斥时不该还打印 OMML（说明 --dump 分支先跑了）：{stdout[:200]!r}")
     assert "Inserted" not in stdout, f"stdout 出现了写入分支的措辞：{stdout[:200]!r}"
+
 
 # ===========================================================================
 # P6-FIX-C2 · 13) 空 marker：旧版 rc=0 且静默追加到文末 → 现在用法错误 exit 2
@@ -1225,6 +1226,8 @@ def test_position_echo_inside_table_cell_reports_tc_index(tmp_path: Path):
 #    目录不对时脚本在需要 XSL 之前就退 2，报的是 document.xml，不是 MML2OMML.XSL。
 #
 # 唯一要挂的是**合法对照**（最后一条）：它得真跑公式链，没有 XSL 就无从插公式。
+
+
 def _bad_unpacked(tmp_path: Path, kind: str) -> tuple[Path, str]:
     """造一档坏 ``unpacked_dir``，返回 ``(目录, stderr 里应出现的措辞)``。"""
     if kind == "missing":

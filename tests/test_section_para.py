@@ -696,7 +696,6 @@ def test_section_cli_rejects_a_bad_section_index(tmp_path):
         sys.argv = old
 
 
-
 # ---------------------------------------------------------------------------
 # the page-number field's run properties
 # ---------------------------------------------------------------------------

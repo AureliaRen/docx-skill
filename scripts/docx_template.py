@@ -64,17 +64,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallbacks
 
-from docx_read import InputError, _check_input
-from docx_utils import W, wtag, XML_SPACE, regw
+from docx_read import InputError, _check_input  # noqa: E402
+from docx_utils import W, wtag, XML_SPACE, regw  # noqa: E402
 
 _RPR_MAP = {"rFonts":"font","b":"bold","bCs":"boldCs","i":"italic","iCs":"italicCs",
             "u":"underline","color":"color","sz":"size","szCs":"sizeCs",
             "vertAlign":"vertAlign","kern":"kern"}
 _PPR_MAP = {"jc":"align","outlineLvl":"outlineLevel"}
-_STYLE_ID = {"normal":"Normal","heading 1":"Heading1","heading 2":"Heading2",
-    "heading 3":"Heading3","heading 4":"Heading4","heading 5":"Heading5",
-    "heading 6":"Heading6","heading 7":"Heading7","heading 8":"Heading8",
-    "heading 9":"Heading9","title":"Title","subtitle":"Subtitle"}
+_STYLE_ID = {
+    "normal": "Normal", "heading 1": "Heading1", "heading 2": "Heading2",
+    "heading 3": "Heading3", "heading 4": "Heading4", "heading 5": "Heading5",
+    "heading 6": "Heading6", "heading 7": "Heading7", "heading 8": "Heading8",
+    "heading 9": "Heading9", "title": "Title", "subtitle": "Subtitle",
+}
 
 
 # ---- parse helpers ----
@@ -108,7 +110,10 @@ def _parse_ppr(ppr: ET.Element | None) -> dict | None:
 
 
 # ---- subprocess wrappers ----
-def _env(): e = __import__('os').environ.copy(); e.setdefault("PYTHONIOENCODING","utf-8"); return e
+def _env():
+    e = __import__('os').environ.copy()
+    e.setdefault("PYTHONIOENCODING", "utf-8")
+    return e
 
 
 def _run_node(script: str, output: str) -> None:
@@ -151,7 +156,8 @@ def _extract(docx: Path) -> dict:
 
     sx = blobs.get("word/styles.xml")
     if sx is not None:
-        regw(); tree = ET.ElementTree(ET.fromstring(sx))
+        regw()
+        tree = ET.ElementTree(ET.fromstring(sx))
         dd = tree.getroot().find(wtag("docDefaults"))
         if dd is not None:
             rp = dd.find(wtag("rPrDefault"))
@@ -172,7 +178,8 @@ def _extract(docx: Path) -> dict:
 
     dx = blobs.get("word/document.xml")
     if dx is not None:
-        regw(); tree = ET.ElementTree(ET.fromstring(dx))
+        regw()
+        tree = ET.ElementTree(ET.fromstring(dx))
         sect = tree.getroot().find(f"{wtag('body')}/{wtag('sectPr')}")
         if sect is not None:
             pg = sect.find(wtag("pgSz"))
@@ -182,8 +189,11 @@ def _extract(docx: Path) -> dict:
                 if o := pg.get(wtag("orient"),""): tpl["page"]["orientation"] = o
             pm = sect.find(wtag("pgMar"))
             if pm is not None:
-                tpl["page"]["margins"] = {a: int(pm.get(wtag(a))) for a in
-                    ("top","right","bottom","left","header","footer") if pm.get(wtag(a))}
+                tpl["page"]["margins"] = {
+                    a: int(pm.get(wtag(a)))
+                    for a in ("top", "right", "bottom", "left", "header", "footer")
+                    if pm.get(wtag(a))
+                }
     return tpl
 
 
@@ -248,7 +258,9 @@ def _fix_formula_markers(doc: ET.Element) -> int:
 
 # ---- apply: new document (docx-js) ----
 def _gen_js(tpl: dict) -> str:
-    p = tpl.get("page",{}); d = tpl.get("defaults",{}); dr = d.get("run",{})
+    p = tpl.get("page", {})
+    d = tpl.get("defaults", {})
+    dr = d.get("run", {})
     w, h = p.get("width",12240), p.get("height",15840)
     mg = p.get("margins",{})
 
@@ -258,7 +270,12 @@ def _gen_js(tpl: dict) -> str:
         df = {k: f.get(k, df[k]) for k in df} if isinstance(f, dict) else f
     ds = int(dr.get("size",{}).get("val",24)) if isinstance(dr.get("size"), dict) else int(dr.get("size", 24))
 
-    font_js = "{" + ", ".join(f'{k}: "{v}"' for k, v in (df.items() if isinstance(df, dict) else {})) + "}" if isinstance(df, dict) else f'"{df}"'
+    if isinstance(df, dict):
+        font_js = "{" + ", ".join(
+            f'{k}: "{v}"' for k, v in df.items()
+        ) + "}"
+    else:
+        font_js = f'"{df}"'
 
     styles_js = []
     for name, s in tpl.get("styles",{}).items():
@@ -266,7 +283,13 @@ def _gen_js(tpl: dict) -> str:
         sid = _STYLE_ID.get(name.lower(), name)
         ro = _run_opts(s.get("run",{}), df, ds)
         po = _para_opts(s.get("paragraph",{}))
-        styles_js.append(f'    {{ id: "{sid}", name: "{name}", basedOn: "Normal", next: "Normal", quickFormat: true, run: {{ {", ".join(ro)} }}, paragraph: {{ {", ".join(po)} }} }}')
+        run_str = ", ".join(ro)
+        para_str = ", ".join(po)
+        styles_js.append(
+            f'    {{ id: "{sid}", name: "{name}", basedOn: "Normal",'
+            f' next: "Normal", quickFormat: true,'
+            f' run: {{ {run_str} }}, paragraph: {{ {para_str} }} }}'
+        )
 
     # Pick heading styles for placeholder paragraphs (sorted by outline level)
     _NON_HEADING = {"normal", "normal (web)", "body text", "body text indent",
@@ -337,7 +360,8 @@ const doc = new Document({{
 {styles_block}
     ] }},
   sections: [{{ properties: {{ page: {{ size: {{ width: {w}, height: {h} }},
-    margin: {{ top: {mg.get('top',1440)}, right: {mg.get('right',1440)}, bottom: {mg.get('bottom',1440)}, left: {mg.get('left',1440)} }} }} }},
+    margin: {{ top: {mg.get('top',1440)}, right: {mg.get('right',1440)},
+      bottom: {mg.get('bottom',1440)}, left: {mg.get('left',1440)} }} }} }},
     children: [
 {placeholders_block}
     ] }}]
@@ -355,18 +379,22 @@ def _run_opts(run: dict, df, ds: int) -> list[str]:
                 o.append(f'font: {{ ascii: "{ascii}", hAnsi: "{ascii}", eastAsia: "{f["eastAsia"]}", cs: "{ascii}" }}')
             else: o.append(f'font: "{ascii}"')
     if "size" in run:
-        s = run["size"]; o.append(f"size: {int(s.get('val',ds)) if isinstance(s,dict) else int(s)}")
+        s = run["size"]
+        o.append(f"size: {int(s.get('val', ds)) if isinstance(s, dict) else int(s)}")
     if "bold" in run: o.append("bold: true")
     if "italic" in run: o.append("italics: true")
     if "color" in run:
-        c = run["color"]; o.append(f'color: "{c.get("val","000000") if isinstance(c,dict) else c}"')
+        c = run["color"]
+        o.append(f'color: "{c.get("val","000000") if isinstance(c,dict) else c}"')
     else: o.append('color: "000000"')
     if "vertAlign" in run:
-        v = run["vertAlign"]; vv = v.get("val","") if isinstance(v,dict) else v
+        v = run["vertAlign"]
+        vv = v.get("val", "") if isinstance(v, dict) else v
         if vv == "superscript": o.append("superScript: true")
         elif vv == "subscript": o.append("subScript: true")
     if "underline" in run:
-        u = run["underline"]; uv = u.get("val","single") if isinstance(u,dict) else u
+        u = run["underline"]
+        uv = u.get("val", "single") if isinstance(u, dict) else u
         if uv != "none": o.append(f'underline: {{ type: "{uv}" }}')
     return o
 
@@ -374,7 +402,8 @@ def _run_opts(run: dict, df, ds: int) -> list[str]:
 def _para_opts(para: dict) -> list[str]:
     o = []
     if "spacing" in para:
-        sp = para["spacing"]; parts = []
+        sp = para["spacing"]
+        parts = []
         for k in ("after","before","line"):
             if k in sp: parts.append(f"{k}: {int(sp[k])}")
         if "lineRule" in sp: parts.append(f'lineRule: "{sp["lineRule"]}"')
@@ -429,11 +458,13 @@ def _style_heading_js(name: str, style_info: dict) -> str:
 def _apply_existing(tpl: dict, docx: Path, fix_formulas: bool = False) -> None:
     names, blobs = _read_blobs(docx)
     if "word/styles.xml" in blobs:
-        regw(); tree = ET.ElementTree(ET.fromstring(blobs["word/styles.xml"]))
+        regw()
+        tree = ET.ElementTree(ET.fromstring(blobs["word/styles.xml"]))
         _patch_styles(tree.getroot(), tpl)
         blobs["word/styles.xml"] = _tree_to_bytes(tree)
     if "word/document.xml" in blobs:
-        regw(); tree = ET.ElementTree(ET.fromstring(blobs["word/document.xml"]))
+        regw()
+        tree = ET.ElementTree(ET.fromstring(blobs["word/document.xml"]))
         _patch_page(tree.getroot(), tpl)
         if fix_formulas:
             n = _fix_formula_markers(tree.getroot())
@@ -481,10 +512,12 @@ def _patch_styles(root: ET.Element, tpl: dict) -> None:
 _TAG_JSON = {"font":"rFonts","size":"sz","bold":"b","italic":"i","color":"color",
              "vertAlign":"vertAlign","underline":"u","kern":"kern","sizeCs":"szCs","boldCs":"bCs"}
 
+
 def _merge_rpr(rpr: ET.Element, props: dict) -> None:
     for jk, xt in _TAG_JSON.items():
         if jk not in props: continue
-        v = props[jk]; old = rpr.find(wtag(xt))
+        v = props[jk]
+        old = rpr.find(wtag(xt))
         if old is not None: rpr.remove(old)
         if v in (False,"0","","none"): continue
         e = ET.SubElement(rpr, wtag(xt))
@@ -519,7 +552,8 @@ def _add_style(root: ET.Element, name: str, s: dict) -> None:
     elem.set(wtag("type"), stype)
     if sid: elem.set(wtag("styleId"), sid)
     if "customStyle" in s: elem.set(wtag("customStyle"), "1")
-    nm = ET.SubElement(elem, wtag("name")); nm.set(wtag("val"), name)
+    nm = ET.SubElement(elem, wtag("name"))
+    nm.set(wtag("val"), name)
     if bo := s.get("basedOn",""):
         elem.set(wtag("basedOn"), bo)
     if "run" in s:
@@ -535,8 +569,11 @@ def _patch_page(root: ET.Element, tpl: dict) -> None:
     if not pg: return
     sect = root.find(f"{wtag('body')}/{wtag('sectPr')}")
     if sect is None: return
-    for json_key, tag, xml_attr in [("width","pgSz","w"),("height","pgSz","h"),
-        ("orientation","pgSz","orient")]:
+    for json_key, tag, xml_attr in [
+        ("width", "pgSz", "w"),
+        ("height", "pgSz", "h"),
+        ("orientation", "pgSz", "orient"),
+    ]:
         if json_key in pg:
             e = sect.find(wtag(tag))
             if e is None: e = ET.SubElement(sect, wtag(tag))
@@ -659,9 +696,11 @@ def main(argv=None):
         description="Extract/apply docx formatting templates, fill {{token}} placeholders")
     sp = p.add_subparsers(dest="cmd", required=True)
     e = sp.add_parser("extract", help="dump page setup + styles to JSON")
-    e.add_argument("template"); e.add_argument("-o","--output")
+    e.add_argument("template")
+    e.add_argument("-o", "--output")
     a = sp.add_parser("apply", help="apply a template JSON to a new or existing docx")
-    a.add_argument("template"); a.add_argument("-o","--output")
+    a.add_argument("template")
+    a.add_argument("-o", "--output")
     a.add_argument("--to")
     # Two formula channels, two dests, two defaults:
     #   marker channel -> dest=fix_formulas,   default ON,  ``--no-fix-formulas``
@@ -702,18 +741,22 @@ def main(argv=None):
         _guard_docx(tpl_path)
         values_path = Path(args.values)
         if not values_path.exists():
-            print(f"error: {values_path} not found", file=sys.stderr); return 1
+            print(f"error: {values_path} not found", file=sys.stderr)
+            return 1
         from docx.opc.exceptions import PackageNotFoundError   # 只在 fill 分支需要
         try:
             result = _fill(tpl_path, values_path, Path(args.output), strict=args.strict)
         except json.JSONDecodeError as exc:
-            print(f"error: {values_path}: invalid JSON: {exc}", file=sys.stderr); return 1
+            print(f"error: {values_path}: invalid JSON: {exc}", file=sys.stderr)
+            return 1
         except PackageNotFoundError as exc:      # 模板不是合法 docx 包
             print(f"error: {tpl_path} is not a .docx package: {exc}",
-                  file=sys.stderr); return 1
+                  file=sys.stderr)
+            return 1
         except (OSError, ValueError, KeyError, TypeError,
                 zipfile.BadZipFile) as exc:
-            print(f"error: fill failed: {exc}", file=sys.stderr); return 1
+            print(f"error: fill failed: {exc}", file=sys.stderr)
+            return 1
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result["ok"] else 1
     else:
@@ -757,7 +800,8 @@ def main(argv=None):
             out = args.output or "output.docx"
             script = _gen_js(tpl)
             with tempfile.NamedTemporaryFile(mode="w", suffix=".js", delete=False, encoding="utf-8") as f:
-                f.write(script); spath = f.name
+                f.write(script)
+                spath = f.name
             out_path = Path(out).resolve()
             try:
                 _run_node(spath, str(out_path))

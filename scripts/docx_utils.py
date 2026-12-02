@@ -1,6 +1,7 @@
 """Shared OOXML helpers for docx-editing scripts.  One-liner imports everywhere."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -33,9 +34,11 @@ NS = {k: v for k, v in {
     "wpsCustomData": "http://www.wps.cn/officeDocument/2013/wpsCustomData",
 }.items()}
 
-ROOT_START = ('<?xml version="1.0" encoding="UTF-8"?><w:document ' +
-    ' '.join(f'xmlns:{k}="{v}"' for k, v in NS.items()) +
-    ' mc:Ignorable="w14 w15 wp14">')
+ROOT_START = (
+    '<?xml version="1.0" encoding="UTF-8"?><w:document '
+    + ' '.join(f'xmlns:{k}="{v}"' for k, v in NS.items())
+    + ' mc:Ignorable="w14 w15 wp14">'
+)
 
 
 # ---- tag helpers -----------------------------------------------------------
@@ -48,6 +51,11 @@ def wtag(name: str) -> str:
 def mtag(name: str) -> str:
     """``{M}name``"""
     return f"{{{M}}}{name}"
+
+
+# ---- shared regex ----------------------------------------------------------
+
+LATEX_RESIDUE_RE = re.compile(r"^\\[A-Za-z]+\*?$")
 
 
 # ---- ElementTree boilerplate -----------------------------------------------
@@ -326,17 +334,24 @@ def mkrun(text: str, *,
         rpr.append(rf)
     if size:
         for tagn in ("sz", "szCs"):
-            e = ET.Element(wtag(tagn)); e.set(wtag("val"), str(size)); rpr.append(e)
+            e = ET.Element(wtag(tagn))
+            e.set(wtag("val"), str(size))
+            rpr.append(e)
     if bold:
         for tagn in ("b", "bCs"):
             rpr.append(ET.Element(wtag(tagn)))
     if color:
-        c = ET.Element(wtag("color")); c.set(wtag("val"), color.lstrip("#")); rpr.append(c)
+        c = ET.Element(wtag("color"))
+        c.set(wtag("val"), color.lstrip("#"))
+        rpr.append(c)
     if vert:
-        v = ET.Element(wtag("vertAlign")); v.set(wtag("val"), vert); rpr.append(v)
+        v = ET.Element(wtag("vertAlign"))
+        v.set(wtag("val"), vert)
+        rpr.append(v)
     if len(rpr) > 0:
         r.append(rpr)
-    t = ET.Element(wtag("t")); t.text = text
+    t = ET.Element(wtag("t"))
+    t.text = text
     if text and (text[0] == " " or text[-1] == " "):
         t.set(XML_SPACE, "preserve")
     r.append(t)
@@ -351,7 +366,9 @@ def mkpara(*children: ET.Element,
     p = ET.Element(wtag("p"))
     ppr = ET.Element(wtag("pPr"))
     if align:
-        jc = ET.Element(wtag("jc")); jc.set(wtag("val"), align); ppr.append(jc)
+        jc = ET.Element(wtag("jc"))
+        jc.set(wtag("val"), align)
+        ppr.append(jc)
     if spacing:
         sp = ET.Element(wtag("spacing"))
         for k, v in spacing.items():
@@ -372,7 +389,8 @@ def mkpara(*children: ET.Element,
 def mkbookmark(name: str, bid: int) -> tuple[ET.Element, ET.Element]:
     """Return ``(bookmarkStart, bookmarkEnd)`` pair."""
     s = ET.Element(wtag("bookmarkStart"))
-    s.set(wtag("id"), str(bid)); s.set(wtag("name"), name)
+    s.set(wtag("id"), str(bid))
+    s.set(wtag("name"), name)
     e = ET.Element(wtag("bookmarkEnd"))
     e.set(wtag("id"), str(bid))
     return s, e
@@ -381,7 +399,7 @@ def mkbookmark(name: str, bid: int) -> tuple[ET.Element, ET.Element]:
 # ---- namespace fix ---------------------------------------------------------
 
 # Pre-compiled regex for fix_root (avoids re-parsing on every call)
-import re as _re
+import re as _re  # noqa: E402
 _XMLNS_RE = _re.compile(r'xmlns:(\w+)="([^"]*)"')
 _NSN_COLON_RE = _re.compile(r'\b(ns\d+):')
 
@@ -432,9 +450,11 @@ def fix_root(path: Path) -> None:
 
     ignorable = " ".join(k for k in merged if k != "w")
 
-    new_root = ('<?xml version="1.0" encoding="UTF-8"?><w:document ' +
-        ' '.join(f'xmlns:{k}="{v}"' for k, v in merged.items()) +
-        f' mc:Ignorable="{ignorable}">')
+    new_root = (
+        '<?xml version="1.0" encoding="UTF-8"?><w:document '
+        + ' '.join(f'xmlns:{k}="{v}"' for k, v in merged.items())
+        + f' mc:Ignorable="{ignorable}">'
+    )
 
     body = raw[end + 1:]
 

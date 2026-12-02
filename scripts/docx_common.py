@@ -7,6 +7,16 @@ from __future__ import annotations
 import _bootstrap  # noqa: F401 — UTF-8 stdio on Windows
 # --------------------------------------------------------------------------
 
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+ALIGNMENTS: dict[str, int] = {
+    "left": WD_ALIGN_PARAGRAPH.LEFT,
+    "center": WD_ALIGN_PARAGRAPH.CENTER,
+    "right": WD_ALIGN_PARAGRAPH.RIGHT,
+    "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
+    "both": WD_ALIGN_PARAGRAPH.JUSTIFY,
+}
+
 
 def iter_all_paragraphs(doc, include_headers_footers: bool = True):
     """Yield every paragraph in body, tables (recursively), headers, footers."""

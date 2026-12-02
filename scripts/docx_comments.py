@@ -31,17 +31,13 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from lxml import etree
 
 from docx_common import iter_part_roots
+from docx_utils import W, wtag as q
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input` /
 # `_open_document`），这里只 import，不复制判定 —— 与 `docx_edit.py` 同形。
 from docx_read import InputError, _check_input, _open_document
 
-W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 COMMENTS_CT = ("application/vnd.openxmlformats-officedocument"
                ".wordprocessingml.comments+xml")
-
-
-def q(tag: str) -> str:
-    return f"{{{W}}}{tag}"
 
 
 # ---------------------------------------------------------------- reading

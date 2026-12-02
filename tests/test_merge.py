@@ -19,12 +19,8 @@
 """
 from __future__ import annotations
 
-import os
-import struct
-import subprocess
 import sys
 import zipfile
-import zlib
 from pathlib import Path
 
 import pytest
@@ -34,6 +30,8 @@ SCRIPTS = SKILL / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from lxml import etree  # noqa: E402
+
+from _helpers import make_png, run_cli  # noqa: E402
 
 docx = pytest.importorskip("docx", reason="需要 python-docx 造 fixture")
 
@@ -47,34 +45,7 @@ def q(tag: str) -> str:
 
 
 # ---------------------------------------------------------------- helpers
-def run_merge(base: Path, src: Path, out: Path) -> subprocess.CompletedProcess:
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8")
-    return subprocess.run(
-        [sys.executable, str(SCRIPTS / "merge_docs.py"),
-         str(base), str(src), str(out)],
-        capture_output=True, env=env, check=False,
-    )
-
-
-def run_validate(path: Path) -> subprocess.CompletedProcess:
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8")
-    return subprocess.run(
-        [sys.executable, str(SCRIPTS / "docx_validate.py"), str(path)],
-        capture_output=True, env=env, check=False,
-    )
-
-
-def make_png(path: Path) -> None:
-    """stdlib 造一张 2x2 红 PNG（照 hermes e2e 的做法，不依赖 Pillow）。"""
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return (struct.pack(">I", len(data)) + tag + data
-                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
-
-    ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
-    raw = b"".join(b"\x00" + b"\xff\x00\x00" * 2 for _ in range(2))
-    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
-                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-
+# run_merge, run_validate, make_png → _helpers
 
 def body_of(path: Path):
     with zipfile.ZipFile(path) as z:
@@ -212,7 +183,7 @@ def test_paragraph_count_conserved_self_merge(tmp_path: Path):
 
     bp = counts(base)["p"]
 
-    proc = run_merge(base, base, out)
+    proc = run_cli("merge_docs.py", base, base, out)
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
 
     mp = counts(out)["p"]
@@ -226,7 +197,7 @@ def test_page_break_paragraph_inserted(tmp_path: Path):
     make_src(src)
     out = tmp_path / "out.docx"
 
-    assert run_merge(base, src, out).returncode == 0
+    assert run_cli("merge_docs.py", base, src, out).returncode == 0
 
     body = body_of(out)
     brs = [br for br in body.iter(q("br"))
@@ -245,7 +216,7 @@ def test_media_count_conserved_when_src_has_no_image(tmp_path: Path):
     base_media = counts(base)["media"]
     assert len(base_media) == 1, f"fixture 前置假设失效：base media={base_media}"
 
-    proc = run_merge(base, src, out)
+    proc = run_cli("merge_docs.py", base, src, out)
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
 
     assert counts(out)["media"] == base_media, "图片数不守恒"
@@ -263,7 +234,7 @@ def test_image_rid_remapped_on_name_collision(tmp_path: Path):
     make_base(b, with_image=True, tmp=tmp_path)
     out = tmp_path / "out.docx"
 
-    proc = run_merge(a, b, out)
+    proc = run_cli("merge_docs.py", a, b, out)
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
 
     media = counts(out)["media"]
@@ -289,7 +260,7 @@ def test_sectpr_is_base_not_src(tmp_path: Path):
     src_sig = sect_signature(src)
     assert base_sig != src_sig, "fixture 前置假设失效：base 与 src 页面设置相同"
 
-    proc = run_merge(base, src, out)
+    proc = run_cli("merge_docs.py", base, src, out)
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
 
     c = counts(out)
@@ -307,7 +278,7 @@ def test_sectpr_pgmar_attributes_match_base_exactly(tmp_path: Path):
     make_base(base)
     make_src(src)
     out = tmp_path / "out.docx"
-    assert run_merge(base, src, out).returncode == 0
+    assert run_cli("merge_docs.py", base, src, out).returncode == 0
 
     base_pgsz, base_pgmar = sect_signature(base)
     out_pgsz, out_pgmar = sect_signature(out)
@@ -329,7 +300,7 @@ def test_numbering_union_adds_src_num_and_abstract(tmp_path: Path):
     repack(src_plain, src, add_custom_numbering)
 
     out = tmp_path / "out.docx"
-    proc = run_merge(base, src, out)
+    proc = run_cli("merge_docs.py", base, src, out)
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
 
     num_ids, abs_ids = numbering_ids(out)
@@ -352,7 +323,7 @@ def test_numbering_carried_whole_when_base_has_none(tmp_path: Path):
     assert "word/numbering.xml" not in counts(base)["names"]
 
     out = tmp_path / "out.docx"
-    proc = run_merge(base, src, out)
+    proc = run_cli("merge_docs.py", base, src, out)
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
 
     with zipfile.ZipFile(out) as z:
@@ -365,7 +336,7 @@ def test_numbering_carried_whole_when_base_has_none(tmp_path: Path):
     assert "relationships/numbering" in rels, "document.xml.rels 缺 numbering 关系"
 
     # 元数据补全之后包必须仍然合法
-    proc = run_validate(out)
+    proc = run_cli("docx_validate.py", out)
     assert proc.returncode == 0, proc.stdout.decode("utf-8", "replace")
 
 
@@ -376,11 +347,11 @@ def test_merged_output_opens_and_validates(tmp_path: Path):
     make_base(base, with_image=True, tmp=tmp_path)
     make_src(src)
     out = tmp_path / "out.docx"
-    assert run_merge(base, src, out).returncode == 0
+    assert run_cli("merge_docs.py", base, src, out).returncode == 0
 
     docx.Document(str(out))     # 不抛即通过
 
-    proc = run_validate(out)
+    proc = run_cli("docx_validate.py", out)
     assert proc.returncode == 0, proc.stdout.decode("utf-8", "replace")
     assert '"ok": true' in proc.stdout.decode("utf-8").replace("'", '"')
 
@@ -446,7 +417,7 @@ def test_bad_base_is_exit_2(kind, wording, tmp_path: Path):
     make_src(good_src)
     out = tmp_path / "out.docx"
 
-    proc = run_merge(bad, good_src, out)
+    proc = run_cli("merge_docs.py", bad, good_src, out)
 
     assert proc.returncode == 2, (
         f"坏 base 必须退 2：rc={proc.returncode}\n"
@@ -474,7 +445,7 @@ def test_bad_src_is_exit_2(kind, wording, tmp_path: Path):
     make_base(good_base)
     out = tmp_path / "out.docx"
 
-    proc = run_merge(good_base, bad, out)
+    proc = run_cli("merge_docs.py", good_base, bad, out)
 
     assert proc.returncode == 2, (
         f"坏 src 必须退 2：rc={proc.returncode}\n"
@@ -507,7 +478,7 @@ def test_bad_input_leaves_both_inputs_byte_identical(tmp_path: Path):
     base_sha, bad_sha = sha(good_base), sha(bad)
     out = tmp_path / "out.docx"
 
-    assert run_merge(good_base, bad, out).returncode == 2
+    assert run_cli("merge_docs.py", good_base, bad, out).returncode == 2
 
     assert sha(good_base) == base_sha, "失败路径改动了 base 输入"
     assert sha(bad) == bad_sha, "失败路径改动了 src 输入"
@@ -526,7 +497,7 @@ def test_valid_pair_still_merges_after_input_guard(tmp_path: Path):
     make_src(src)
     out = tmp_path / "out.docx"
 
-    proc = run_merge(base, src, out)
+    proc = run_cli("merge_docs.py", base, src, out)
 
     assert proc.returncode == 0, (
         f"合法输入必须照常合并：rc={proc.returncode} "

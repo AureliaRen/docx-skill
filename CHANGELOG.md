@@ -5,6 +5,160 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Nothing yet.
+
+## [1.3.6] - 2026-12-03
+
+### Added
+
+- **`tests/_helpers.py`: one home for the five test helpers (P34).** Ten test
+  modules each carried their own `run_cli`, JSON reader, zip-part rewriter, PNG
+  fixture builder and one-line-stderr asserter. They now import one module
+  (`tests/_helpers.py`) instead: five files in the first pass
+  (`test_docx_skill` / `test_merge` / `test_validate_structure` /
+  `test_docx_footer` / `test_validate_enums`), five in the second
+  (`test_docx_validate` / `test_section_pagenum_zh` / `test_docx_section` /
+  `test_fix_zoom` / `test_docx_edit_subcommands`). `subprocess.run(` in `tests/`
+  fell from 58 to 48, no assertion was relaxed, and the collected count is
+  unchanged.
+- **\hspace family width-preserving expansion (P32-D).** Legal forms of
+  ``\hspace{W}``, ``\hspace*{W}``, ``\enspace``, ``\hskip W``, and ``\kern W``
+  are now automatically converted to NBSP + ``w:spacing`` with ≤0.1pt precision.
+  The pre-rewrite (``expand_explicit_spaces``) runs before the layer-1 guard so
+  legal forms are consumed before reaching ``LATEX_ONLY_COMMANDS``; illegal forms
+  (``\mspace``, ``\rule``, ``\hskip`` with ``plus``/``minus`` stretch, unsupported
+  units like ``mu``) continue to be rejected with actionable suggestions. Width
+  decomposition uses a per-font NBSP lookup table measured from PDF glyph boxes
+  (Times New Roman **3.00pt**, Cambria Math 2.40pt at 12pt) and quantises the
+  remainder to twips (1 twip = 0.05pt); because ``w:spacing`` applies **per
+  character**, the remainder is divided across the k NBSPs rather than applied
+  once per run. Non-TNR/CM fonts fall back to the TNR width and are recorded in
+  ``explicit_space_font_fallback``. Stats keys: ``explicit_space_expanded``,
+  ``explicit_space_twips_invalid``, ``explicit_space_applied``,
+  ``explicit_space_unmatched``.
+- **Stateless, size-aware explicit-space expansion (P33).** `expand_explicit_spaces()`
+  and `apply_hspace_spacing()` no longer depend on a module-level queue: the queue is
+  created inside `latex_to_omml_lxml()` and threaded through both calls, so two
+  threads or two nested conversions can no longer interleave twips. The NBSP lookup
+  table is a 12pt basis and the width now scales with `font_size_pt`; pass it to
+  `latex_to_omml_lxml(..., font_size_pt=...)`, and omitting it reproduces the previous
+  bytes exactly. The decomposition also evaluates `k` and `k + 1` NBSP counts and
+  keeps whichever carries the smaller total error, which fixes `\hspace{3mm}`
+  (was −0.103pt, now 0.004pt).
+- **`MATH_FONT_EASTASIA` (P33).** New environment variable for the East Asian slot
+  only: unset keeps the old behaviour (all four `w:rFonts` attributes take
+  `MATH_FONT`), a font name puts that font in `w:eastAsia`, and an empty string
+  leaves `w:eastAsia` unwritten so Word inherits the document theme.
+- **`docx_footer` can measure real glyph widths (P33).** `check` resolves a font —
+  explicit `--font-file` first, then the document's default `w:rFonts`, then the
+  built-in width model — and reads `hmtx` advance widths through `fontTools`. Every
+  JSON record carries `width_source` (`file` / `docx` / `model`).
+- **`table_width check` infers the page width (P33).** Omitting `--page-width` now
+  reads `w:pgSz/@w:w − w:pgMar/@left − @right` from the document's `sectPr`; an
+  explicit flag still wins, and JSON reports `page_width_source`
+  (`explicit` / `document` / `null`).
+
+### Changed
+
+- **Namespace, tag-helper and constant duplication collapsed into their canonical
+  homes (P34).** Ten scripts (`docx_comments`, `docx_revisions`, `merge_docs`,
+  `fix_fonts`, `docx_edit`, `docx_footer`, `docx_validate`, `math_omml`,
+  `docx_create`, `docx_section`) each redefined `W`, `M`, `q(tag)` / `_w(tag)`,
+  an alignment table and/or the LaTeX-residue regex. They now alias the single
+  copies in `docx_utils` (`W`, `M`, `wtag`, `LATEX_RESIDUE_RE`) and
+  `docx_common` (`ALIGNMENTS`) — `from docx_utils import wtag as q`, so all 91
+  call sites stayed byte-identical. Local definitions survive only where the
+  value genuinely differs: `fix_zoom.py:55` and `linear_to_latex.py:23` hold the
+  braced form, and `docx_footer` keeps its own `_wp` wrapper.
+- **`docx_crossref` and `docx_pack` route input validation through `docx_read`
+  (P34).** They were the last two of four stragglers; 16 of 18 entry scripts now
+  share `_check_input` / `_open_document`. The three failure messages (`no such
+  file: …`, `not a file: …`, `not a ZIP package: …`) are produced by that one
+  function, so they are byte-identical everywhere, and the exit-2 / single-stderr-
+  line contract comes from the same `except InputError` arm instead of a
+  hand-maintained duplicate.
+- **`table_width check` says where the page width came from (P34).** The human
+  report now prints `page width: 14.65 cm (from document sectPr)` or
+  `(from --page-width)`; the JSON `page_width_source` field was already there.
+  `--page-width` help also states that omitting it triggers `sectPr` detection.
+- **`\!` stays dropped, and the evidence that no tightening mechanism exists is
+  in the repo (P34).** `docs/reports/P34-1-NEGSPACE-PROOF.md` measures the NBSP +
+  negative-`w:spacing` route: the gap stops shrinking at ≈ −60 twips (TNR 12pt)
+  and converges to −0.024pt, i.e. plain deletion, because Word clamps a space to
+  zero width and refuses to overlap glyphs.
+  `docs/reports/P34-1B-NEGSPACE-MECHANISMS.md` then closes the remaining doors:
+  `w:spacing` on an `m:r` that holds real characters does nothing, `w:kern` does
+  nothing, MathML `lspace`/`rspace` is stripped by `MML2OMML.XSL`, and smuggling
+  `w:spacing` through `m:ctrlPr` is an ECMA-376 §22.1.2.77 schema violation that
+  makes Word report the file as corrupt. `keep_spacing()` is unchanged; SKILL and
+  `references/formula-guide.md` now explain the choice instead of leaving it as
+  an unexplained drop.
+- **Negative thin space ``\!`` is now dropped instead of rewritten to a positive NBSP.**
+  Negative `w:spacing` can collapse the NBSP to zero width, but zero width is the floor — the rendered gap then equals plain `xy`, i.e. identical to dropping, so the drop stays (P34-1 proof in `docs/reports/P34-1-NEGSPACE-PROOF.md`).
+  OMML has no negative-spacing primitive; the previous ``keep_spacing()`` rewrite
+  turned ``\!`` (which pulls characters closer together) into a non-breaking space
+  (which pushes them apart), silently inverting the author's intent. The command is
+  now deleted from the LaTeX source before conversion, and each occurrence increments
+  ``stats["negspace_dropped"]``. Positive spacing commands (``\qquad``, ``\quad``,
+  ``\,``, ``\;``, ``\:``, control space) are unaffected. The batch entry
+  (``docx_mathify._PLAIN_CMD``) already mapped ``\!`` to the empty string and
+  continues to do so; its comment now notes the alignment with the single-formula
+  path. ``--raw-spacing`` still suppresses this rewrite (the `\hspace` expansion is
+  the documented exception — see below).
+- **`MathEnvError` collapses its message to one line at construction (P33).** The
+  exit-code 2 tier promises exactly one stderr line (`D-024`), but that contract was
+  upheld by hand-written one-line literals at two raise sites. The constructor now
+  folds every newline and run of whitespace into single spaces, so a future message
+  cannot break it. `LatexSyntaxError` and `OMMLStructureError` (exit 1) are untouched
+  — that tier may span lines.
+- **`--raw-spacing` does not suppress the `\hspace` expansion (P33).** The
+  pre-rewrite runs before the flag is consulted, deliberately: leaving
+  `\hspace{1em}` untouched hands it to `latex2mathml`, which emits `<mspace>` for
+  which `MML2OMML.XSL` has no template, blanking the whole formula — in 1.3.5 the
+  same input was refused by the layer-1 guard. `\qquad`, `\quad`, `\,`, `\;`,
+  `\:` and `\!` are still kept literal under the flag.
+
+### Fixed
+
+- **`docx_footer check` can measure real glyph widths on every platform (P34).**
+  `_find_system_font()` used to look in `C:\Windows\Fonts` only, so the
+  `fontTools`/`hmtx` path silently degraded to the built-in width model everywhere
+  else — the three tests that exercise it skipped on Linux and failed on the
+  Windows runners merely because `fonttools` was not in `requirements.txt`. The
+  lookup now also searches `/usr/share/fonts`, `/usr/local/share/fonts` and
+  `~/.fonts` on Linux (recursive, bounded at 4000 entries / depth 4) and
+  `/System/Library/Fonts`, `/Library/Fonts`, `~/Library/Fonts` on macOS, still
+  never raising; `fonttools>=4.40.0` is now a declared requirement so CI runs the
+  path instead of skipping it; and the tests resolve whichever candidate font the
+  platform actually has (`Times New Roman`, `Calibri`, `DejaVu Sans`,
+  `Liberation Serif`) instead of hard-coding `times.ttf`.
+- **All 65 live-doc line anchors re-derived (P34).** Three rounds of edits — P32's
+  `\hspace` pre-pass, P33's queue/`MathEnvError` work and P34's dedupe of ten
+  scripts — moved nearly every line in `math_omml.py`, so 52 of the 65 anchors in
+  `SKILL.md`, `SKILL.zh-CN.md` and the four `references/*.md` files pointed at the
+  wrong line (one pointed past the end of `docx_utils.py` outright). They were
+  re-derived from the code and several prose lines gained the identifier they were
+  describing, so `work/p31-lead/verify_anchor_v3.py` now reports **0 suspicious /
+  0 blank / 0 out-of-range** for all six files.
+- **`MATH_FONT_EASTASIA` was silently dropped when `MATH_FONT` resolved to empty
+  (P34).** `apply_math_font()` returned early as soon as `math_font()` yielded
+  `None`, so the East-Asian slot was never written even though the variable was
+  set. The early return now only skips the three non-East-Asian attributes.
+- **`\genfrac` is named in the guard (P33).** `latex2mathml` cannot parse it, so the
+  failure used to surface as a generic conversion error. It now has its own
+  `LATEX_ONLY_COMMANDS` entry pointing at `\cfrac` / `\dfrac` / `\frac`;
+  `\cfrac`, `\dfrac` and `\tfrac` were probed and already map to `m:frac` with the
+  right `m:type` (bar / noBar / skw), so they stay supported and documented.
+- **`pycodestyle` debt cleared repo-wide (P33).** 92 violations across 28 files —
+  37 in `tests/` (22 files) and 55 in `scripts/` (6 files), spanning `E702`, `E128`,
+  `E501`, `E302`, `E402` and `E741` — formatting only, no semantics
+  changed; three `# noqa: E402` are pinned on `sys.path` first-hop imports where
+  reordering would break the stdio hardening in `_bootstrap`.
+  `python -m pycodestyle --max-line-length=120 --select=E302,E402,E702,E128,E501,E741 tests scripts`
+  now exits 0.
+
 ## [1.3.5] - 2026-12-01
 
 Documentation and hygiene only: no script changes behaviour, and the test suite
@@ -955,7 +1109,8 @@ closed and the sample data in the tests was replaced with neutral fixtures.
 - An existing `X.bak` is overwritten on the next in-place apply. The command
   says so on stdout; it does not rotate backups.
 
-[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.5...HEAD
+[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.6...HEAD
+[1.3.6]: https://github.com/AureliaRen/docx-skill/compare/v1.3.5...v1.3.6
 [1.3.5]: https://github.com/AureliaRen/docx-skill/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/AureliaRen/docx-skill/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/AureliaRen/docx-skill/releases/tag/v1.3.3

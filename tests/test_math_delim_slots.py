@@ -100,6 +100,7 @@ FIXED_PLAIN = [
     r"(\mp x)",
 ]
 
+
 @needs_omml
 @pytest.mark.parametrize("latex", FIXED_LEFT_RIGHT + FIXED_PLAIN)
 def test_leading_unary_group_has_no_empty_slot(latex):
@@ -161,6 +162,7 @@ KEEP_WRAPPED = [
     (r"(-\frac{a}{b}+1)", ["+"]),
     (r"(-x,\ y)", [","]),
 ]
+
 
 @needs_omml
 @pytest.mark.parametrize("latex, want_seps", KEEP_UNTOUCHED)
@@ -224,6 +226,7 @@ WRAP_COVERS_NEXT = [
     r"\left(- \cdot x\right)",
 ]
 
+
 @needs_omml
 @pytest.mark.parametrize("latex", WRAP_COVERS_NEXT)
 def test_wrap_also_swallows_the_next_item(latex):
@@ -255,6 +258,7 @@ BOUNDARY = [
     r"\frac{dy}{dx}",
     r"\begin{pmatrix}a&b\\c&d\end{pmatrix}",
 ]
+
 
 @needs_omml
 @pytest.mark.parametrize("latex", BOUNDARY)

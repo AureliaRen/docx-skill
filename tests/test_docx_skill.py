@@ -23,16 +23,13 @@ the project's basis:
 from __future__ import annotations
 
 import json
-import os
-import struct
-import subprocess
-import sys
-import zlib
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
+
+from _helpers import make_png, read_json, run_cli  # noqa: E402
 from docx import Document
 
 SKILL = Path(__file__).resolve().parent.parent
@@ -41,28 +38,12 @@ SCRIPTS = SKILL / "scripts"
 NON_ASCII = "Фамилия — ‘test’"
 
 
-def make_png(path: Path) -> None:
-    """Write a tiny valid 2x2 red PNG using only stdlib."""
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return (struct.pack(">I", len(data)) + tag + data
-                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
-
-    ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
-    raw = b"".join(b"\x00" + b"\xff\x00\x00" * 2 for _ in range(2))
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
-           + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-    path.write_bytes(png)
-
+# make_png → _helpers
 
 def run(script: str, *args: str) -> dict:
-    env = dict(os.environ)
-    env["LC_ALL"] = "C"  # prove no locale-default text reads
-    env["PYTHONIOENCODING"] = "utf-8"
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / script), *map(str, args)],
-        capture_output=True, env=env, check=False)
+    proc = run_cli(script, *args)
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
-    return json.loads(proc.stdout.decode("utf-8"))
+    return read_json(proc)
 
 
 # ------------------------------------------------- automatic numbering probe
@@ -362,11 +343,8 @@ class TestTemplate:
         doc.save(str(tpl))
         values = workdir / "empty.json"
         values.write_text("{}", encoding="utf-8")
-        env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8")
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "docx_template.py"), "fill",
-             str(tpl), str(values), str(workdir / "out2.docx"), "--strict"],
-            capture_output=True, env=env, check=False)
+        proc = run_cli("docx_template.py", "fill",
+                       tpl, values, workdir / "out2.docx", "--strict")
         assert proc.returncode == 1
         payload = json.loads(proc.stdout.decode("utf-8"))
         assert payload["unfilled_tokens"] == ["gone"]
@@ -377,10 +355,7 @@ class TestTemplate:
 
 
 def run_raw(script: str, *args: str):
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8")
-    return subprocess.run(
-        [sys.executable, str(SCRIPTS / script), *map(str, args)],
-        capture_output=True, env=env, check=False)
+    return run_cli(script, *args)
 
 
 def _add_ins(para, rev_id: int, text: str, author="Editor"):

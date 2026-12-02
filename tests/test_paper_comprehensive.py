@@ -57,10 +57,10 @@ def num_defs() -> tuple[dict, dict]:
     to_abs, lvls = {}, {}
     for ab in root.findall(W + "abstractNum"):
         aid = ab.get(W + "abstractNumId")
-        lvls[aid] = {l.get(W + "ilvl", "0"):
-                     (l.find(W + "lvlText").get(W + "val")
-                      if l.find(W + "lvlText") is not None else None)
-                     for l in ab.findall(W + "lvl")}
+        lvls[aid] = {lvl.get(W + "ilvl", "0"):
+                     (lvl.find(W + "lvlText").get(W + "val")
+                      if lvl.find(W + "lvlText") is not None else None)
+                     for lvl in ab.findall(W + "lvl")}
     for nm in root.findall(W + "num"):
         aid = nm.find(W + "abstractNumId")
         if aid is not None:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""显式间距契约（成品侧）：7 条间距命令必须活下来，落成 NBSP（P29-C）。
+r"""显式间距契约（成品侧）：6 条正间距命令必须活下来，落成 NBSP（P29-C / P32-C）。
 
 > 纯函数那一半（`keep_spacing()` 改写表本身，14 条 + 4 条反向）已拆到
 > `tests/test_keep_spacing_contract.py`，**不带门控**，因为它在任何机器上都能
@@ -24,12 +24,11 @@ XSLT 会丢弃间距（连普通空格也丢）。实测（`work/p29c/probe_spac
 普通空格会被 XSLT 丢掉，所以 NBSP 出现在成品文本里 = 这条命令确实被改写、并且
 在 XSLT 之后仍然存在。
 
-## 与直觉相反、但按实测钉住的现状
+## 历史修正记录
 
-1. `\!`（负细间距）同样被改写成控制空格 —— 负间距语义**丢了**，产物里是一个
-   正的 NBSP。这是 `keep_spacing` 的现状（正则表不分正负），照实钉住：
-   改成正解会让 `test_negative_thin_space_also_becomes_nbsp` 变红，届时应连同
-   CHANGELOG 一起改，而不是让它悄悄漂移。
+1. `\!`（负细间距）**P32-C 已修正**：不再改写成 NBSP，改为丢弃 + 计数
+   （`stats["negspace_dropped"]`）。旧用例 `test_negative_thin_space_also_becomes_nbsp`
+   已翻面为 `test_negative_thin_space_is_dropped_not_pushed_apart`。
 2. `\qquad` 曾经与 `\quad` 产物**完全相同**（各一个 NBSP）—— **P30 已修正**：
    正则对 `\qquad` 改写两次，产物是两个 NBSP。旧形态留在这里只为可追溯：它一度
    被当成契约定住，正是教训 61/64 说的「把 bug 固化成契约」。`\qquad` 的现行
@@ -58,13 +57,15 @@ pytestmark = needs_omml
 
 #: 间距命令全集 —— 与 keep_spacing() 正则里的交替完全一致（清单本体在
 #: test_keep_spacing_contract.py，这里按同一份语义再列一遍，避免跨文件 import）。
+# \! 不在此列：P32-C 起它走「丢弃 + stats["negspace_dropped"] 计数」分支，
+# 不再产 NBSP。见 test_negative_thin_space_is_dropped_not_pushed_apart 与
+# tests/test_negspace_dropped.py。
 SPACING_COMMANDS = (
     r"\quad",
     r"\qquad",
     r"\,",
     r"\;",
     r"\:",
-    r"\!",
     r"\ ",      # 控制空格：本身就是要改写成的目标形态
 )
 
@@ -122,17 +123,22 @@ def test_spacing_command_is_not_silently_dropped(cmd):
 # ── (2) 现状钉子：负间距语义丢失（`\qquad` 已于 P30 修正）────────────────
 
 
-def test_negative_thin_space_also_becomes_nbsp():
-    r"""`\!` 落成正 NBSP —— 负间距语义在 keep_spacing 这一步就丢了。
+def test_negative_thin_space_is_dropped_not_pushed_apart():
+    r"""P32-C 翻面：`\!` 被丢弃（零宽），不再落成 NBSP。
 
-    LaTeX 里 `\!` 是负细间距；本仓库把它与 `\,` 一视同仁改写成控制空格。
-    这是现状而非期望：钉住是为了让「修正负间距」变成一个显式决定（改本用例 +
-    CHANGELOG），而不是顺手改正则之后无人知晓。
+    OMML 没有负间距原语；旧实现把 `\!` 改写成正 NBSP，等于把「靠拢」变成
+    「推远」。现在 `keep_spacing()` 直接删除 `\!` 并在 `stats["negspace_dropped"]`
+    里计数。本用例断言三件事：① m:t 里没有 NBSP；② 没有凭空插入负号；
+    ③ stats 计数为 1。
     """
-    el = _convert(_spaced(r"\!") + " + 1")
+    stats: dict = {}
+    el = math_omml.latex_to_omml_safe(_spaced(r"\!") + " + 1", stats=stats)
     texts = _texts(el)
-    assert NBSP in texts, r"\! 现状应产 NBSP：m:t=%r" % (texts,)
+    assert not any(NBSP in t for t in texts), (
+        r"\! 不应产 NBSP（P32-C 已改为丢弃）：m:t=%r" % (texts,))
     assert not any("-" in t for t in texts), "不该凭空插入负号：%r" % (texts,)
+    assert stats.get("negspace_dropped", 0) == 1, (
+        r"stats['negspace_dropped'] 应为 1：stats=%r" % (stats,))
 
 
 def test_qquad_is_two_nbsp_and_differs_from_quad():

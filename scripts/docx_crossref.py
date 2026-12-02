@@ -96,13 +96,11 @@ import json
 import os
 import re
 import sys
-from zipfile import BadZipFile
-
 from docx import Document
-from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from docx_read import InputError, _check_input, _open_document
 from docx_utils import PPR_ORDER, insert_ordered, is_cjk, next_bm_id
 
 XMLSPACE = "{http://www.w3.org/XML/1998/namespace}space"
@@ -982,26 +980,15 @@ class UsageError(SystemExit):
 def open_docx(path: str):
     """``Document(path)``, turning an unreadable input into a usage error.
 
-    A typo in the path used to surface as a ``PackageNotFoundError`` traceback;
-    the operator gets the same one-line treatment as a bad ``--index`` instead.
-    The two ``os.path`` checks come first because python-docx reports *any*
-    path it cannot treat as a package — missing file, directory, plain text
-    file — as the same ``PackageNotFoundError``, which would make the message
-    useless.
+    Delegates to :func:`docx_read._check_input` and
+    :func:`docx_read._open_document` so every script shares the same three
+    error messages (``no such file`` / ``not a file`` / ``not a ZIP package``),
+    the same exception class (:class:`docx_read.InputError`) and the same exit
+    code (2).  ``UsageError`` is still raised for argument-level problems
+    (bad ``--index``, unknown ``--vert-align``); input problems live here.
     """
-    if os.path.isdir(path):
-        raise UsageError(f"is a directory, not a .docx file: {path}")
-    if not os.path.exists(path):
-        raise UsageError(f"no such file: {path}")
-    try:
-        return Document(path)
-    except PackageNotFoundError:
-        raise UsageError(f"not a .docx package (no [Content_Types].xml "
-                         f"inside): {path}") from None
-    except BadZipFile:
-        raise UsageError(f"not a .docx package (broken zip): {path}") from None
-    except OSError as exc:
-        raise UsageError(f"cannot read {path}: {exc}") from None
+    _check_input(path)
+    return _open_document(path)
 
 
 def paragraph_at(doc, index, what: str = "--index"):
@@ -1588,6 +1575,9 @@ def main() -> int:
             "renumber": lambda: cmd_renumber(doc, args),
             "list": lambda: cmd_list(doc),
         }[args.cmd]()
+    except InputError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     except UsageError as exc:
         print(f"docx_crossref.py: error: {exc}", file=sys.stderr)
         return 2

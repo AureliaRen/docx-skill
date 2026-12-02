@@ -21,13 +21,13 @@ that is structurally wrong still opens and still prints something.
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+
+from _helpers import run_cli
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -120,11 +120,8 @@ def run_footer_cli(tmp_path, *argv):
     d.add_paragraph("body")
     d.save(seed)
     out = tmp_path / "out.docx"
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / "docx_section.py"), "pagenums",
-         str(seed), "-o", str(out)] + list(argv),
-        capture_output=True, check=False,
-        env=dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8"))
+    proc = run_cli("docx_section.py", "pagenums",
+                   str(seed), "-o", str(out), *argv)
     return proc, out
 
 
@@ -133,11 +130,7 @@ def run_create_cli(tmp_path, spec, name="spec.json"):
     spec_path.write_text(json.dumps(spec, ensure_ascii=False),
                          encoding="utf-8")
     out = tmp_path / (name + ".docx")
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / "docx_create.py"),
-         str(spec_path), str(out)],
-        capture_output=True, check=False,
-        env=dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8"))
+    proc = run_cli("docx_create.py", str(spec_path), str(out))
     return proc, out
 
 
@@ -274,9 +267,8 @@ def test_zh_default_total_is_numpages(tmp_path):
     ({"template": "page_of", "total": "sectionpages"},
      ["PAGE", "SECTIONPAGES"], ["Page ", " of "]),
 ])
-def test_legacy_templates_keep_their_exact_layout(tmp_path, kwargs,
-                                                 expected_instr,
-                                                 expected_texts):
+def test_legacy_templates_keep_their_exact_layout(
+        tmp_path, kwargs, expected_instr, expected_texts):
     """Every pre-existing template still emits the same segments.
 
     ``custom`` without a placeholder must keep the implicit mid-PAGE: the
@@ -425,11 +417,7 @@ def test_cli_accepts_template_zh(tmp_path):
 
 
 def test_cli_help_lists_zh_among_the_templates(tmp_path):
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPTS / "docx_section.py"), "pagenums",
-         "--help"],
-        capture_output=True, check=False,
-        env=dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8"))
+    proc = run_cli("docx_section.py", "pagenums", "--help")
     help_text = proc.stdout.decode("utf-8", "replace")
     assert proc.returncode == 0
     assert "{page,page_of,zh,dash,custom}" in help_text, help_text

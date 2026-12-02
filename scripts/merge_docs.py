@@ -59,13 +59,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallbacks
 
-from lxml import etree
+from lxml import etree  # noqa: E402
 
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input` /
 # `_open_document`），这里只 import，不复制判定 —— 与 `docx_edit.py` 同形。
-from docx_read import InputError, _check_input, _open_document
+from docx_read import InputError, _check_input, _open_document  # noqa: E402
+from docx_utils import W, wtag as q  # noqa: E402
 
-W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PR = "http://schemas.openxmlformats.org/package/2006/relationships"
 CT = "http://schemas.openxmlformats.org/package/2006/content-types"
@@ -73,10 +73,6 @@ NUMBERING_CT = ("application/vnd.openxmlformats-officedocument."
                 "wordprocessingml.numbering+xml")
 NUMBERING_RELTYPE = ("http://schemas.openxmlformats.org/officeDocument/2006/"
                      "relationships/numbering")
-
-
-def q(tag: str) -> str:
-    return f"{{{W}}}{tag}"
 
 
 def load(path: str):

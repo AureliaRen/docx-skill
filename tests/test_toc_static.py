@@ -369,8 +369,8 @@ def test_indent_chars_per_level():
     doc = toc_doc()
     toc.build_static_toc(doc, indent_chars=(0, 2, 4))
     lines = entries_of(doc)
-    assert lines[0].paragraph_format.left_indent.mm == pytest.approx(0.0,
-                                                                    abs=0.1)
+    assert lines[0].paragraph_format.left_indent.mm == pytest.approx(
+        0.0, abs=0.1)
     assert lines[1].paragraph_format.left_indent.mm == pytest.approx(
         2 * dc.DEFAULT_CHAR_PT * 25.4 / 72, abs=0.2)
     assert lines[2].paragraph_format.left_indent.mm == pytest.approx(

@@ -21,7 +21,7 @@
 | `style` | `w:pStyle` 真写进目标段（`w:val` = styleId），相邻段**没有** pPr |
 | `normalize` | 合并后 `w:r` 数量下降且**文本逐字不变**；`w:rPr` 不同不合并；带 `w:br` 的 run 是隔离带；空白保留（`xml:space="preserve"`） |
 | `toc` | 段落里有 `TOC` 域，且 `fldChar begin → instrText → separate → 占位文本 → end` 顺序齐全 |
-| `page-numbers` | 页脚出现 `PAGE` 与 `NUMPAGES`，两个域各一套 begin/separate/end；**幂等**（已有域时 `changed:false`，页脚 XML 逐字节不变，就地重跑连文件 mtime/SHA256 都不动）；页脚原有 run 的文字与加粗一律保留（追加，不整段替换） |
+| `page-numbers` | 页脚 `PAGE`+`NUMPAGES` 各一套 begin/separate/end；幂等（XML/mtime/SHA256 不变）；原有 run 文字+加粗保留 |
 
 ## 边界用例（非零退出 + 源文件 SHA256 不变）
 
@@ -42,18 +42,17 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import re
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from _helpers import one_error_line, run_cli
+
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPTS = SKILL / "scripts"
-SCRIPT = SCRIPTS / "docx_edit.py"
 sys.path.insert(0, str(SCRIPTS))
 
 from docx import Document  # noqa: E402
@@ -67,13 +66,10 @@ def w(tag: str) -> str:
 
 
 # ---------------------------------------------------------------- helpers
-def run_edit(*args) -> subprocess.CompletedProcess:
+def run_edit(*args):
     """以子进程跑 ``docx_edit.py``：退出码与 stdout 都属 CLI 契约，必须真进程验。"""
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), *map(str, args)],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False,
-    )
+    return run_cli("docx_edit.py", *map(str, args), text=True,
+                   extra_env={"PYTHONUTF8": "1"})
 
 
 def payload(cp: subprocess.CompletedProcess) -> dict:

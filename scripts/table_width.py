@@ -261,6 +261,76 @@ FIXED_HINT = ("tblLayout=fixed 时只认 tblGrid，改 tcW 无效 "
               "effect — run 'sync' to copy tcW into the grid, or 'set' to give "
               "the widths explicitly)")
 
+
+def _extract_page_width_from_sectpr(root):
+    """Read the text-block width from ``<w:sectPr>`` in the document body.
+
+    Returns ``(width_cm, source_note)`` on success, or ``(None, reason)`` when
+    the value cannot be determined.  The caller decides whether to treat the
+    absence as an error or to keep ``page_width_cm`` unset.
+
+    The text block is ``pgSz/@w:w - pgMar/@w:left - pgMar/@w:right``, all in
+    twips (dxa).  When multiple sections exist, the **first** section's values
+    are used -- a multi-section document with different page sizes is rare, and
+    reporting one clear number beats averaging or picking the worst case.  The
+    ``source_note`` says which section was read so the human output can be
+    honest about it.
+    """
+    body = root.find(wtag("body"))
+    if body is None:
+        return None, "no <w:body> in document"
+
+    # sectPr can live in two places:
+    #   1. Inside <w:pPr> at a section break;
+    #   2. As the last child of <w:body> (the final / only section).
+    # Collect in document order; take the first usable one.
+    sects = []
+    for pPr in body.iter(wtag("pPr")):
+        sp = pPr.find(wtag("sectPr"))
+        if sp is not None:
+            sects.append(sp)
+    body_sect = body.find(wtag("sectPr"))
+    if body_sect is not None:
+        sects.append(body_sect)
+
+    if not sects:
+        return None, "no <w:sectPr> found in document"
+
+    for idx, sect in enumerate(sects):
+        pgSz = sect.find(wtag("pgSz"))
+        pgMar = sect.find(wtag("pgMar"))
+        if pgSz is None:
+            continue
+        w_val = pgSz.get(wtag("w"))
+        if w_val is None:
+            continue
+        try:
+            page_w = int(w_val)
+        except ValueError:
+            continue
+        left = right = 0
+        if pgMar is not None:
+            l_val = pgMar.get(wtag("left"))
+            r_val = pgMar.get(wtag("right"))
+            try:
+                left = int(l_val) if l_val else 0
+            except ValueError:
+                left = 0
+            try:
+                right = int(r_val) if r_val else 0
+            except ValueError:
+                right = 0
+        text_w_dxa = page_w - left - right
+        if text_w_dxa <= 0:
+            continue
+        text_w_cm = round(text_w_dxa / DXA_PER_CM, 2)
+        note = ("section %d: pgSz=%d - left=%d - right=%d = %d dxa"
+                % (idx + 1, page_w, left, right, text_w_dxa))
+        return text_w_cm, note
+
+    return None, "<w:sectPr> present but no usable pgSz/@w:w found"
+
+
 _PAGE_WIDTH_UNITS = (
     ("cm", 1.0), ("mm", 0.1), ("in", 2.54), ("pt", 2.54 / 72.0),
 )
@@ -422,14 +492,17 @@ def _check_table(tbl, idx, page_width_cm):
     }
 
 
-def _print_check(results, page_width_cm):
+def _print_check(results, page_width_cm, page_width_source=None):
     """Human-readable ``check`` output — same shape as ``_report``."""
     if page_width_cm is None:
         print("page width: not provided — overflow cannot be judged")
-        print("  (pass --page-width 16 or --page-width 16cm; this action does"
-              " not guess a default)")
+        print("  (pass --page-width 16 or --page-width 16cm; omitting it tries"
+              " auto-detection from the document's sectPr)")
     else:
-        print(f"page width: {page_width_cm:.2f} cm (text block)")
+        source_label = {"explicit": "from --page-width",
+                        "document": "from document sectPr"}.get(
+                            page_width_source, page_width_source or "unknown")
+        print(f"page width: {page_width_cm:.2f} cm ({source_label})")
     print()
     for row in results:
         print(f"table {row['table']}: {row['rows']} rows x {row['cols']} cols"
@@ -525,7 +598,8 @@ def main():
     # dump instead of the one-line error this script's exit-2 contract promises.
     ap.add_argument("--page-width", default=None, metavar="CM",
                     help="text-block width for 'check', e.g. 16 or 16cm "
-                         "(no default: without it overflow cannot be judged)")
+                         "(omit to auto-detect from the document's sectPr; "
+                         "without either, overflow cannot be judged)")
     ap.add_argument("--json", action="store_true",
                     help="'check': print one JSON object on stdout")
     args = ap.parse_args()
@@ -534,6 +608,7 @@ def main():
     # D-030: a bad argument is refused *before* the document is opened, so a
     # typo in --page-width can never be reported as a problem with the file.
     page_width_cm = None
+    page_width_source = "explicit" if args.page_width is not None else None
     if args.page_width is not None:
         if args.action != "check":
             print("error: --page-width is only meaningful with 'check'",
@@ -594,6 +669,24 @@ def main():
               file=sys.stderr)
         return 2
 
+    # ---- auto-detect page width from sectPr when --page-width omitted ------
+    if args.action == "check" and page_width_cm is None:
+        auto_cm, auto_note = _extract_page_width_from_sectpr(root)
+        if auto_cm is not None:
+            page_width_cm = auto_cm
+            page_width_source = "document"
+            if not args.json:
+                print(f"page width: {auto_cm:.2f} cm (auto-detected from {auto_note})",
+                      file=sys.stderr)
+        else:
+            # Keep original behaviour: overflow stays null, exit 0.
+            # But now we can say *why* instead of just "not provided".
+            if not args.json:
+                print(f"page width: could not auto-detect ({auto_note})",
+                      file=sys.stderr)
+                print("  (pass --page-width 16 or --page-width 16cm to judge"
+                      " overflow explicitly)", file=sys.stderr)
+
     tables = _tables(root)
     if not tables:
         if args.action in ("report", "check"):
@@ -635,12 +728,13 @@ def main():
                 "page_width_cm": (round(page_width_cm, 2)
                                   if page_width_cm is not None else None),
                 "page_width_given": page_width_cm is not None,
+                "page_width_source": page_width_source if page_width_cm is not None else None,
                 "tables": results,
                 "overflow": [r["table"] for r in overflowing],
                 "hint": FIXED_HINT,
             }, ensure_ascii=False))
         else:
-            _print_check(results, page_width_cm)
+            _print_check(results, page_width_cm, page_width_source)
         return 1 if overflowing else 0
 
     if args.action == "report":

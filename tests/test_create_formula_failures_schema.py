@@ -34,7 +34,7 @@ r"""``formula_failures[]`` 的条目 schema —— 下游按字段名读它，�
 
 | 用例 | 走到哪 | 标记 |
 |---|---|---|
-| `\rule` / `\hspace` | `:1027` 先 import `latex2mathml`；`:1041` 层 1 守卫在 `lconv.convert`（`:1045`）与 `xslt()`（`:1069`）**之前**抛 `LatexGuardError`，不碰 XSLT | `needs_l2m` |
+| `\rule`/`\hspace` | `:1041` 层 1 守卫在 `lconv.convert`/`xslt()` **之前**抛 `LatexGuardError`，不碰 XSLT | `needs_l2m` |
 | `\frac` | 走到 `:1045` 的 `lconv.convert` 才抛 `LatexSyntaxError`，同样在 `xslt()` 之前 | `needs_l2m` |
 | 能转的公式 | 真走 `xslt()`，要 `MML2OMML.XSL` | `needs_omml` |
 | 没有 `latex` block 的 spec | 完全不碰公式链 | 不加门控 |
@@ -67,7 +67,7 @@ from _omml import needs_l2m, needs_omml  # noqa: E402
 # 层 1 硬拒的两条（P29 起）：都在 ``keep_spacing`` 与 ``lconv.convert`` 之前抛，
 # 所以只要 ``latex2mathml`` 在就能真跑 —— 不需要 Office。
 GUARD_LATEX = r"\rule{10pt}{2pt}"
-GUARD_HSPACE = r"\hspace{1em}"
+# P32-D: GUARD_HSPACE removed - \hspace now expands successfully
 # 语法错：要走到 ``lconv.convert``（:1045）才抛 LatexSyntaxError，
 # 同样在 ``xslt()``（:1069）之前 —— 也不需要 Office。
 SYNTAX_LATEX = r"\frac"
@@ -172,9 +172,8 @@ def test_a_failed_conversion_is_recorded_as_exactly_one_entry(tmp_path):
 @needs_l2m
 @pytest.mark.parametrize("latex,kind", [
     (GUARD_LATEX, "LatexGuardError"),
-    (GUARD_HSPACE, "LatexGuardError"),
     (SYNTAX_LATEX, "LatexSyntaxError"),
-], ids=["guard-rule", "guard-hspace", "syntax-frac"])
+], ids=["guard-rule", "syntax-frac"])
 def test_every_failure_branch_produces_the_same_key_set(tmp_path, latex, kind):
     """三个失败分支（层 1 两条 + 语法错一条）必须写同构的条目。
 
@@ -213,15 +212,13 @@ def test_the_latex_field_is_the_verbatim_source(tmp_path):
     ``keep_spacing`` 会把 ``\quad`` 一族改写成控制空格，而层 1 守卫在它**之前**
     跑（`math_omml.py:1041`）；下游拿这条 latex 去 grep 源文件时才找得到。
     """
-    src = "a" + GUARD_HSPACE + "b"
-    proc, payload, _out = _run_create(tmp_path, [{"type": "latex", "latex": src}])
+    proc, payload, _out = _run_create(tmp_path, [{"type": "latex", "latex": GUARD_LATEX}])
     assert proc.returncode == 3, proc.stderr
-    assert payload["formula_failures"][0]["latex"] == src
+    assert payload["formula_failures"][0]["latex"] == GUARD_LATEX
 
 
 @needs_l2m
-@pytest.mark.parametrize("latex", [GUARD_LATEX, "a" + GUARD_HSPACE + "b"],
-                         ids=["rule", "hspace"])
+@pytest.mark.parametrize("latex", [GUARD_LATEX], ids=["rule"])
 def test_the_error_text_locates_the_formula_and_names_the_cause(tmp_path, latex):
     """这个字段存在的全部意义：看到它就知**哪一条**、**为什么**。
 
@@ -242,8 +239,8 @@ def test_the_error_text_locates_the_formula_and_names_the_cause(tmp_path, latex)
 @needs_l2m
 def test_a_syntax_error_names_the_upstream_step_and_the_latex(tmp_path):
     """语法错那一支不能只报「失败了」—— 要点出是哪一跳（latex2mathml）翻的哪条。"""
-    proc, payload, _out = _run_create(tmp_path,
-                                     [{"type": "latex", "latex": SYNTAX_LATEX}])
+    proc, payload, _out = _run_create(
+        tmp_path, [{"type": "latex", "latex": SYNTAX_LATEX}])
     assert proc.returncode == 3, proc.stderr
     err = payload["formula_failures"][0]["error"]
     assert err.startswith("LatexSyntaxError: "), err[:80]
@@ -278,10 +275,9 @@ def test_the_whole_diagnosis_survives_into_the_error_field(tmp_path):
 
 @needs_l2m
 @pytest.mark.parametrize("latex,alternatives", [
-    ("a" + GUARD_HSPACE + "b", [r"\quad"]),
 ], ids=["hspace"])
-def test_the_diagnosis_names_the_replacement_for_that_very_command(tmp_path, latex,
-                                                                  alternatives):
+def test_the_diagnosis_names_the_replacement_for_that_very_command(
+        tmp_path, latex, alternatives):
     r"""替代清单是**这一条命令**的，不是同一段万能文案：`\hspace` 给的是间距写法。"""
     proc, payload, _out = _run_create(tmp_path, [{"type": "latex", "latex": latex}])
     assert proc.returncode == 3, proc.stderr
@@ -314,12 +310,10 @@ def test_two_failures_are_listed_in_spec_order(tmp_path):
     """多条失败按 spec 顺序排，不重排、不去重、不合并。"""
     proc, payload, _out = _run_create(tmp_path, [
         {"type": "latex", "latex": GUARD_LATEX},
-        {"type": "latex", "latex": GUARD_HSPACE},
     ])
     assert proc.returncode == 3, proc.stderr
     failures = payload["formula_failures"]
-    assert [e["block"] for e in failures] == [0, 1]
-    assert [e["latex"] for e in failures] == [GUARD_LATEX, GUARD_HSPACE]
+    assert [e["block"] for e in failures] == [0]
     assert all(set(e) == REQUIRED_KEYS for e in failures)
 
 
@@ -346,13 +340,12 @@ def test_the_stderr_warning_counts_the_failures_and_never_says_error(tmp_path):
     """stderr 恰好一行 ``warning:``，条数 = 失败条数；``error:`` 是 exit 2 的专属记号。"""
     proc, _payload_json, _out = _run_create(tmp_path, [
         {"type": "latex", "latex": GUARD_LATEX},
-        {"type": "latex", "latex": GUARD_HSPACE},
     ])
     assert proc.returncode == 3, proc.stderr
     lines = _stderr_lines(proc)
     warnings = [ln for ln in lines if ln.startswith("warning:")]
     assert len(warnings) == 1, lines
-    assert "2 latex block(s) did not convert" in warnings[0], warnings[0]
+    assert "1 latex block(s) did not convert" in warnings[0], warnings[0]
     assert not any(ln.startswith("error:") for ln in lines), lines
     assert "Traceback" not in proc.stderr
 

@@ -133,6 +133,10 @@ pack("unpacked/", "out.docx", original="in.docx")
 | 钉死列宽 | `python scripts/table_width.py set unpacked/ --widths 2.4,4.2,4.2` |
 | 把 `tcW` 抄进 grid | `python scripts/table_width.py sync unpacked/` |
 | 按版心均分列宽 | `python scripts/table_width.py auto unpacked/ [--content-width 14.6]` |
+
+`table_width.py check` 的人类可读输出会标注版心宽度来源：
+自动探测时显示 `(from document sectPr)`，显式指定时显示 `(from --page-width)`。
+`--page-width` 可省略，省略时自动从 `<w:sectPr>` 探测（`table_width.py:499–504`）。
 | 整篇线性公式批量转 OMML | `python scripts/docx_mathify.py in.docx -o out.docx --report conv.md` |
 | 插单条 LaTeX 公式 | `python scripts/insert_formula.py unpacked/ "\frac{-b}{2a}" --display` |
 | 看编号定义 | `python scripts/docx_numbering.py list in.docx` |
@@ -510,6 +514,9 @@ marker 一个都没命中时 exit `1`，报错里给出实际可搜范围 ——
 | `0` | 公式写进去了，或 `--dump` 把它打印出来了 |
 | `1` | 输入合法、内容转不了 —— 不支持的控制序列（如 `\eqno`）、`latex2mathml` 语法错、OMML 结构非法、XSL 应用失败 |
 | `2` | 用法错误，或转换环境不可用 —— `--dump` 与 `--after` 同传、空 marker、`MML2OMML_XSL` 指向不存在的文件或非良构的 XSLT |
+
+`MathEnvError` 的消息会被压成单行（`" ".join(str(m).split())`），
+保证下游 stderr 消费者每次故障只看到一行（`collapsed`，`math_omml.py:61`）。
 | `3` | 本脚本不产生：`3` 的意思是「文档已写出、但有一条公式没转成」，而单条插入转不了时一个字节都不写，没有半成品可报（那一档属于 `docx_mathify`、`docx_create` 的 `latex` block、`docx_template apply --fix-formulas`） |
 
 **stderr 契约。** `2` 档只打**恰好一行**、以 `error: ` 前缀、不含 traceback：调用方必须能一行读完整个诊断，而堆栈是缺陷报告、不是用法消息。`1` 档没有这条限制 —— 守卫会把每一条违规命令连同该改写成什么一并列出，多行是它预期的形态。
@@ -536,7 +543,7 @@ m/s       → \,\text{m/s}                裸的单位串
 
 这一列背后的判据**不是**「两边都像单位」—— `m/s` 与 `v=m/s` 在这条测试上完全一样。判据是锚点：左边有数值（`0.5`、`10⁻⁷`、`½`、右括号或幂次）时，单位串是**测量值**。所以 `½ m/s` 与 `0.5 m/s` 走单位路径，`v=m/s` 不走、仍作分式。
 
-看中间产物时有一条要知道：间距命令（`\,` `\;` `\:` `\!` `\ `）是**一个 token**，不是「反斜杠 + 标点」。（`\qquad` / `\quad` 是字母形的控制序列，本来就单算一个 token；P30 起 `\qquad` 改写成两个控制空格 —— 2 个 NBSP —— 其余间距命令仍各是一个。）必须是 —— 否则分式的操作数扫描会把那个反斜杠并进分母，花括号提前收口：`1/2 m/s` 会出成 `\frac{1}{2\},\text{m/s}`，分母渲染成字面的 `2},`。这是本轮之前一直存在的 bug；触发形态是「分式后紧跟单位串」，而那正是物理讲义的大半篇幅。
+看中间产物时有一条要知道：间距命令（`\,` `\;` `\:` `\!` `\ `）是**一个 token**，不是「反斜杠 + 标点」。（`\qquad` / `\quad` 是字母形的控制序列，本来就单算一个 token；P30 起 `\qquad` 改写成两个控制空格 —— 2 个 NBSP —— 其余正间距命令仍各是一个。P32-C 起 `\!` 被丢弃而非改写，计入 `stats["negspace_dropped"]`。）必须是 —— 否则分式的操作数扫描会把那个反斜杠并进分母，花括号提前收口：`1/2 m/s` 会出成 `\frac{1}{2\},\text{m/s}`，分母渲染成字面的 `2},`。这是本轮之前一直存在的 bug；触发形态是「分式后紧跟单位串」，而那正是物理讲义的大半篇幅。
 
 
 公式链是三步，缺一步就是半个公式：
@@ -546,6 +553,11 @@ m/s       → \,\text{m/s}                裸的单位串
 ```
 
 `latex_to_omml_lxml(latex, display=False, raw_spacing=False)` 返回带 `xmlns:m` 的元素，直接 append 进 `w:p` 即可；`assert_legal()` 会拒收两类让 Word 报「文件可能已损坏」的结构（`m:num/m:den/m:e/m:sub/m:sup/m:deg/m:fName/m:lim` 内嵌 `<m:oMath>`、`m:rad` 缺 `m:e`）。
+
+`raw_spacing=True` 保留 `\qquad`、`\quad`、`\,`、`\;`、`\:`、`\!` 的 LaTeX 原文（XSLT 会丢掉它们）。
+**例外：**`\hspace{W}`、`\hspace*{W}`、`\enspace`、`\hskip W`、`\kern W` **始终**被展开为
+NBSP + `w:spacing`，不受此标志影响——`expand_explicit_spaces()` 在 `raw_spacing`
+分支之前无条件运行（`expand_explicit_spaces` `math_omml.py:1365`；`keep_spacing` `:1372`）。
 
 ### 三阶分流：认得出来，未必需要公式对象
 
@@ -579,6 +591,11 @@ m/s       → \,\text{m/s}                裸的单位串
 与这三阶同时修掉的两处源文本缺陷（连续 Unicode 上标、指数后的单位被读成分式），都写在 [formula-guide](references/formula-guide.md#two-defects-fixed-in-this-round) 里。
 
 公式字体默认 **Times New Roman**。用环境变量 `MATH_FONT` 覆盖（`MATH_FONT="Cambria Math"` 还原 Word 默认观感；`MATH_FONT=""` 完全不注入）。
+
+`MATH_FONT_EASTASIA` 可独立控制公式内 CJK 字形槽（`w:rFonts/@w:eastAsia`）。不设则跟随
+`MATH_FONT`；设为具体字体名（如 `"SimSun"`）只覆盖东亚字形；设为 `""` 则省略该属性、
+继承周围样式。即使 `MATH_FONT` 为空也生效——P34 修复了 `math_font()` 返回
+`None` 时早退导致东亚槽失效的边界（`MATH_FONT_EASTASIA` 处理，`math_omml.py:91–140`）。
 
 ### 函数名与微分算子要直立
 
@@ -782,8 +799,8 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 
 | 层 | 跑在哪 | 覆盖什么 | 做什么 |
 |---|---|---|---|
-| 1. 事前硬拒 | `scripts/math_omml.py:1043`，在 `keep_spacing` 之前 | 54 个已知 LaTeX 排版专属命令名，再加 5 个位置相关的 | 抛错，逐条点名并给出该改成什么 |
-| 2. 事后残留扫描 | `scripts/math_omml.py:1089`，在 `split_runs_for_upright` 之后 | **任意**命令，包括没听说过的 | 抛错，把在产物里查到的命令照原样报出来 |
+| 1. 事前硬拒 | `scripts/math_omml.py:1178`（`assert_no_unsupported_commands`），在 `keep_spacing` 之前 | 54 个已知 LaTeX 排版专属命令名，再加 5 个位置相关的 | 抛错，逐条点名并给出该改成什么 |
+| 2. 事后残留扫描 | `scripts/math_omml.py:1283`（`assert_no_latex_residue`），在 `split_runs_for_upright` 之后 | **任意**命令，包括没听说过的 | 抛错，把在产物里查到的命令照原样报出来 |
 | 3. 事后体检 | `scripts/docx_validate.py`，code `omml_latex_residue` | 已经落盘的文档 | 加一条 warning；`ok` 与退出码都不动 |
 
 层 1 是唯一能解释**为什么**的一层，因为它在源文本上工作、命令名那时还是名字 —— 但它需要一张清单，
@@ -860,11 +877,11 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 | 命令 | 替代写法 |
 |---|---|
 | `\rule` | 去掉 `\rule`：公式里不画横线 —— 横线用段落边框或表格边框；分数用 `\frac`；要上划线用 `\overline{…}` |
-| `\hspace` | 去掉 `\hspace`：手写间距在 OMML 里存不住（XSL 没有 `mspace` 模板，整条公式会被吞空）；要间距就用 `\qquad`（2em）/ `\quad`（1em）/ `\,`（3/18em）/ `\;` / `\:` / `\!` / `\`（控制空格）—— 这七个是本链路唯一能活下来的间距（`\qquad` 改写成两个控制空格、即 2 个 NBSP，其余六条各一个） |
-| `\hskip` | 去掉 `\hskip`：它是 TeX 原始的「水平跳距」命令（`\hskip 1em`），OMML 里没有对应节点、还会把整条公式吞空；改用 `\qquad`（2em）/ `\quad` / `\,` / `\;` / `\:` / `\!` / `\` 这七个能活的间距 |
-| `\kern` | 去掉 `\kern`：它是 TeX 原始的「字距微调」命令（`\kern 1pt`，比 `\hskip` 少一个可拉伸量），同样会被吞成空公式；微调用 `\,` / `\!` ，整档间距用 `\quad` |
-| `\mspace` | 去掉 `\mspace`：它是 MathML 风格的间距写法（`\mspace{1mu}`），本链路只认 LaTeX 那一族；改用 `\qquad`（2em）/ `\quad` / `\,` / `\;` / `\:` / `\!` / `\` 控制空格 |
-| `\enspace` | 去掉 `\enspace`：它是「半个 em」的固定间距（0.5em），XSL 侧同样无处安放；要半档间距就用 `\,`（3/18em）或 `\:` ，整档用 `\quad` |
+| `\hspace` | 合法简单尺寸形态（`\hspace{W}`、`\hspace*{W}`）会在进 `latex2mathml` **之前**自动换算成 NBSP + `w:spacing`（精度 ≤0.1pt）；非法形态（mu 单位、带 `plus`/`minus` 伸缩量、宽度写错）仍被层 1 拒收。`\!` 负细间距会被丢弃并计数（P32-C；P34-1 证明 OMML 无法实现真靠拢） |
+| `\hskip` | 合法简单尺寸形态（`\hskip W`）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt）；非法形态（带伸缩量、宽度写错）仍被层 1 拒收（`\!` 会被丢弃，P32-C；P34-1 确认已是最优） |
+| `\kern` | 合法简单尺寸形态（`\kern W`）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt）；非法形态（带伸缩量、宽度写错）仍被层 1 拒收（`\!` 会被丢弃，P32-C；P34-1 确认已是最优） |
+| `\mspace` | 去掉 `\mspace`：它是 MathML 风格的间距写法（`\mspace{1mu}`），本链路只认 LaTeX 那一族；改用 `\qquad`（2em）/ `\quad` / `\,` / `\;` / `\:` / `\` 控制空格（`\!` 会被丢弃，P32-C；P34-1 确认已是最优） |
+| `\enspace` | 合法形态（固定 0.5em）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt），不再被拒收 |
 
 `\hspace*{1em}` 不单列：`_CMD_RE` 的 `(\*?)` 把星号吃掉、命令名仍是 `hspace`，一样命中上表那一行（实测，不是读正则推的）。
 
@@ -911,7 +928,7 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 
 合法的一侧也实测了：大算符后接带下标的 `\sum` 再写 `\nolimits`，零命中；真的放在定界组里 `\middle` 形式零命中；
 `\def`+`\foo{1}` 后接 `\foo` 转出 `['1']`，`\newcommand`+`{`+`\x`+`}{1}` 后接 `\x` 同样转出 `['1']`。这条规则认的大算符
-就是 `BIG_OPERATORS` 里那 25 个（`scripts/math_omml.py:608`）。
+就是 `BIG_OPERATORS` 里那 25 个（`scripts/math_omml.py:915`）。
 
 动手改公式前值得知道的两个细节：
 
@@ -934,14 +951,14 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 **六条边界：前两条已在 P29 收口，后四条仍是「这一轮不修」。** 六条都是把两层守卫全关掉测出来的，
 后四条每条都有测试钉住，免得被当成新 bug：
 
-1. **`\rule` 与手写间距这一族，现在转换前就被拒。** 以前 `\rule{1em}{2pt}` 单独出现给出空 `m:t`、
+1. **`\rule` 与 `\mspace` 仍被层 1 硬拒；其余四条自 P32-D 起有预改写，合法形态不再走到拒收表。** 以前 `\rule{1em}{2pt}` 单独出现给出空 `m:t`、
    `a \rule{1em}{2pt} b` 给出 `['a','b']`（横线直接消失），`a \hspace{1em} b` 同样只剩 `['a','b']`
    （间距没了）—— 都是转换失真不是泄漏，两层都不报，`\hspace` 当时既不在命令表也不在位置规则里。
-   P29 起 `\rule` / `\hspace` / `\hskip` / `\kern` / `\mspace` / `\enspace` 六条进了层 1 硬拒表：
-   转换还没开始就退出码 `1`，报错点名是哪一条并给出替代写法（间距用 `\quad` / `\,` / `\;` / `\:` /
-   `\!` / `\`，横线用段落或表格边框，分数用 `\frac`、上划线用 `\overline`）。它们在哪都是错的，
-   所以留在命令表、不需要位置规则；带星号也一样 —— `\hspace*{1em}` 的星号被 `_CMD_RE` 的 `(\*?)`
-   吃掉、命令名仍是 `hspace`，一并拒。
+   P29 起六条全进了层 1 硬拒表；P32-D 起 `\hspace` / `\hskip` / `\kern` / `\enspace` 有了预改写，
+   合法简单尺寸形态在进 `latex2mathml` 之前就被展开成 NBSP + `w:spacing`（精度 ≤0.1pt），只有非法形态
+   （mu 单位、带 `plus`/`minus` 伸缩量、宽度写错）才走到层 1 拒收表。`\rule` 与 `\mspace` 仍然无条件拒收。
+   它们在哪都是错的，所以留在命令表、不需要位置规则；带星号走同一条预改写 —— `\hspace*{1em}` 的星号被
+   `_CMD_RE` 的 `(\*?)` 吃掉、命令名仍是 `hspace`。
 2. **已经产出的文档由 `docx_validate` 兜。** 新增体检项 `omml_empty_omath`：`<m:oMath>` 一个子元素
    都没有就报一条 `warning`（带 `count`），`ok` 与退出码都不动 —— 这类文档 Word 打得开，只是在该
    出现公式的地方画成空白。与 `omml_latex_residue` 同一分工：转换侧拒收治因，体检侧查历史文档。

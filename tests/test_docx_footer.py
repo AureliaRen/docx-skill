@@ -33,7 +33,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -50,6 +49,8 @@ if str(SCRIPTS) not in sys.path:
 from docx import Document  # noqa: E402
 
 import docx_footer as F  # noqa: E402
+
+from _helpers import one_error_line, run_cli  # noqa: E402
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
@@ -137,20 +138,7 @@ DRAWING_FOOTER = """<w:ftr {ns}>
 
 # ---- helpers -----------------------------------------------------------------
 
-def run_cli(*args) -> subprocess.CompletedProcess:
-    """真子进程：退出码属 CLI 契约，in-process 测不到。"""
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), *[str(a) for a in args]],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False,
-    )
-
-
-def one_error_line(stderr: str) -> str:
-    lines = [ln for ln in stderr.strip().splitlines() if ln.strip()]
-    assert len(lines) == 1, f"expected one line on stderr, got {len(lines)}: {stderr}"
-    return lines[0]
-
+# run_cli, one_error_line → _helpers
 
 def _next_rid(rels: bytes) -> str:
     got = [int(m) for m in re.findall(rb'Id="rId(\d+)"', rels)]
@@ -288,7 +276,7 @@ def test_plain_footer_with_page_field_has_no_issues(tmp_path: Path):
     这是「不该报」的那一边：加了检查之后，最普通的页脚一行都不许响。
     """
     src = build_plain_footer(tmp_path)
-    proc = run_cli("check", src)
+    proc = run_cli("docx_footer.py", "check", src, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stderr == ""
     rep = json.loads(proc.stdout)
@@ -321,7 +309,7 @@ def test_narrow_floating_textbox_overflows_and_exits_1(tmp_path: Path, kind: str
     """
     src = build_floating_footer(tmp_path, kind=kind, width_pt=4.56,
                                 name="%s-narrow.docx" % kind)
-    proc = run_cli("check", src)
+    proc = run_cli("docx_footer.py", "check", src, text=True)
     assert proc.returncode == 1, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stderr == ""
     rep = json.loads(proc.stdout)
@@ -349,7 +337,7 @@ def test_wide_floating_textbox_does_not_overflow(tmp_path: Path):
     """
     src = build_floating_footer(tmp_path, kind="drawing", width_pt=200,
                                 name="wide.docx")
-    proc = run_cli("check", src)
+    proc = run_cli("docx_footer.py", "check", src, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
     foot = rep["sections"][0]["footers"][0]
@@ -366,7 +354,7 @@ def test_floating_box_reports_spautofit_and_wrap(tmp_path: Path):
     ``wrap="none"``（浮动不参与重排，裁掉就是裁掉）。
     """
     src = build_floating_footer(tmp_path, kind="drawing", width_pt=4.56)
-    rep = json.loads(run_cli("check", src).stdout)
+    rep = json.loads(run_cli("docx_footer.py", "check", src, text=True).stdout)
     foot = rep["sections"][0]["footers"][0]
     assert foot["spAutoFit"] is True
     assert foot["wrap"] == "none"
@@ -386,7 +374,7 @@ def test_section_out_of_range_is_a_usage_error(tmp_path: Path):
     的定义（``an --index / --insert-at outside the legal range``）。
     """
     src = build_plain_footer(tmp_path)
-    proc = run_cli("check", src, "--section", 9)
+    proc = run_cli("docx_footer.py", "check", src, "--section", 9, text=True)
     assert proc.returncode == 2, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stdout == ""
     line = one_error_line(proc.stderr)
@@ -412,17 +400,17 @@ def test_inherited_footer_issue_is_attributed_to_the_inheriting_section(
     two = tmp_path / "shared2.docx"
     doc.save(str(two))
 
-    rep = json.loads(run_cli("check", two).stdout)
+    rep = json.loads(run_cli("docx_footer.py", "check", two, text=True).stdout)
     kinds = [s["footer_kind"] for s in rep["sections"]]
     assert kinds == ["own", "inherited"]
     assert rep["ok"] is False
     assert sorted(i["section"] for i in rep["issues"]) == [0, 1]
 
-    only0 = json.loads(run_cli("check", two, "--section", "0").stdout)
+    only0 = json.loads(run_cli("docx_footer.py", "check", two, "--section", "0", text=True).stdout)
     assert only0["ok"] is False
     assert [i["section"] for i in only0["issues"]] == [0]
 
-    only1 = json.loads(run_cli("check", two, "--section", "1").stdout)
+    only1 = json.loads(run_cli("docx_footer.py", "check", two, "--section", "1", text=True).stdout)
     assert only1["ok"] is False, "an inherited clipped footer is still clipped"
     assert [i["section"] for i in only1["issues"]] == [1]
 
@@ -444,7 +432,7 @@ def test_bare_pgnumtype_element_is_not_a_finding(tmp_path: Path):
     _splice_footer(path, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                          '<w:ftr %s>%s</w:ftr>' % (NSDECL, line))
 
-    proc = run_cli("check", path)
+    proc = run_cli("docx_footer.py", "check", path, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
     assert rep["issues"] == []
@@ -456,7 +444,7 @@ def test_bare_pgnumtype_element_is_not_a_finding(tmp_path: Path):
 def test_section_flag_selects_one_and_keeps_exit_semantics(tmp_path: Path):
     """``--section 0`` 在单节文档上照常工作，退出码仍由 error 级问题决定。"""
     src = build_floating_footer(tmp_path, width_pt=4.56)
-    proc = run_cli("check", src, "--section", 0)
+    proc = run_cli("docx_footer.py", "check", src, "--section", 0, text=True)
     assert proc.returncode == 1, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
     assert len(rep["sections"]) == 1
@@ -472,7 +460,7 @@ def test_fldsimple_page_field_is_recognised(tmp_path: Path):
     只认 complex 的实现会把这半个世界的文档判成「没有页码」。
     """
     src = build_fldsimple_footer(tmp_path)
-    proc = run_cli("check", src)
+    proc = run_cli("docx_footer.py", "check", src, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
     foot = rep["sections"][0]["footers"][0]
@@ -530,7 +518,7 @@ def test_no_page_field_warning_when_numbering_configured(tmp_path: Path):
               '<w:ftr %s>%s</w:ftr>' % (NSDECL, line))
     _splice_footer(path, footer)
 
-    proc = run_cli("check", path)
+    proc = run_cli("docx_footer.py", "check", path, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
     hits = [i for i in rep["issues"] if i["code"] == "footer-no-page-field"]
@@ -545,7 +533,7 @@ def test_no_page_field_warning_when_numbering_configured(tmp_path: Path):
 def test_missing_path_is_a_usage_error(tmp_path: Path):
     """缺文件 → exit 2 + 一行 ``no such file`` + stdout 空。"""
     missing = tmp_path / "no-such.docx"
-    proc = run_cli("check", missing)
+    proc = run_cli("docx_footer.py", "check", missing, text=True)
     assert proc.returncode == 2, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stdout == ""
     line = one_error_line(proc.stderr)
@@ -556,7 +544,7 @@ def test_directory_is_a_usage_error(tmp_path: Path):
     """传目录 → exit 2 + 一行 ``not a file`` + stdout 空。"""
     adir = tmp_path / "a-directory"
     adir.mkdir()
-    proc = run_cli("check", adir)
+    proc = run_cli("docx_footer.py", "check", adir, text=True)
     assert proc.returncode == 2, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stdout == ""
     assert one_error_line(proc.stderr) == f"error: not a file: {adir}"
@@ -566,7 +554,7 @@ def test_non_zip_is_a_usage_error(tmp_path: Path):
     """改名成 .docx 的纯文本 → exit 2 + 一行 ``not a ZIP package`` + stdout 空。"""
     bogus = tmp_path / "renamed.docx"
     bogus.write_text("this is not a zip file", encoding="utf-8")
-    proc = run_cli("check", bogus)
+    proc = run_cli("docx_footer.py", "check", bogus, text=True)
     assert proc.returncode == 2, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stdout == ""
     assert one_error_line(proc.stderr) == f"error: not a ZIP package: {bogus}"
@@ -580,7 +568,7 @@ def test_zip_without_word_document_is_a_usage_error(tmp_path: Path):
     notword = tmp_path / "notword.docx"
     with zipfile.ZipFile(notword, "w") as zf:
         zf.writestr("[Content_Types].xml", "<Types/>")
-    proc = run_cli("check", notword)
+    proc = run_cli("docx_footer.py", "check", notword, text=True)
     assert proc.returncode == 2, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stdout == ""
 
@@ -593,7 +581,7 @@ def test_check_is_read_only(tmp_path: Path):
     src = build_floating_footer(tmp_path, width_pt=4.56)
     before = src.read_bytes()
     listing = sorted(p.name for p in tmp_path.iterdir())
-    run_cli("check", src)
+    run_cli("docx_footer.py", "check", src, text=True)
     assert src.read_bytes() == before
     assert sorted(p.name for p in tmp_path.iterdir()) == listing
 
@@ -613,7 +601,7 @@ def test_unreadable_footer_part_warns_instead_of_crashing(tmp_path: Path):
                 data = b"<w:ftr><unclosed>"
             zout.writestr(name, data)
 
-    proc = run_cli("check", broken)
+    proc = run_cli("docx_footer.py", "check", broken, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
     codes = [i["code"] for i in rep["issues"]]
@@ -624,7 +612,7 @@ def test_unreadable_footer_part_warns_instead_of_crashing(tmp_path: Path):
 def test_estimate_model_is_declared_in_the_report(tmp_path: Path):
     """估算模型必须随报告一起输出 —— 引用宽度时要能一起引它的口径。"""
     src = build_plain_footer(tmp_path)
-    rep = json.loads(run_cli("check", src).stdout)
+    rep = json.loads(run_cli("docx_footer.py", "check", src, text=True).stdout)
     assert "estimate_model" in rep
     assert "em" in rep["estimate_model"]
 
@@ -664,7 +652,7 @@ def test_unknown_box_width_is_not_treated_as_zero(tmp_path: Path):
     doc.save(str(src))
     _splice_footer(src, footer)
 
-    proc = run_cli("check", src)
+    proc = run_cli("docx_footer.py", "check", src, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
     foot = rep["sections"][0]["footers"][0]
@@ -679,11 +667,8 @@ def test_narrow_box_overflow_is_reported_by_docx_validate(tmp_path: Path):
     检测、两个入口，结论必须一致。
     """
     validate = SCRIPTS / "docx_validate.py"
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     src = build_floating_footer(tmp_path, width_pt=4.56, name="wire.docx")
-    proc = subprocess.run(
-        [sys.executable, str(validate), str(src)],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+    proc = run_cli("docx_validate.py", src, text=True)
     assert proc.returncode == 1, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
     assert rep["ok"] is False
@@ -716,7 +701,7 @@ def test_text_only_box_overflow_reports_instead_of_crashing(tmp_path: Path):
     """No numeric field + too narrow => a finding, never a traceback."""
     src = build_floating_footer(tmp_path, width_pt=4.56, name="plain.docx",
                                 line=PLAIN_LONG_LINE)
-    proc = run_cli("check", src)
+    proc = run_cli("docx_footer.py", "check", src, text=True)
 
     # D-030: an expected failure is exit 1 with a report, not a traceback.
     assert "Traceback" not in (proc.stderr or ""), proc.stderr
@@ -741,11 +726,7 @@ def test_text_only_overflow_is_an_error_in_docx_validate(tmp_path: Path):
     """The crash used to be downgraded to ``{"ok": true}``. It must be an error."""
     src = build_floating_footer(tmp_path, width_pt=4.56, name="plain2.docx",
                                 line=PLAIN_LONG_LINE)
-    validate = SCRIPTS / "docx_validate.py"
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    proc = subprocess.run(
-        [sys.executable, str(validate), str(src)],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+    proc = run_cli("docx_validate.py", src, text=True)
     assert proc.returncode == 1, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
     assert rep["ok"] is False
@@ -765,7 +746,7 @@ def test_widths_are_published_whenever_overflow_is_decided(tmp_path: Path):
             ("with.docx", None, True),
             ("without.docx", PLAIN_LONG_LINE, False)):
         src = build_floating_footer(tmp_path, width_pt=4.56, name=name, line=line)
-        rep = json.loads(run_cli("check", src).stdout)
+        rep = json.loads(run_cli("docx_footer.py", "check", src, text=True).stdout)
         box = rep["sections"][0]["footers"][0]["textboxes"][0]
         assert box["has_page_field"] is expect_field
         if box["overflow"]:

@@ -47,6 +47,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from lxml import etree
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -403,6 +404,8 @@ def test_limits_bare_is_rejected():
 # ===========================================================================
 # 判据 5：层 1 独立性 —— 压根没进 latex2mathml
 # ===========================================================================
+
+
 @needs_l2m
 def test_layer1_stops_before_latex2mathml(monkeypatch):
     r"""层 1 命中时 `latex2mathml.converter.convert` 的调用次数必须是 **0**。
@@ -447,7 +450,7 @@ def test_both_guards_are_called_by_the_pipeline():
         "latex_to_omml_lxml 没有再调用 assert_no_latex_residue —— 残留兜底被摘掉了")
 
     pre_at = src.index("assert_no_unsupported_commands(")
-    spacing_at = src.index("keep_spacing(latex)")
+    spacing_at = src.index("keep_spacing(latex")
     assert pre_at < spacing_at, (
         "层 1 必须在 keep_spacing 之前扫原始参数；之后扫的是被改写过的串")
 
@@ -670,16 +673,14 @@ def test_stats_none_does_not_crash():
 # 门控：层 1 的拒收发生在 latex2mathml 之前（math_omml.py:1041 早于 :1043 的
 # keep_spacing 与 :1045 的 lconv.convert），所以这两条**不需要** MML2OMML.XSL —— 标 @needs_l2m，
 # 标成 @needs_omml 会让它们在无 Office 的 runner 上白 skip（P27 首轮教训）。
-@needs_l2m
-def test_hspace_is_now_rejected():
-    r"""`\hspace{1em}` 现在由层 1 拒收（P29-A）。
-
-    旧行为：间距被静默吞掉、不报错，产物是零子元素的 ``<m:oMath/>``。
-    现在：``LATEX_ONLY_COMMANDS["hspace"]`` 在转换之前就抛，消息里点名该命令。
-    """
-    with pytest.raises(math_omml.LatexGuardError) as ei:
-        convert(r"a \hspace{1em} b")
-    assert r"\hspace" in str(ei.value)
+@needs_omml
+def test_hspace_is_now_expanded():
+    r"""`\hspace{1em}` P32-D 自动换算为 NBSP + w:spacing（翻面 P29-A 拒收）。"""
+    omml = convert(r"a \hspace{1em} b")
+    assert len(list(omml)) > 0
+    xml = etree.tostring(omml, encoding="unicode")
+    assert chr(0xA0) in xml  # NBSP present
+    assert "spacing" in xml  # w:spacing injected
 
 
 @needs_l2m

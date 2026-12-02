@@ -50,6 +50,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from docx_common import iter_all_paragraphs, replace_in_paragraph
+from docx_utils import W
 
 # Input validation is **not** reimplemented here. `docx_read` owns the single
 # definition (`InputError` / `_check_input` / `_open_document`) so the two CLIs
@@ -66,8 +67,6 @@ from docx_read import InputError, _check_input, _open_document
 # would drift, and the drift would show up as `--runs` promising "single run,
 # safe to edit" for a cell `set-cell` then treats as mixed.
 from docx_read import describe_run, is_mixed_format
-
-W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
 def _q(tag: str) -> str:

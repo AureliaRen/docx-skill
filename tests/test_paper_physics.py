@@ -191,11 +191,11 @@ def test_numbering_definitions(part_names):
     with zipfile.ZipFile(DOCX) as z:
         num = ET.fromstring(z.read("word/numbering.xml"))
     pairs = {(
-        (l.find(W + "numFmt").get(W + "val")
-         if l.find(W + "numFmt") is not None else None),
-        (l.find(W + "lvlText").get(W + "val")
-         if l.find(W + "lvlText") is not None else None),
-    ) for l in num.iter(W + "lvl")}
+        (lvl.find(W + "numFmt").get(W + "val")
+         if lvl.find(W + "numFmt") is not None else None),
+        (lvl.find(W + "lvlText").get(W + "val")
+         if lvl.find(W + "lvlText") is not None else None),
+    ) for lvl in num.iter(W + "lvl")}
     assert ("decimal", "%1.") in pairs, "题号格式没定义"
     assert ("decimal", "[%1]") in pairs, "文献号格式没定义"
 

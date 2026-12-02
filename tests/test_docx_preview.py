@@ -376,8 +376,8 @@ def test_fill_ratio_is_not_line_spacing_driven():
 def test_fill_ratio_merges_overlapping_blocks():
     """Overlapping boxes count once — otherwise the ratio can exceed 1.0."""
     overlapping = [block(100, 200), block(150, 250)]
-    assert dp._ink_ratio(overlapping, 842.0) == pytest.approx(150 / 842.0,
-                                                             abs=1e-3)
+    assert dp._ink_ratio(overlapping, 842.0) == pytest.approx(
+        150 / 842.0, abs=1e-3)
 
 
 def test_fill_ratio_of_an_empty_page_is_zero():

@@ -167,11 +167,11 @@ def test_lvl_text_covers_three_list_flavors(part_names):
     """三套 lvlText：题号 %1.、选项 %1.（upperLetter）、文献 [%1]。"""
     with zipfile.ZipFile(DOCX) as z:
         num = ET.fromstring(z.read("word/numbering.xml"))
-    texts = {(l.find(W + "numFmt").get(W + "val")
-              if l.find(W + "numFmt") is not None else None,
-              l.find(W + "lvlText").get(W + "val")
-              if l.find(W + "lvlText") is not None else None)
-             for l in num.iter(W + "lvl")}
+    texts = {(lvl.find(W + "numFmt").get(W + "val")
+              if lvl.find(W + "numFmt") is not None else None,
+              lvl.find(W + "lvlText").get(W + "val")
+              if lvl.find(W + "lvlText") is not None else None)
+             for lvl in num.iter(W + "lvl")}
     assert ("decimal", "%1.") in texts
     assert ("upperLetter", "%1.") in texts
     assert any(t == ("decimal", "[%1]") for t in texts)

@@ -694,8 +694,8 @@ def test_unreadable_input_is_a_usage_error(tmp_path, kind):
     assert "Traceback" not in err
     line = one_line(err)
     assert {"missing": "no such file",
-            "directory": "is a directory",
-            "not-a-docx": "not a .docx package"}[kind] in line
+            "directory": "not a file",
+            "not-a-docx": "not a ZIP package"}[kind] in line
     assert out == ""
 
 

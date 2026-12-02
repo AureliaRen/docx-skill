@@ -930,10 +930,13 @@ def lint_pdf(pdf_path, geometry=None, min_fill: float = DEFAULT_MIN_FILL,
                 for box in table_boxes[index + 1])
             if ends_in_table and starts_with_table:
                 splits.append({"page": index + 1, "next": index + 2})
-                _issue(issues, "warning", "table-split",
-                       "page %d ends with a table and page %d opens with one "
-                       "(heuristic: verify against the two PNGs)" % (index + 1,
-                                                                    index + 2))
+                _issue(
+                    issues, "warning", "table-split",
+                    "page %d ends with a table and page %d opens with one "
+                    "(heuristic: verify against the two PNGs)" % (
+                        index + 1, index + 2,
+                    ),
+                )
 
     # Cross-page association for `gaps`: attach each page's successor lead line.
     # Done after the loop because the lead of page n is page n+1's first line,

@@ -60,22 +60,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallbacks
 
-from lxml import etree
+from lxml import etree  # noqa: E402
 
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input`），
 # 这里只 import、不复制判定 —— 与 `docx_edit.py` / `docx_mathify.py` 同形。
-from docx_read import InputError, _check_input
+from docx_read import InputError, _check_input  # noqa: E402
 # D-008: reuse the remote root-element repair so the bare-zipfile output gets
 # the same full xmlns declaration set + rewritten mc:Ignorable that
 # docx_utils.write() applies automatically to every part it serializes.
-from docx_utils import fix_root_any
-
-W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
-
-
-def q(tag: str) -> str:
-    return f"{{{W}}}{tag}"
+from docx_utils import W, M, fix_root_any, wtag as q  # noqa: E402
 
 
 # ---- 铁律 1：rPr 内同名子元素只留最后一个 ----

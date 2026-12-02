@@ -70,7 +70,7 @@ from lxml import etree
 
 from docx_read import InputError, _check_input
 
-W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+from docx_utils import W, wtag as _w  # noqa: E402
 WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
@@ -102,10 +102,291 @@ ESTIMATE_MODEL = ("full-width chars 1.0 em, ASCII digits/letters 0.5 em, "
                   "An estimate, not a font-metric read.")
 
 
+# ---- hmtx-based width estimation (P33-4 Part B) ----------------------------
+
+_HMTX_CACHE: dict = {}
+"""Cache loaded hmtx data keyed by resolved font path."""
+
+
+def _load_hmtx(font_path: str):
+    """Load advance widths from a TTF/OTF font's hmtx table.
+
+    Returns ``{char: em_width}`` for ASCII digits, letters, space, and common
+    punctuation, or ``None`` if the font cannot be read.  Results are cached by
+    *font_path* so repeated calls for the same font are free.
+    """
+    if font_path in _HMTX_CACHE:
+        return _HMTX_CACHE[font_path]
+    try:
+        from fontTools.ttLib import TTFont
+        tt = TTFont(font_path)
+        hmtx = tt["hmtx"]
+        upem = tt["head"].unitsPerEm
+        cmap = tt.getBestCmap()
+        if cmap is None or upem <= 0:
+            tt.close()
+            _HMTX_CACHE[font_path] = None
+            return None
+        metrics: dict = {}
+        # Measure the characters that matter for page-number width estimation
+        chars_to_measure = (
+            "0123456789"  # digits
+            + "abcdefghijklmnopqrstuvwxyz"  # lowercase
+            + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"  # uppercase
+            + " \t"  # whitespace
+            + ".-,;:()[]"  # common punctuation
+            + "\u3000\uff0c\uff0e"  # fullwidth space, comma, period
+        )
+        for ch in chars_to_measure:
+            cp = ord(ch)
+            if cp in cmap:
+                glyph_name = cmap[cp]
+                advance, _lsb = hmtx[glyph_name]
+                metrics[ch] = advance / upem
+        tt.close()
+        _HMTX_CACHE[font_path] = metrics
+        return metrics
+    except Exception:
+        _HMTX_CACHE[font_path] = None
+        return None
+
+
+_COMMON_FONT_FILES = {
+    "times new roman": "times.ttf",
+    "arial": "arial.ttf",
+    "calibri": "calibri.ttf",
+    "cambria": "cambria.ttc",
+    "cambria math": "cambria.ttc",
+    "consolas": "consola.ttf",
+    "comic sans ms": "comic.ttf",
+    "georgia": "georgia.ttf",
+    "impact": "impact.ttf",
+    "verdana": "verdana.ttf",
+    "trebuchet ms": "trebuc.ttf",
+    "simhei": "simhei.ttf",
+    "simsun": "simsun.ttc",
+    "nsimsun": "simsun.ttc",
+    "microsoft yahei": "msyh.ttc",
+    "microsoft jhenghei": "msjh.ttc",
+    "meiryo": "meiryo.ttc",
+    "yu gothic": "yugothic.ttf",
+    "malgun gothic": "malgun.ttf",
+    "dengxian": "DengXian.ttf",
+    "fangsong": "simfang.ttf",
+    "kaiti": "simkai.ttf",
+}
+"""Map lowercase font display names to their Windows file names."""
+
+
+def _find_system_font(font_name: str) -> str | None:
+    """Locate a system font file by name (case-insensitive), cross-platform.
+
+    Searches platform-specific font directories in order:
+
+    * Windows: ``C:\\Windows\\Fonts``
+    * Linux: ``/usr/share/fonts``, ``/usr/local/share/fonts``, ``~/.fonts``
+      (recursive, because distros nest under e.g. ``truetype/dejavu/``)
+    * macOS: ``/System/Library/Fonts``, ``/Library/Fonts``,
+      ``~/Library/Fonts``
+
+    Within each directory the resolution order is:
+
+    1. Known mapping in :data:`_COMMON_FONT_FILES`;
+    2. Exact filename match (with .ttf/.otf/.ttc);
+    3. Case-insensitive scan (flat on Windows/macOS, recursive on Linux up to
+       4000 entries or depth 4 to avoid scanning entire filesystems on CI).
+
+    Returns the absolute path or ``None``.  Never raises.
+    """
+    import os
+    import platform
+
+    name_lower = font_name.lower().strip()
+
+    # Build ordered list of candidate directories per platform.
+    system = platform.system()
+    dirs: list[str] = []
+    recursive_dirs: list[str] = []
+    if system == "Windows":
+        dirs.append(r"C:\Windows\Fonts")
+    elif system == "Darwin":
+        dirs.extend([
+            "/System/Library/Fonts",
+            "/Library/Fonts",
+            os.path.expanduser("~/Library/Fonts"),
+        ])
+    else:  # Linux and other POSIX
+        dirs.extend([
+            "/usr/share/fonts",
+            "/usr/local/share/fonts",
+        ])
+        recursive_dirs.extend([
+            "/usr/share/fonts",
+            "/usr/local/share/fonts",
+            os.path.expanduser("~/.fonts"),
+        ])
+
+    def _try_flat(fonts_dir: str) -> str | None:
+        """Try to find the font in a single flat directory."""
+        if not os.path.isdir(fonts_dir):
+            return None
+        # 1. Known mapping
+        known = _COMMON_FONT_FILES.get(name_lower)
+        if known:
+            candidate = os.path.join(fonts_dir, known)
+            if os.path.isfile(candidate):
+                return candidate
+        # 2. Exact match with extensions
+        for ext in ("", ".ttf", ".otf", ".ttc"):
+            candidate = os.path.join(fonts_dir, font_name + ext)
+            if os.path.isfile(candidate):
+                return candidate
+        # 3. Case-insensitive scan
+        try:
+            for entry in os.listdir(fonts_dir):
+                base = entry.lower()
+                if base == name_lower or base == name_lower + ".ttf" \
+                   or base == name_lower + ".otf" \
+                   or base == name_lower + ".ttc":
+                    return os.path.join(fonts_dir, entry)
+        except OSError:
+            pass
+        return None
+
+    def _try_recursive(base_dir: str, max_files: int = 4000,
+                       max_depth: int = 4) -> str | None:
+        """Walk *base_dir* recursively with safety bounds."""
+        if not os.path.isdir(base_dir):
+            return None
+        known = _COMMON_FONT_FILES.get(name_lower)
+        target_basenames: set[str] = set()
+        if known:
+            target_basenames.add(known.lower())
+        for ext in (".ttf", ".otf", ".ttc"):
+            target_basenames.add((font_name + ext).lower())
+        target_basenames.add(name_lower)
+        count = 0
+        try:
+            for dirpath, _dirnames, filenames in os.walk(base_dir):
+                # Depth guard
+                rel = os.path.relpath(dirpath, base_dir)
+                depth = 0 if rel == "." else rel.count(os.sep) + 1
+                if depth > max_depth:
+                    _dirnames.clear()
+                    continue
+                for fname in filenames:
+                    count += 1
+                    if count > max_files:
+                        return None
+                    if fname.lower() in target_basenames:
+                        full = os.path.join(dirpath, fname)
+                        if os.path.isfile(full):
+                            return full
+        except OSError:
+            pass
+        return None
+
+    # Try flat directories first (fast path, all platforms).
+    for d in dirs:
+        hit = _try_flat(d)
+        if hit is not None:
+            return hit
+
+    # Recursive search on Linux / ~/.fonts.
+    for d in recursive_dirs:
+        hit = _try_recursive(d)
+        if hit is not None:
+            return hit
+
+    return None
+
+
+def _resolve_font_metrics(explicit_path: str | None,
+                          font_name_from_xml: str | None):
+    """Return ``(hmtx_dict, source_label)`` or ``(None, "model")``.
+
+    Resolution order and source labels:
+    1. *explicit_path* (from ``--font-file``) → ``"file"``;
+    2. System font matching *font_name_from_xml* (from ``w:rFonts``) → ``"docx"``;
+    3. Fall back to the existing estimation model → ``"model"``.
+    """
+    if explicit_path:
+        metrics = _load_hmtx(explicit_path)
+        if metrics:
+            return metrics, "file"
+    if font_name_from_xml:
+        sys_path = _find_system_font(font_name_from_xml)
+        if sys_path:
+            metrics = _load_hmtx(sys_path)
+            if metrics:
+                return metrics, "docx"
+    return None, "model"
+
+
+def _extract_default_font_name(docx_path: str) -> str | None:
+    """Extract the default ASCII font name from a .docx.
+
+    Resolution priority:
+    1. ``styles.xml`` → ``w:docDefaults/w:rPrDefault/w:rPr/w:rFonts/@w:ascii``
+    2. ``styles.xml`` → Normal style → ``w:rPr/w:rFonts/@w:ascii``
+    3. ``document.xml`` → first ``w:r/w:rPr/w:rFonts/@w:ascii`` in body
+    4. ``None`` if nothing found.
+    """
+    try:
+        with zipfile.ZipFile(docx_path) as zf:
+            names = set(zf.namelist())
+            # 1. docDefaults rPrDefault
+            if "word/styles.xml" in names:
+                try:
+                    styles = etree.fromstring(zf.read("word/styles.xml"))
+                    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+                    dd = styles.find(f"{ns}docDefaults")
+                    if dd is not None:
+                        rpr_def = dd.find(f"{ns}rPrDefault")
+                        if rpr_def is not None:
+                            rpr = rpr_def.find(f"{ns}rPr")
+                            if rpr is not None:
+                                rf = rpr.find(f"{ns}rFonts")
+                                if rf is not None:
+                                    ascii_font = rf.get(f"{ns}ascii")
+                                    if ascii_font:
+                                        return ascii_font
+                    # 2. Normal style
+                    for style in styles.iter(f"{ns}style"):
+                        sid = style.get(f"{ns}styleId", "")
+                        stype = style.get(f"{ns}type", "")
+                        if sid.lower() == "normal" or (
+                                stype == "paragraph"
+                                and style.get(f"{ns}default") in ("1", "true")):
+                            rpr = style.find(f"{ns}rPr")
+                            if rpr is not None:
+                                rf = rpr.find(f"{ns}rFonts")
+                                if rf is not None:
+                                    ascii_font = rf.get(f"{ns}ascii")
+                                    if ascii_font:
+                                        return ascii_font
+                except Exception:
+                    pass
+            # 3. First body run
+            if "word/document.xml" in names:
+                try:
+                    doc = etree.fromstring(zf.read("word/document.xml"))
+                    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+                    body = doc.find(f"{ns}body")
+                    if body is not None:
+                        for rpr in body.iter(f"{ns}rFonts"):
+                            ascii_font = rpr.get(f"{ns}ascii")
+                            if ascii_font:
+                                return ascii_font
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return None
+
+
 # ---- small XML helpers -------------------------------------------------------
 
-def _w(tag: str) -> str:
-    return "{%s}%s" % (W, tag)
 
 
 def _wp(tag: str) -> str:
@@ -214,8 +495,15 @@ def has_field(root, name: str) -> bool:
 
 # ---- width estimation --------------------------------------------------------
 
-def char_em(ch: str) -> float:
-    """Advance width of one character in em.  See :data:`ESTIMATE_MODEL`."""
+def char_em(ch: str, hmtx_data=None) -> float:
+    """Advance width of one character in em.
+
+    When *hmtx_data* is provided (a ``{char: em_width}`` dict from
+    :func:`_load_hmtx`), use the real metric for characters it covers.
+    Otherwise fall back to the estimation model in :data:`ESTIMATE_MODEL`.
+    """
+    if hmtx_data and ch in hmtx_data:
+        return hmtx_data[ch]
     if ch in (" ", "\u00a0"):
         return 0.25
     if ch == "\t":
@@ -229,9 +517,13 @@ def char_em(ch: str) -> float:
     return 0.0
 
 
-def text_width_pt(text: str, size_pt: float) -> float:
-    """Rendered width of *text* at *size_pt*, rounded to 0.01 pt."""
-    return round(sum(char_em(c) for c in (text or "")) * float(size_pt), 2)
+def text_width_pt(text: str, size_pt: float, hmtx_data=None) -> float:
+    """Rendered width of *text* at *size_pt*, rounded to 0.01 pt.
+
+    When *hmtx_data* is provided, character widths come from the font's
+    hmtx table instead of the estimation model.
+    """
+    return round(sum(char_em(c, hmtx_data) for c in (text or "")) * float(size_pt), 2)
 
 
 def _segments_text(segments) -> str:
@@ -239,7 +531,7 @@ def _segments_text(segments) -> str:
     return "".join("{%s}" % v if k == "field" else v for k, v, _s in segments)
 
 
-def variant_widths(segments) -> dict:
+def variant_widths(segments, hmtx_data=None) -> dict:
     """Width of the line with 1 / 2 / 3 digits in **every** numeric field.
 
     Keys are the digit string substituted (``"1"``, ``"12"``, ``"123"``), so a
@@ -253,9 +545,9 @@ def variant_widths(segments) -> dict:
         total = 0.0
         for kind, value, size in segments:
             if kind == "field":
-                total += text_width_pt(digits, size)
+                total += text_width_pt(digits, size, hmtx_data)
             else:
-                total += text_width_pt(value, size)
+                total += text_width_pt(value, size, hmtx_data)
         out[digits] = round(total, 2)
     return out
 
@@ -521,7 +813,8 @@ def _inset(body, name: str) -> float:
         return 0.0
 
 
-def textboxes(root, ctx: StyleCtx) -> list:
+def textboxes(root, ctx: StyleCtx, hmtx_data=None,
+              width_source="model") -> list:
     """Every text box in a footer, with geometry, body properties and content.
 
     Three container shapes are recognised, because all three reach Word:
@@ -552,7 +845,9 @@ def textboxes(root, ctx: StyleCtx) -> list:
             if extent is not None:
                 width = _pt_from_measure(_unqualified(extent, "cx"))
             boxes.append(_box_record(content, ctx, floating, width, body,
-                                     anchor=host if floating else None))
+                                     anchor=host if floating else None,
+                                     hmtx_data=hmtx_data,
+                                     width_source=width_source))
     for shape in root.iter("{%s}shape" % V):
         txbx = shape.find("{%s}textbox" % V)
         if txbx is None:
@@ -560,15 +855,18 @@ def textboxes(root, ctx: StyleCtx) -> list:
         content = txbx.find(_w("txbxContent"))
         props = _style_props(_unqualified(shape, "style"))
         width = _pt_from_measure(props.get("width"))
-        boxes.append(_box_record(content, ctx, True, width, None, vml=props))
+        boxes.append(_box_record(content, ctx, True, width, None, vml=props,
+                                 hmtx_data=hmtx_data,
+                                 width_source=width_source))
     return boxes
 
 
 def _box_record(content, ctx: StyleCtx, floating: bool, width, body,
-                anchor=None, vml=None) -> dict:
+                anchor=None, vml=None, hmtx_data=None,
+                width_source="model") -> dict:
     segs = footer_segments(content, ctx, skip_boxes=False) if content is not None \
         else []
-    widths = variant_widths(segs)
+    widths = variant_widths(segs, hmtx_data)
     ins_l, ins_r = _inset(body, "lIns"), _inset(body, "rIns")
     usable = None if width is None else round(max(width - ins_l - ins_r, 0.0), 2)
     wrap = _anchor_wrap(anchor) if anchor is not None else None
@@ -609,6 +907,7 @@ def _box_record(content, ctx: StyleCtx, floating: bool, width, body,
         "page_number_widths_pt": dict(widths) if (has_num or at is not None) else None,
         "overflow": at is not None,
         "overflow_at_digits": at,
+        "width_source": width_source,
         "_segments": [list(s) for s in segs],
     }
 
@@ -677,7 +976,8 @@ def pg_num_type(sectPr):
 
 # ---- one footer part ---------------------------------------------------------
 
-def analyze_footer(part_name: str, root, ctx: StyleCtx) -> dict:
+def analyze_footer(part_name: str, root, ctx: StyleCtx,
+                   hmtx_data=None, width_source="model") -> dict:
     """Everything this module can say about one footer part.
 
     ``shape`` has three values, and the definition is deliberately about *where
@@ -695,7 +995,8 @@ def analyze_footer(part_name: str, root, ctx: StyleCtx) -> dict:
     content gets clipped instead of re-flowed.
     """
     outside = footer_segments(root, ctx, skip_boxes=True)
-    boxes = textboxes(root, ctx)
+    boxes = textboxes(root, ctx, hmtx_data=hmtx_data,
+                      width_source=width_source)
     keywords = field_keywords(root)
     has_page = "PAGE" in keywords
     has_total = any(k in TOTAL_FIELDS for k in keywords)
@@ -705,10 +1006,10 @@ def analyze_footer(part_name: str, root, ctx: StyleCtx) -> dict:
     # outside text into a width that never has to fit anywhere.
     carrier = next((b for b in boxes if b["has_page_field"]), None)
     if carrier is not None:
-        widths = carrier["page_number_widths_pt"] or variant_widths([])
+        widths = carrier["page_number_widths_pt"] or variant_widths([], hmtx_data)
         text = carrier["text"]
     else:
-        widths = variant_widths(outside) if has_page else variant_widths([])
+        widths = variant_widths(outside, hmtx_data) if has_page else variant_widths([], hmtx_data)
         text = _segments_text(outside)
 
     overflowing = [b for b in boxes if b["overflow"]]
@@ -748,6 +1049,7 @@ def analyze_footer(part_name: str, root, ctx: StyleCtx) -> dict:
         "page_number_widths_pt": dict(widths) if has_page else None,
         "overflow": bool(overflowing),
         "overflow_at_digits": at,
+        "width_source": width_source,
     }
 
 
@@ -768,7 +1070,8 @@ def _require_word_package(path: str) -> None:
             raise InputError("not a Word package: %s" % path)
 
 
-def check_path(path: str) -> dict:
+def check_path(path: str, hmtx_data=None,
+               width_source="model") -> dict:
     """Read *path* and report every section's footers.  Read-only: never writes.
 
     页脚部件缺失、不是良构 XML 时**不抛异常**：那种情况是「读不懂」，不是「命令
@@ -796,12 +1099,14 @@ def check_path(path: str) -> dict:
                            "detail": ("word/document.xml: part absent — this is "
                                       "not a Word package")})
             return {"ok": False, "path": path, "sections": [], "issues": issues,
-                    "estimate_model": ESTIMATE_MODEL}
+                    "estimate_model": ESTIMATE_MODEL,
+                    "width_source": width_source}
         except etree.XMLSyntaxError as exc:
             issues.append({"severity": "error", "code": "footer-bad-document-xml",
                            "detail": "word/document.xml: %s" % exc})
             return {"ok": False, "path": path, "sections": [], "issues": issues,
-                    "estimate_model": ESTIMATE_MODEL}
+                    "estimate_model": ESTIMATE_MODEL,
+                    "width_source": width_source}
 
         rels = _rels_map(zf, "word/document.xml")
         cache: dict = {}
@@ -819,7 +1124,9 @@ def check_path(path: str) -> dict:
                                        % ref["r_id"])
                 else:
                     foot = _analyze_part(zf, names, part_name, ctx, cache,
-                                         issues, reported)
+                                         issues, reported,
+                                         hmtx_data=hmtx_data,
+                                         width_source=width_source)
                 foot.update({"type": ref["type"], "inherited": False,
                              "inherited_from_section": None})
                 ftrs.append(foot)
@@ -830,7 +1137,9 @@ def check_path(path: str) -> dict:
                     and inherited_default[0]:
                 part_name, owner = inherited_default
                 foot = _analyze_part(zf, names, part_name, ctx, cache, issues,
-                                     reported)
+                                     reported,
+                                     hmtx_data=hmtx_data,
+                                     width_source=width_source)
                 foot.update({"type": "default", "inherited": True,
                              "inherited_from_section": owner})
                 ftrs.append(foot)
@@ -862,10 +1171,12 @@ def check_path(path: str) -> dict:
         "sections": sections,
         "issues": issues,
         "estimate_model": ESTIMATE_MODEL,
+        "width_source": width_source,
     }
 
 
-def _analyze_part(zf, names, part_name, ctx, cache, issues, reported) -> dict:
+def _analyze_part(zf, names, part_name, ctx, cache, issues, reported,
+                  hmtx_data=None, width_source="model") -> dict:
     if part_name in cache:
         return dict(cache[part_name])
     if part_name not in names:
@@ -886,7 +1197,8 @@ def _analyze_part(zf, names, part_name, ctx, cache, issues, reported) -> dict:
         foot = _unreadable(part_name, "default", False, None, "not well-formed XML")
         cache[part_name] = foot
         return dict(foot)
-    foot = analyze_footer(part_name, root, ctx)
+    foot = analyze_footer(part_name, root, ctx,
+                          hmtx_data=hmtx_data, width_source=width_source)
     cache[part_name] = foot
     return dict(foot)
 
@@ -899,7 +1211,8 @@ def _unreadable(part_name, ttype, inherited, owner, why) -> dict:
             "has_numpages_field": False, "fields": [], "text": "",
             "font_size_pt": None, "page_number_width_pt": None,
             "page_number_widths_pt": None, "overflow": False,
-            "overflow_at_digits": None, "unreadable": why}
+            "overflow_at_digits": None, "width_source": None,
+            "unreadable": why}
 
 
 def _footer_kind(own, inherited_default) -> str:
@@ -1050,6 +1363,9 @@ def main() -> int:
     p.add_argument("--json", action="store_true",
                    help="explicit JSON (JSON is already the only output form; "
                         "the flag keeps calls looking like the other scripts)")
+    p.add_argument("--font-file", default=None, metavar="PATH",
+                   help="TTF/OTF font file for hmtx-based width estimation "
+                        "(overrides system font lookup and model fallback)")
     args = ap.parse_args()
 
     # 用法错误先于任何读取：路径三档（缺失 / 是目录 / 非 ZIP）由 `docx_read` 的
@@ -1061,7 +1377,15 @@ def main() -> int:
         print("error: %s" % exc, file=sys.stderr)
         return 2
 
-    report = check_path(args.path)
+    # Resolve font for hmtx-based width estimation (P33-4 Part B)
+    explicit_font = getattr(args, "font_file", None)
+    font_name_from_docx = None
+    if not explicit_font:
+        font_name_from_docx = _extract_default_font_name(args.path)
+    hmtx_data, width_source = _resolve_font_metrics(
+        explicit_font, font_name_from_docx)
+    report = check_path(args.path, hmtx_data=hmtx_data,
+                        width_source=width_source)
     if args.section is not None:
         try:
             report = _select(report, args.section)

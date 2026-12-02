@@ -191,6 +191,7 @@ from docx_section import (
     configure_section, set_hdrftr_text,
 )
 from docx_crossref import check_crossref_anchors, successors
+from docx_common import ALIGNMENTS as _ALIGNMENTS
 from docx_utils import PPR_ORDER, next_bm_id, insert_ordered
 
 # Keys every paragraph-producing block understands.
@@ -234,13 +235,6 @@ _TAB_LEADERS = {
     "middle_dot": WD_TAB_LEADER.MIDDLE_DOT,
 }
 
-_ALIGNMENTS = {
-    "left": WD_ALIGN_PARAGRAPH.LEFT,
-    "center": WD_ALIGN_PARAGRAPH.CENTER,
-    "right": WD_ALIGN_PARAGRAPH.RIGHT,
-    "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
-    "both": WD_ALIGN_PARAGRAPH.JUSTIFY,
-}
 
 # Word measures a "character" of indent at the run's own point size, so a
 # 2-character indent on 12pt text is 480 twips. Fall back to 12pt — the

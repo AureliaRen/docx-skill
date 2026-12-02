@@ -18,8 +18,8 @@ import os
 import re
 from pathlib import Path
 
-M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
-W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+from docx_utils import W as W_NS, M as M_NS, wtag as _w, mtag as _m, LATEX_RESIDUE_RE as _RESIDUE_RE
+
 
 # 内容模型：这些容器只接受「数学项」，不接受嵌套 <m:oMath>
 ARG_TAGS = {"num", "den", "e", "sub", "sup", "deg", "fName", "lim"}
@@ -51,7 +51,15 @@ class OMMLStructureError(MathOmmlError):
 
 
 class MathEnvError(MathOmmlError):
-    """转换环境不可用（缺 `latex2mathml` / `MML2OMML.XSL` 找不到或加载不了）→ `insert_formula` 退 2。"""
+    """转换环境不可用（缺 `latex2mathml` / `MML2OMML.XSL` 找不到或加载不了）→ `insert_formula` 退 2。
+
+    P33-D2：构造期把消息压成单行（换行 / 连续空白 → 单空格），兑现 D-024 的
+    「2 档 stderr 恰好一行」。不用 assert（``-O`` 会优化掉）；不吞内容，只折叠空白。
+    """
+
+    def __init__(self, message: str) -> None:
+        collapsed = " ".join(str(message).split())
+        super().__init__(collapsed)
 
 # ── 公式字体 ─────────────────────────────────────────────────────────────────
 # Word 的数学区默认落 Cambria Math。主人要求默认 Times New Roman。
@@ -69,25 +77,20 @@ def math_font() -> str | None:
     return DEFAULT_MATH_FONT
 
 
-def _w(tag: str) -> str:
-    return f"{{{W_NS}}}{tag}"
-
-
-def _m(tag: str) -> str:
-    return f"{{{M_NS}}}{tag}"
-
-
 def apply_math_font(omml, font: str | None = None):
     """给 OMML 里每个 <m:r> 注入 w:rPr/w:rFonts，让公式用指定字体渲染。
 
     只改字体族，不动 <m:rPr>/<m:sty>，所以斜体等数学样式保持 Word 默认。
-    ``font`` 为 None 时取 ``math_font()``；再为 None 则原样返回。
+    ``font`` 为 None 时取 ``math_font()``；再为 None 时仍会写入
+    ``MATH_FONT_EASTASIA``（P34-1：允许只设东亚字体而不注入 ascii/hAnsi/cs）。
     """
     from lxml import etree
 
     if font is None:
         font = math_font()
-    if not font:
+    ea_env = os.environ.get("MATH_FONT_EASTASIA")
+    ea_font = ea_env.strip() if isinstance(ea_env, str) and ea_env.strip() else None
+    if not font and not ea_font:
         return omml
 
     # 确保 w 命名空间绑定到 "w" 前缀；否则 lxml 会生成 ns0:rPr 这种前缀，
@@ -118,11 +121,23 @@ def apply_math_font(omml, font: str | None = None):
             fonts = etree.Element(_w("rFonts"))
             rpr.insert(0, fonts)
         # ascii/hAnsi 管拉丁字母与数字，cs 管复杂文种，eastAsia 管中文
-        fonts.set(_w("ascii"), font)
-        fonts.set(_w("hAnsi"), font)
-        fonts.set(_w("cs"), font)
-        # 公式里的中文（\text{中文}）也跟随，避免回落到主题字体
-        fonts.set(_w("eastAsia"), font)
+        if font:
+            fonts.set(_w("ascii"), font)
+            fonts.set(_w("hAnsi"), font)
+            fonts.set(_w("cs"), font)
+        # P33-E + P34-1：eastAsia 可由 MATH_FONT_EASTASIA 单独控制。
+        # 未设 → 与其余三属性同字体；设为空串 → 不写 eastAsia（留空继承）；
+        # 设为具体字体名 → eastAsia 用该字体。即使 ascii/hAnsi/cs 未注入
+        # （font 为空），只要 ea_font 非空也写入 eastAsia。
+        if ea_env is None:
+            if font:
+                fonts.set(_w("eastAsia"), font)
+        elif ea_env.strip():
+            fonts.set(_w("eastAsia"), ea_env.strip())
+        else:
+            # 空串：移除 eastAsia 属性（如果之前有）
+            if _w("eastAsia") in fonts.attrib:
+                del fonts.attrib[_w("eastAsia")]
 
     return omml
 
@@ -571,10 +586,302 @@ def xslt():
     return _XSLT
 
 
-def keep_spacing(latex: str) -> str:
-    r"""间距命令会被 XSLT 丢掉（普通空格也会），改写为 ``\ ``；``\qquad`` 是两个控制空格（P30）。"""
+# ── P32-D: \hspace 族预改写 + OMML 后处理 ─────────────────────────────────────
+#
+# 设计：候选 A（标记方案）。预改写把合法形态的 \hspace{W} / \hspace*{W} /
+# \enspace / \hskip W / \kern W 替换为 k 个控制空格 + U+E000 标记字符。
+# latex2mathml 把控制空格变成 NBSP（在 m:t 里），标记字符活在自己的 m:r 里。
+# 后处理扫到标记 run → 给前一个 NBSP run 注入 w:spacing → 删掉标记 run。
+#
+# 为什么不用候选 B（NBSP 个数编码）：正常 \quad 也产 1 个 NBSP，无法区分哪些
+# NBSP run 是「我们的」哪些是正常间距命令产的。标记方案无歧义。
+#
+# 探针验证：U+E000 经 latex2mathml + MML2OMML.XSLT 存活于 m:t（U+200B 被吃，
+# U+2060/U+FEFF 也可用但 U+E000 是私用区、语义最干净）。w:spacing 挂在含 NBSP
+# 的 m:r 上生效（挂空 run 或非空白 run = 0 效果，P32-A 已证）。顺序三次转换一致。
+
+_HSPACE_MARKER = "\uE000"  # 私用区字符，标记「这个 NBSP run 需要 w:spacing」
+
+# NBSP 渲染宽度查表（12pt 字号下从 PDF 字符盒实测，不是 fontTools 也不是整行差分；
+# 字号变了按比例缩放）。P32-D 二轮修正：TNR 12pt = 3.000pt/个（字符盒 x1-x0），
+# 2.76 是 P32-A 整行墨迹差分被字形边距污染的值。CM 12pt = 2.40pt/个不变。
+NBSP_WIDTH_PT: dict[str, float] = {
+    "Times New Roman": 3.00,
+    "Cambria Math": 2.40,
+}
+
+# P33-B：字号感知的 NBSP 宽度查询。表值是 12pt 基准，按 font_size_pt / 12.0 缩放。
+# em 的语义不变：1em ≡ 1 NBSP 在当前字号下的宽。
+
+
+def _nbsp_width_pt(font_name: str, font_size_pt: float = 12.0) -> float | None:
+    """返回指定字体在给定字号下 1 个 NBSP 的渲染宽度（pt）。
+
+    表值以 12pt 为基准；其它字号按比例缩放。
+    未知字体返回 None（调用方负责 fallback）。
+    """
+    base = NBSP_WIDTH_PT.get(font_name)
+    if base is None:
+        return None
+    return base * (font_size_pt / 12.0)
+
+
+# 单位 → pt 换算因子（标准 TeX 定义）
+_UNIT_TO_PT: dict[str, float] = {
+    "pt": 1.0,
+    "mm": 72.0 / 25.4,
+    "cm": 72.0 / 2.54,
+    "in": 72.0,
+    "bp": 72.0 / 72.27,
+    "pc": 12.0,
+    "dd": 72.0 * 0.376 / 25.4,
+    "cc": 72.0 * 4.512 / 25.4,
+    "sp": 72.0 / 65536.0,
+}
+
+# P33-A：队列不再用模块级全局变量；改由 latex_to_omml_lxml 在函数内创建并显式传递。
+# 保留模块级空列表仅作向后兼容默认值（外部直接调这两个函数时不传 queue 也能工作）。
+_hspace_twips_queue: list[int] = []
+
+
+def _parse_hspace_width(raw: str, nbsp_width_pt: float) -> float | None:
+    r"""解析 \hspace{W} 的宽度参数，返回 pt 值。不支持的单位或格式返回 None。
+
+    支持：pt / em / ex / mm / cm / in / bp / pc / dd / cc / sp。
+    em 基准 = 当前字体的 NBSP 渲染宽（本链路约定 1em ≡ 1 NBSP 宽）。
+    ex 基准 = 0.5em（近似，TeX 惯例）。
+    mu 单位**不**支持（那是 \mspace 的领域，本轮继续拒收）。
+    """
+    raw = raw.strip()
+    if not raw:
+        return None
+    m = re.match(
+        r"^([+-]?(?:\d+\.?\d*|\.\d+))\s*"
+        r"(em|ex|pt|mm|cm|in|bp|pc|dd|cc|sp|mu)$",
+        raw,
+    )
+    if not m:
+        return None
+    value = float(m.group(1))
+    unit = m.group(2)
+    if unit == "mu":
+        return None
+    if unit == "em":
+        return value * nbsp_width_pt
+    if unit == "ex":
+        return value * nbsp_width_pt * 0.5
+    factor = _UNIT_TO_PT.get(unit)
+    if factor is None:
+        return None
+    return value * factor
+
+
+def _width_to_nbsp_twips(
+    target_pt: float, nbsp_width_pt: float
+) -> tuple[int, int]:
+    r"""将目标宽度分解为 (k NBSP, twips 每字符间距)。
+
+    P32-D 二轮修正：w:spacing 是**逐字符**生效（不是每 run 一次），所以余量
+    必须按 k 个字符均摊：``spacing_per_char = remainder / k``。
+
+    P33-C：比较 k 与 k+1 两种分法的总误差，取更小者。k+1 时余量为负、twips 为负；
+    负 ``w:spacing`` 已实测被 Word 接受。这修复了 ``\hspace{3mm}``（8.503pt）
+    在 k=2 时误差 −0.103pt 刚好压线的问题。
+    """
+    if target_pt <= 0:
+        return (1, 0)
+
+    def _best_for_k(k: int) -> tuple[int, float]:
+        """给定 k，返回 (twips, abs_error_pt)。"""
+        remainder_pt = target_pt - k * nbsp_width_pt
+        spacing_per_char_pt = remainder_pt / k
+        twips = round(spacing_per_char_pt / 0.05)
+        actual = k * (nbsp_width_pt + twips * 0.05)
+        err = abs(actual - target_pt)
+        # 微调 twips ±1
+        for delta in (1, -1):
+            alt_twips = twips + delta
+            alt_actual = k * (nbsp_width_pt + alt_twips * 0.05)
+            alt_err = abs(alt_actual - target_pt)
+            if alt_err < err:
+                twips = alt_twips
+                err = alt_err
+        return (twips, err)
+
+    k_floor = max(1, int(target_pt // nbsp_width_pt + 1e-9))
+    twips_k, err_k = _best_for_k(k_floor)
+    # P33-C：也试 k+1（更多 NBSP + 负 twips），取误差更小者
+    twips_k1, err_k1 = _best_for_k(k_floor + 1)
+    if err_k1 < err_k:
+        return (k_floor + 1, twips_k1)
+    return (k_floor, twips_k)
+
+
+def expand_explicit_spaces(
+    latex: str, stats: dict | None = None,
+    queue: list[int] | None = None,
+    font_name: str | None = None,
+    font_size_pt: float | None = None,
+) -> str:
+    r"""预改写：把合法形态的 \hspace / \hspace* / \enspace / \hskip / \kern
+    替换为 k 个控制空格 + U+E000 标记。非法形态不动，留给层 1 拒收。
+
+    调用位置：在 assert_no_unsupported_commands **之前**。
+    """
+    # P33-A：queue 为 None 时用模块级兜底（向后兼容）；否则用调用方传入的。
+    if queue is None:
+        global _hspace_twips_queue
+        _hspace_twips_queue = []
+        queue = _hspace_twips_queue
+    else:
+        queue.clear()
+
+    # P33-B：字号感知。font_name/font_size_pt 缺省时走环境变量/默认值。
+    if font_name is None:
+        font_name = os.environ.get("MATH_FONT", "") or "Times New Roman"
+    if font_size_pt is None:
+        font_size_pt = 12.0
+    nbsp_w = _nbsp_width_pt(font_name, font_size_pt)
+    if nbsp_w is None:
+        nbsp_w = _nbsp_width_pt("Times New Roman", font_size_pt)
+        if stats is not None:
+            stats.setdefault("explicit_space_font_fallback", []).append(
+                font_name
+            )
+
+    count = 0
+    invalid_count = 0
+
+    def _replace_hspace(m: re.Match) -> str:  # type: ignore[type-arg]
+        nonlocal count, invalid_count
+        raw_width = m.group(1)
+        target_pt = _parse_hspace_width(raw_width, nbsp_w)
+        if target_pt is None or target_pt < 0:
+            invalid_count += 1
+            return m.group(0)
+        k, twips = _width_to_nbsp_twips(target_pt, nbsp_w)
+        count += 1
+        queue.append(twips)
+        return r"\ " * k + _HSPACE_MARKER
+
+    def _replace_enspace(m: re.Match) -> str:  # type: ignore[type-arg]
+        nonlocal count
+        count += 1
+        target_pt = 0.5 * nbsp_w
+        k, twips = _width_to_nbsp_twips(target_pt, nbsp_w)
+        queue.append(twips)
+        return r"\ " * k + _HSPACE_MARKER
+
+    def _replace_hskip_kern(m: re.Match) -> str:  # type: ignore[type-arg]
+        nonlocal count, invalid_count
+        raw_width = m.group(2)
+        if re.search(r"plus|minus", raw_width, re.IGNORECASE):
+            invalid_count += 1
+            return m.group(0)
+        target_pt = _parse_hspace_width(raw_width.strip(), nbsp_w)
+        if target_pt is None or target_pt < 0:
+            invalid_count += 1
+            return m.group(0)
+        k, twips = _width_to_nbsp_twips(target_pt, nbsp_w)
+        count += 1
+        queue.append(twips)
+        return r"\ " * k + _HSPACE_MARKER
+
+    result = re.sub(r"\\hspace\*?\{([^}]*)\}", _replace_hspace, latex)
+    result = re.sub(r"\\enspace(?![A-Za-z])", _replace_enspace, result)
+    result = re.sub(
+        r"\\(hskip|kern)\s*\{?([^}]*?)\}?(?=\s|$|[^A-Za-z0-9])(?!\s*(?:plus|minus))",
+        _replace_hskip_kern,
+        result,
+    )
+
+    if stats is not None:
+        if count > 0:
+            stats["explicit_space_expanded"] = (
+                stats.get("explicit_space_expanded", 0) + count
+            )
+        if invalid_count > 0:
+            stats["explicit_space_twips_invalid"] = (
+                stats.get("explicit_space_twips_invalid", 0) + invalid_count
+            )
+
+    return result
+
+
+def apply_hspace_spacing(omml, stats: dict | None = None, queue: list[int] | None = None) -> None:
+    r"""后处理：找到含 U+E000 标记的 m:r，给前一个 NBSP run 注入 w:spacing，
+    然后删除标记 run。按出现顺序与 _hspace_twips_queue 配对。
+
+    调用位置：XSLT 之后、assert_legal 之前。
+    """
+    from lxml import etree
+
+    # P33-A：queue 为 None 时用模块级兜底（向后兼容）。
+    if queue is None:
+        global _hspace_twips_queue
+        queue = _hspace_twips_queue
+    queue_idx = 0
+    all_runs = list(omml.iter(f"{{{M_NS}}}r"))
+    removed = 0
+
+    for i, r in enumerate(all_runs):
+        t_el = r.find(f"{{{M_NS}}}t")
+        if t_el is None or not t_el.text or _HSPACE_MARKER not in t_el.text:
+            continue
+        twips = 0
+        if queue_idx < len(queue):
+            twips = queue[queue_idx]
+            queue_idx += 1
+        matched = False
+        if i > 0:
+            prev_r = all_runs[i - 1]
+            prev_t = prev_r.find(f"{{{M_NS}}}t")
+            if prev_t is not None and prev_t.text and "\u00A0" in prev_t.text:
+                rpr = prev_r.find(f"{{{W_NS}}}rPr")
+                if rpr is None:
+                    rpr = etree.SubElement(prev_r, f"{{{W_NS}}}rPr")
+                    prev_r.insert(0, rpr)
+                sp = etree.SubElement(rpr, f"{{{W_NS}}}spacing")
+                sp.set(f"{{{W_NS}}}val", str(twips))
+                matched = True
+        if not matched and stats is not None:
+            stats["explicit_space_unmatched"] = (
+                stats.get("explicit_space_unmatched", 0) + 1
+            )
+        # Strip marker from text; keep run if other text remains
+        if t_el.text:
+            t_el.text = t_el.text.replace(_HSPACE_MARKER, "")
+        if not t_el.text:
+            parent = r.getparent()
+            if parent is not None:
+                parent.remove(r)
+        removed += 1
+
+    if stats is not None and removed > 0:
+        stats["explicit_space_applied"] = (
+            stats.get("explicit_space_applied", 0) + removed
+        )
+
+
+def keep_spacing(latex: str, stats: dict | None = None) -> str:
+    r"""间距命令会被 XSLT 丢掉（普通空格也会），改写为 ``\ ``；``\qquad`` 是两个控制空格（P30）。
+
+    P32-C：``\!``（负细间距）不再改写成控制空格 —— OMML 没有负间距原语，
+    改成 NBSP 等于把「靠拢」变成「推远」。现在直接删除并在 ``stats["negspace_dropped"]``
+    里计数。正间距命令（``\qquad`` / ``\quad`` / ``\,`` / ``\;`` / ``\:``）行为不变。
+    """
     import re
-    return re.sub(r"\\(qquad|quad|,|;|:|!)", lambda m: "\\ " * (2 if m.group(1) == "qquad" else 1), latex)
+
+    def _replace(m):
+        cmd = m.group(1)
+        if cmd == "!":
+            # 负细间距：丢弃 + 计数（P32-C）
+            if stats is not None:
+                stats["negspace_dropped"] = stats.get("negspace_dropped", 0) + 1
+            return ""
+        return "\\ " * (2 if cmd == "qquad" else 1)
+
+    return re.sub(r"\\(qquad|quad|,|;|:|!)", _replace, latex)
 
 
 # ── 控制序列守卫（P27-A）：LaTeX 专属命令硬拒 + 残留兜底 ─────────────────────
@@ -673,11 +980,18 @@ LATEX_ONLY_COMMANDS: dict[str, str] = {
     # 星号变体（\hspace*{1em}）不需要单独一条：_CMD_RE 的 (\*?) 把星号吃掉，
     # 命令名仍是 hspace（P29-A 实测：同样命中本表、同样被拒）。
     "rule": r"去掉 \rule：公式里不画横线 —— 横线用段落边框或表格边框；分数用 \frac；要上划线用 \overline{…}",
-    "hspace": r"去掉 \hspace：手写间距在 OMML 里存不住（XSL 没有 mspace 模板，整条公式会被吞空）；要间距就用 \qquad（2em）/ \quad（1em）/ \,（3/18em）/ \; / \: / \! / \ （控制空格）—— 这七个是本链路唯一能活下来的间距",
-    "hskip": r"去掉 \hskip：它是 TeX 原始的「水平跳距」命令（\hskip 1em），OMML 里没有对应节点、还会把整条公式吞空；改用 \qquad（2em）/ \quad / \, / \; / \: / \! / \ 这七个能活的间距",
-    "kern": r"去掉 \kern：它是 TeX 原始的「字距微调」命令（\kern 1pt，比 \hskip 少一个可拉伸量），同样会被吞成空公式；微调用 \, / \! ，整档间距用 \quad",
-    "mspace": r"去掉 \mspace：它是 MathML 风格的间距写法（\mspace{1mu}），本链路只认 LaTeX 那一族；改用 \qquad（2em）/ \quad / \, / \; / \: / \! / \ 控制空格",
-    "enspace": r"去掉 \enspace：它是「半个 em」的固定间距（0.5em），XSL 侧同样无处安放；要半档间距就用 \,（3/18em）或 \: ，整档用 \quad",
+    "hspace": (
+        r"\hspace{W} 的合法写法（\hspace{1em} / \hspace*{6pt} 等正数简单尺寸）会被自动换算成 NBSP + w:spacing（精度 ≤0.1pt）；"
+        r"你这条不被识别（可能是单位写错、用了 mu、或写了负宽度）。负宽度请改用 \!（本链路会丢弃它）或直接删掉间距。"
+        r"要正间距也可以用 \qquad / \quad / \, / \; / \: / \ "),
+    "hskip": (
+        r"\hskip W 的正数简单形态（\hskip 1em / \hskip{6pt}）会被自动换算；"
+        r"你这条含 plus/minus 伸缩量、负宽度或单位不被支持。负宽度请改用 \! 或删除。替代：\qquad / \quad / \, / \; / \: / \ "),
+    "kern": r"\kern W 的正数简单形态（\kern 1pt / \kern{2mm}）会被自动换算；你这条含 plus/minus、负宽度或单位不被支持。负宽度请改用 \! 或删除。微调用 \, ，整档用 \quad",
+    "mspace": (
+        r"去掉 \mspace：它是 MathML 风格的间距写法（\mspace{1mu}），本链路只认 LaTeX 那一族；"
+        r"改用 \qquad（2em）/ \quad / \, / \; / \: / \ 控制空格（\! 负细间距会被丢弃）"),
+    "enspace": r"\enspace 会被自动换算为 0.5em 的 NBSP + w:spacing；如果你看到这条消息说明预改写未能识别（请联系维护者）。替代：\,（3/18em）/ \: / \quad",
     "multicolumn": r"去掉 \multicolumn{}：单元格合并用 docx_edit 的 merge_cells",
     # —— 盒子：OMML 无对应结构 ——
     "makebox": r"去掉 \makebox：定宽内容用表格，或改用 \text{}",
@@ -695,6 +1009,12 @@ LATEX_ONLY_COMMANDS: dict[str, str] = {
     "intertext": r"去掉 \intertext{}：多行公式之间插正文请拆成「公式 + 段落 + 公式」",
     "shortintertext": r"去掉 \shortintertext{}：同 \intertext，拆成公式与段落",
     "qed": r"去掉 \qed：证明结束符用 \square / \Box，或在正文里手写 ∎",
+    # P33-D：\genfrac 的 6 参数语法 latex2mathml 不支持（实测转换失败）。
+    # \cfrac / \dfrac / \tfrac 已被 latex2mathml 正确转换为 mfrac + mstyle，
+    # MML2OMML.XSL 也能正确处理 linethickness（→ m:type bar/noBar）和
+    # bevelled（→ m:type skw）。无需额外映射。
+    "genfrac": r"\\genfrac 不被 latex2mathml 支持。改用 \\cfrac{num}{den}（连分数样式）、"
+               r"\\dfrac{num}{den}（display 样式）或 \\frac{num}{den}（默认）",
 }
 
 # 上下文判据。「按命令名一刀切会误伤」的实测依据见本节顶部注释。
@@ -737,7 +1057,6 @@ CONTEXT_RULES: dict[str, dict[str, str]] = {
 }
 
 _CMD_RE = re.compile(r"\\([A-Za-z]+)(\*?)")
-_RESIDUE_RE = re.compile(r"^\\[A-Za-z]+\*?$")
 _LEFT_RIGHT_RE = re.compile(r"\\(left|right)(?![A-Za-z])")
 _MACRO_NAME_RE = re.compile(r"[ \t]*\{?[ \t]*\\([A-Za-z]+)")
 
@@ -871,8 +1190,9 @@ def assert_no_unsupported_commands(latex: str, stats: dict | None = None) -> Non
     # 上下文类命中要带上「为什么这次不行」：同一个 \nolimits 在 \sum 后面是好的，
     # 光给替代写法会让用户以为这条命令一律不许用。
     detail = "\n".join(
-        "  - %s%s → %s" % (h["command"], "*" if h["star"] else "",
-                          ("（%s）" % h["reason"] if h["context"] else "") + h["suggestion"])
+        "  - %s%s → %s" % (
+            h["command"], "*" if h["star"] else "",
+            ("（%s）" % h["reason"] if h["context"] else "") + h["suggestion"])
         for h in hits)
     # 编号 / 引用那三条的适用范围要说清：整篇链路里 docx_mathify 的 _mark_commands
     # 会先把它们摘成编号原子（_analyze 之前，docx_mathify.py:498），所以它们到不了
@@ -985,7 +1305,8 @@ def assert_no_latex_residue(omml, latex: str, stats: dict | None = None) -> None
 
 
 def latex_to_omml_lxml(latex: str, display: bool = False,
-                       raw_spacing: bool = False, stats: dict | None = None):
+                       raw_spacing: bool = False, stats: dict | None = None,
+                       font_size_pt: float | None = None):
     r"""LaTeX → OMML 的 lxml 元素（``m:oMath`` 或 ``m:oMathPara``）。
 
     返回的元素自带 xmlns:m；直接 append 进 python-docx / lxml 的 ``w:p`` 即可。
@@ -1037,12 +1358,18 @@ def latex_to_omml_lxml(latex: str, display: bool = False,
 
     from lxml import etree
 
+    # P32-D：预改写合法 \hspace / \hskip / \kern / \enspace → 控制空格 + 标记。
+    # 必须在层 1 **之前**：合法形态被消费后不再命中黑名单；非法形态原样保留仍被拒收。
+    # P33-A：queue 在函数内创建，显式传给 expand + apply，消除模块级状态。
+    _hspace_queue: list[int] = []
+    latex = expand_explicit_spaces(latex, stats, queue=_hspace_queue, font_size_pt=font_size_pt)
+
     # 层 1（前置硬拒）：必须在 keep_spacing **之前**扫原始参数 —— 那一步会把
     # \quad / \, 改写成控制空格，扫改写后的串会漏判；也要在 latex2mathml 之前，
     # 这样报错能直接给替代写法，而不是让用户去读上游那个语义不明的语法异常。
     assert_no_unsupported_commands(latex, stats)
 
-    src = latex if raw_spacing else keep_spacing(latex)
+    src = latex if raw_spacing else keep_spacing(latex, stats)
     try:
         mathml = lconv.convert(src)
     except Exception as exc:
@@ -1075,6 +1402,10 @@ def latex_to_omml_lxml(latex: str, display: bool = False,
         raise LatexSyntaxError(f"MML2OMML.XSL 应用失败（{xsl_path}）: {exc}") from exc
     if out is None:
         raise OMMLStructureError(f"XSLT 未产出 OMML: {latex!r}")
+
+    # P32-D：后处理 —— 把标记 run 对应的 w:spacing 注入前一个 NBSP run，删标记。
+    # P33-A：传入同一个 queue。
+    apply_hspace_spacing(out, stats, queue=_hspace_queue)
 
     assert_legal(out, latex)
 
@@ -1181,8 +1512,8 @@ def assert_legal(omml, latex: str) -> None:
                     "全文没有 mspace 模板，整条公式被吞掉；空组 {} 与「定义了却没用的 "
                     "\\def / \\newcommand」同样落成空公式。"
                     "怎么做：把公式补全再转；要间距就用 \\qquad（2em）/ \\quad（1em）"
-                    "/ \\,（3/18em）/ \\; / \\: / \\! / \\ （控制空格）—— 这七个是本链路"
-                    "唯一能活下来的间距；要横线用段落边框或表格边框；\\def / \\newcommand "
+                    "/ \\,（3/18em）/ \\; / \\: / \\ （控制空格）—— 这六个正间距是本链路"
+                    "能保留的间距（\\! 负细间距会被丢弃）；要横线用段落边框或表格边框；\\def / \\newcommand "
                     "要么删掉，要么确保后面真的引用了它。"
                 )
 

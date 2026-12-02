@@ -509,8 +509,8 @@ Digits, operators, and function names are not variables and must stand upright.
 italic in Word.
 
 Since this round the converter repairs it in `split_runs_for_upright()`
-(`scripts/math_omml.py:222`, called from `latex_to_omml_lxml` at
-`scripts/math_omml.py:1085`): it classifies each run's characters and rebuilds the
+(`split_runs_for_upright` at `scripts/math_omml.py:237`, called from `latex_to_omml_lxml` at
+`scripts/math_omml.py:1416` calls `split_runs_for_upright`; per-run classification lives in `classify_run_text`, `:179`): it classifies each run's characters and rebuilds the
 run as segments, giving every digit run, operator, and whitelisted function name
 its own `m:rPr/m:sty val="p"`.
 
@@ -558,7 +558,7 @@ spacing with it.
 
 Two scope limits, both deliberate:
 
-- the whitelist (`UPRIGHT_FUNCS`, `scripts/math_omml.py:142`) holds 34 names and
+- the whitelist (`UPRIGHT_FUNCS`, `scripts/math_omml.py:157`) holds 34 names and
   **excludes `E`**: in engineering and physics `E` is nearly always EMF or energy,
   an italic variable, so uprighting it wholesale would damage far more formulas
   than the rare expectation operator `E[·]` would gain;
@@ -580,7 +580,7 @@ stylesheet:
   `columnalign="left"`; a matrix's `mtd` carries no `columnalign` at all
   (`array{ll}` carries `left` too, and that is correct — it asked for `l`).
 
-`align_cases_left()` (`scripts/math_omml.py:353`) therefore reads the MathML tree
+`align_cases_left()` (`scripts/math_omml.py:368`) therefore reads the MathML tree
 that `latex_to_omml_lxml` still has in hand, decides which tables are cases-like,
 and only then rewrites the matching `m:m` to `mcJc=left`.
 
@@ -878,8 +878,8 @@ and may only warn.
 
 | Layer | Function | Criterion | Failure mode it can have |
 |---|---|---|---|
-| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:859`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
-| residue | `assert_no_latex_residue` (`scripts/math_omml.py:963`) | whitespace token that *is* a command | a command glued to its neighbour |
+| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:1178`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
+| residue | `assert_no_latex_residue` (`scripts/math_omml.py:1283`) | whitespace token that *is* a command | a command glued to its neighbour |
 | health check | `docx_validate`, code `omml_latex_residue` | same token shape, warning only | same as residue |
 
 The pre-emptive layer is the only one that can say **why** a command is
@@ -925,13 +925,13 @@ Unicode space character as a separator. `a`+NBSP+`\zzz`+NBSP+`b` therefore yield
 token that starts with `C:` and never matches.
 
 The same shape test is used in `docx_validate.py` (`LATEX_RESIDUE_RE`,
-`scripts/docx_validate.py:324`) and in `math_omml.find_latex_residue`
-(`scripts/math_omml.py:906`), so a document is judged by the same rule before and
+`scripts/docx_validate.py:906` — `omml_latex_residue`) and in `math_omml.find_latex_residue`
+(`find_latex_residue`, `scripts/math_omml.py:1226`), so a document is judged by the same rule before and
 after it is written. What differs is the consequence, not the test.
 
 ### The commands layer 1 refuses by name
 
-All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:625`) groups
+All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:932`) groups
 them. The right-hand column is the replacement that ships in the error message.
 
 | Command | Write instead |
@@ -988,11 +988,11 @@ them. The right-hand column is the replacement that ships in the error message.
 | Command | Write instead |
 |---|---|
 | `\rule` | a paragraph or table border; `\frac` for a fraction, `\overline{…}` for an overline |
-| `\hspace` | nothing for hand-written spacing — OMML cannot hold it (no `mspace` template, the whole formula is swallowed); `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space, the only seven that live (`\qquad` rewrites to two control spaces, i.e. two NBSP; each of the other six to one) |
-| `\hskip` | TeX's raw horizontal skip (`\hskip 1em`) has no OMML node and swallows the formula; `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space |
-| `\kern` | TeX's raw kerning adjustment (`\kern 1pt`) is swallowed the same way; kern with `\,` / `\!`, step spacing with `\quad` |
-| `\mspace` | the MathML spelling (`\mspace{1mu}`) this chain does not know; `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:`, `\!` or the control space |
-| `\enspace` | a fixed half-em space with nowhere to go in the XSL; `\,` (3/18em) or `\:` for half a step, `\quad` for a full one |
+| `\hspace` | legal simple-size forms auto-converted to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); illegal forms (mu units, `plus`/`minus` stretch, malformed widths) refused at layer 1. `\!` (negative thin space) is dropped and counted in `stats["negspace_dropped"]` (P32-C; P34-1 proved no OMML mechanism achieves real tightening) |
+| `\hskip` | legal simple-size forms auto-converted to NBSP + `w:spacing` (≤0.1pt); illegal forms (stretch/shrink components, malformed widths) refused at layer 1 (`\!` is dropped, P32-C; P34-1 confirmed this is optimal) |
+| `\kern` | legal simple-size forms auto-converted to NBSP + `w:spacing` (≤0.1pt); illegal forms (stretch/shrink components, malformed widths) refused at layer 1 (`\!` is dropped, P32-C; P34-1 confirmed this is optimal) |
+| `\mspace` | the MathML spelling (`\mspace{1mu}`) this chain does not know; `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space (`\!` is dropped, P32-C; P34-1 confirmed this is optimal) |
+| `\enspace` | legal simple-size form (fixed 0.5em) auto-converted to NBSP + `w:spacing` (≤0.1pt); no longer refused |
 
 `\hspace*{1em}` needs no row: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`.
 
@@ -1022,7 +1022,7 @@ them. The right-hand column is the replacement that ships in the error message.
 
 ### The five context-dependent names
 
-`CONTEXT_RULES` (`scripts/math_omml.py:701`) holds the names a blacklist cannot
+`CONTEXT_RULES` (`scripts/math_omml.py:930`) holds the names a blacklist cannot
 handle: each converts cleanly in one position and leaks in another, measured in
 both directions on the same build.
 
@@ -1034,9 +1034,9 @@ both directions on the same build.
 | `\def` | `macro_use` | `\def\foo{1}\foo` → `['1']` | `\def\foo{1}` alone → reported, empty formula |
 | `\newcommand` | `macro_use` | `\newcommand{\x}{1}\x` → `['1']` | `\newcommand{\x}{1}` alone → reported, empty formula |
 
-The rule bodies are in `_rule_bigop_prefix` (`scripts/math_omml.py:745`),
-`_rule_left_right` (`:756`) and `_rule_macro_use` (`:768`); `BIG_OPERATORS`
-(`:608`) is the 25-name set the first two consult. `\limits` is **not** a no-op:
+The rule bodies are in `_rule_bigop_prefix` (`scripts/math_omml.py:1064`),
+`_rule_left_right` (`:1075`) and `_rule_macro_use` (`:1087`); `BIG_OPERATORS`
+(`BIG_OPERATORS`, `:915`) is the 25-name set the first two consult. `\limits` is **not** a no-op:
 on a big operator it flips `m:limLoc` from `subSup` to `undOvr`, stacking the
 limits above and below, and on a function name (`\max`, `\lim`, `\sup`, `\inf`,
 `\det`, `\gcd`, `\Pr`) it swaps `m:sSub` for `m:limLow`. `\nolimits` is the one
@@ -1053,7 +1053,7 @@ mistaken for a regression later.
 | # | Shape | Measured result | Which layer misses it |
 |---|---|---|---|
 | 1 | `\rule{1em}{2pt}` (takes two arguments) | **before P29** empty `m:t`; `a \rule{1em}{2pt} b` → `['a','b']`; **now** layer 1 refuses it and exits `1` | neither — `rule` is in `LATEX_ONLY_COMMANDS` |
-| 2 | `a \hspace{1em} b`, and the five siblings | **before P29** `['a','b']`, the space swallowed; **now** layer 1 refuses it and exits `1` | neither — `hspace`, `hskip`, `kern`, `mspace`, `enspace` are in the same table |
+| 2 | `a \hspace{1em} b`, and the five siblings | **before P29** `['a','b']`, the space swallowed; **P29–P32-C** layer 1 refuses all six and exits `1`; **since P32-D** the legal simple-size forms of `\hspace` / `\hskip` / `\kern` / `\enspace` expand to NBSP + `w:spacing` (≤0.1pt) before layer 1, so the gap is preserved; only illegal forms still reach the refusal table; `\rule` and `\mspace` remain unconditionally refused | neither — legal forms now handled by pre-pass; illegal forms stay in `LATEX_ONLY_COMMANDS` |
 | 3 | `\text{a\zzz b}` (backslash glued to a word) | one token `a\zzz`, residue `[]` | both |
 | 4 | `\text{a \zzz, b}`, `\text{a (\zzz) b}`, `\text{where \zzz{x}}` | residue `[]` | both — punctuation and braces glue to the token |
 | 5 | `\limits` at top level vs inside `\text{}` | `x\limits` → `['x']` (eaten); `\text{a\limits}` → `['a\limits']` (leaks) | layer 2 for the second form |
@@ -1062,10 +1062,14 @@ mistaken for a regression later.
 Rows 1 and 2 are one family: `latex2mathml` maps `\rule` / `\hspace` / `\hskip` /
 `\kern` / `\mspace` / `\enspace` to `<mspace>`, `MML2OMML.XSL` carries no template for
 it, and the whole math element comes out empty — or, with the starred form
-`\hspace*{1em}`, with the argument printed into the formula as text. Layer 1 now
-refuses all six before conversion starts: exit `1`, the message naming the command
-and the replacement to write (spacing as `\quad` / `\,` / `\;` / `\:` / `\!` / `\`, a
-rule as a paragraph or table border, a fraction as `\frac`, an overline as
+`\hspace*{1em}`, with the argument printed into the formula as text. P29 put all
+six into layer 1's refusal table. Since P32-D, `\hspace` / `\hskip` / `\kern` /
+`\enspace` have a pre-pass (`expand_explicit_spaces`) that expands their legal
+simple-size forms to NBSP + `w:spacing` before layer 1 runs (target accuracy
+≤0.1pt); only illegal forms (mu units, `plus`/`minus` stretch, malformed widths)
+still reach the refusal table. `\rule` and `\mspace` remain unconditionally
+refused: exit `1`, the message naming the command and the replacement to write
+(a rule as a paragraph or table border, a fraction as `\frac`, an overline as
 `\overline`). They are wrong in every position, so they are name-based and need no
 context rule. For documents that already contain the shape, `docx_validate`'s
 `omml_empty_omath` check reports it as a `warning` and leaves `ok` and the exit code
@@ -1102,7 +1106,7 @@ numbering segment or `\tag`; cross-references belong to `docx_crossref`.
 
 `docx_validate` reports the same shape as a `warning` issue and never changes `ok`
 or the exit code, because "this document already shipped residue" is not "this
-run failed". It iterates `<m:t>` only (`scripts/docx_validate.py:878`), across document,
+run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:877`), across document,
 headers, footers, footnotes and endnotes — a backslash in `<w:t>` is legitimate body
 text — and a clean document does not grow the key at all. Measured issue:
 
@@ -1522,7 +1526,7 @@ The second is the LaTeX.
 | `--after MARKER` | place the equation after the paragraph containing that text |
 | `--before MARKER` | place it before that paragraph |
 | `--display` | emit `m:oMathPara` — a centred display equation rather than inline |
-| `--raw-spacing` | keep `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as written (the XSLT then drops them) |
+| `--raw-spacing` | keep `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as written (the XSLT then drops them; `\!` is also kept literal under this flag, not dropped by `keep_spacing`). **Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W` are **always** expanded to NBSP + `w:spacing` before this flag takes effect — they are handled by `expand_explicit_spaces()` which runs unconditionally before the `raw_spacing` branch (`math_omml.py:1365` vs `:1372`) |
 | `--dump` | print the generated OMML and write nothing |
 
 `--after` and `--before` are mutually exclusive, and a marker that is not found is
@@ -1552,7 +1556,16 @@ Two things the script does for you:
   `m:oMath` to a display equation and the layout changes under you — the same
   problem pandoc records as issue #11674.
 - Spacing commands are rewritten before conversion. `\qquad`, `\quad`, `\,`, `\;`, `\:`
-  and `\!` do not survive MathML plus the stylesheet: the characters drop and the formula
+  do not survive MathML plus the stylesheet: the characters drop and the formula
   closes up. `keep_spacing()` rewrites each to `\ `, a control space, which does survive
   — except `\qquad`, which becomes two control spaces (2 NBSP). Before P30 it became one,
   indistinguishable from `\quad` on every path that runs this rewrite.
+  Since P32-C, `\!` (negative thin space) is **dropped** rather than rewritten to a
+  positive NBSP; each occurrence increments `stats["negspace_dropped"]`. P34-1 proved
+  that the candidate "NBSP + negative `w:spacing`" implementation cannot pull two math
+  runs closer than their natural advance width — Word clamps the effective gap at zero.
+  P34-1B tested five additional OMML mechanisms (zero-width runs, negative `m:spacing`,
+  `m:phant`, font-size tricks, `m:acc`) and none can beat baseline either. The current
+  drop behaviour already achieves gap ≤ 0 pt in TNR 12pt, which is tighter than any
+  alternative. See [P34-1-NEGSPACE-PROOF](../docs/reports/P34-1-NEGSPACE-PROOF.md) and
+  [P34-1B-NEGSPACE-MECHANISMS](../docs/reports/P34-1B-NEGSPACE-MECHANISMS.md).

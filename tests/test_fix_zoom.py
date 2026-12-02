@@ -17,12 +17,13 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+
+from _helpers import read_json, run_cli
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -105,11 +106,7 @@ SPEC = {
 
 
 def _run_create(tmp_path, spec_path, out_path):
-    return subprocess.run(
-        [sys.executable, str(SCRIPTS / "docx_create.py"),
-         str(spec_path), str(out_path)],
-        capture_output=True, text=True,
-    )
+    return run_cli("docx_create.py", str(spec_path), str(out_path), text=True)
 
 
 def test_docx_create_still_exits_0_and_reports_ok(tmp_path):
@@ -120,7 +117,7 @@ def test_docx_create_still_exits_0_and_reports_ok(tmp_path):
     proc = _run_create(tmp_path, spec, out)
 
     assert proc.returncode == 0, proc.stderr
-    payload = json.loads(proc.stdout)
+    payload = read_json(proc)
     assert payload["ok"] is True
     assert out.is_file()
 

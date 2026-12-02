@@ -14,9 +14,12 @@
    而裸正则 ``r"<w:zoom\\s*/>"`` **抓不到**带属性的形式——最后一条用例专门
    把「朴素正则会失败」这件事固化成断言。
 """
+import contextlib
+import io
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 import zipfile
 from pathlib import Path
@@ -24,12 +27,12 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from docx_utils import (
+from docx_utils import (  # noqa: E402
     ET, wtag, insert_ordered, set_w_val, fix_child_order, cm_to_dxa,
     TBLPR_ORDER, TRPR_ORDER, TCPR_ORDER,
 )
-from fix_zoom import fix_settings_xml
-import table_width as tw
+from fix_zoom import fix_settings_xml  # noqa: E402
+import table_width as tw  # noqa: E402
 
 
 class TestInsertOrdered(unittest.TestCase):
@@ -183,9 +186,6 @@ class TestTableWidths(unittest.TestCase):
 #     **少于**列数 → 保留「补末列」这一既有承诺（lead 2026-11-11 裁定），
 #     但 stderr 必须出现 ``padded N column(s)``；相等 → 输出与行为完全不变。
 # ---------------------------------------------------------------------------
-import contextlib
-import io
-import tempfile
 
 _NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 _DOC_NO_TBL = f'<w:document {_NS}><w:body><w:p/></w:body></w:document>'

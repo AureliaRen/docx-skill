@@ -25,18 +25,16 @@ Run:  python -m pytest tests/test_docx_validate.py -q
 """
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from _helpers import read_json, rewrite_part, run_cli
+
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPTS = SKILL / "scripts"
-SCRIPT = SCRIPTS / "docx_validate.py"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
@@ -51,11 +49,9 @@ SMOKE = SKILL.parent / "_smoke"
 
 # ---- helpers -----------------------------------------------------------------
 
-def run_validate(path) -> subprocess.CompletedProcess:
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), str(path)],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+def run_validate(path):
+    return run_cli("docx_validate.py", str(path), text=True,
+                   extra_env={"PYTHONUTF8": "1"})
 
 
 def codes(rep: dict) -> list:
@@ -64,16 +60,6 @@ def codes(rep: dict) -> list:
 
 def footer_codes(rep: dict) -> list:
     return [c for c in codes(rep) if c.startswith("footer-")]
-
-
-def corrupt_part(src: Path, dst: Path, part: str, data: bytes) -> Path:
-    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
-        for name in zin.namelist():
-            body = zin.read(name)
-            if name == part:
-                body = data
-            zout.writestr(name, body)
-    return dst
 
 
 # =============================================================================
@@ -92,7 +78,7 @@ def test_narrow_floating_textbox_is_an_error(tmp_path: Path, kind: str):
     proc = run_validate(src)
     assert proc.returncode == 1, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stderr == ""
-    rep = json.loads(proc.stdout)
+    rep = read_json(proc)
     assert rep["ok"] is False
     hits = [i for i in rep["issues"] if i["code"] == "footer-textbox-overflow"]
     assert len(hits) == 1
@@ -109,7 +95,7 @@ def test_wide_floating_textbox_stays_clean(tmp_path: Path):
                                 name="wide.docx")
     proc = run_validate(src)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
-    assert footer_codes(json.loads(proc.stdout)) == []
+    assert footer_codes(read_json(proc)) == []
 
 
 def test_plain_footer_with_page_field_is_clean(tmp_path: Path):
@@ -117,7 +103,7 @@ def test_plain_footer_with_page_field_is_clean(tmp_path: Path):
     src = build_plain_footer(tmp_path)
     proc = run_validate(src)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
-    assert footer_codes(json.loads(proc.stdout)) == []
+    assert footer_codes(read_json(proc)) == []
 
 
 # =============================================================================
@@ -149,7 +135,7 @@ def test_numbering_without_page_field_is_a_warning(tmp_path: Path):
 
     proc = run_validate(path)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
-    rep = json.loads(proc.stdout)
+    rep = read_json(proc)
     hits = [i for i in rep["issues"] if i["code"] == "footer-no-page-field"]
     assert len(hits) == 1
     assert hits[0]["severity"] == "warning"
@@ -175,7 +161,7 @@ def test_numbering_without_any_footer_is_silent(tmp_path: Path):
 
     proc = run_validate(path)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
-    assert footer_codes(json.loads(proc.stdout)) == []
+    assert footer_codes(read_json(proc)) == []
 
 
 # =============================================================================
@@ -188,12 +174,13 @@ def test_broken_footer_part_warns_instead_of_raising(tmp_path: Path):
     「读不动」收成一条 warning，而不是让 lxml 的栈帧顶掉整份 JSON。
     """
     src = build_plain_footer(tmp_path, name="ok.docx")
-    broken = corrupt_part(src, tmp_path / "broken.docx", "word/footer1.xml",
-                          b"<w:ftr><unclosed>")
+    broken = tmp_path / "broken.docx"
+    rewrite_part(src, broken, "word/footer1.xml",
+                 lambda _: b"<w:ftr><unclosed>")
     proc = run_validate(broken)
     assert proc.stderr == "", proc.stderr
     assert proc.returncode in (0, 1)
-    rep = json.loads(proc.stdout)
+    rep = read_json(proc)
     hits = [i for i in rep["issues"] if i["code"] == "footer-part-unreadable"]
     assert len(hits) == 1
     assert hits[0]["severity"] == "warning"
@@ -216,7 +203,7 @@ def test_missing_footer_part_warns_instead_of_raising(tmp_path: Path):
 
     proc = run_validate(tmp)
     assert proc.stderr == "", proc.stderr
-    rep = json.loads(proc.stdout)
+    rep = read_json(proc)
     assert "Traceback" not in proc.stderr
     assert rep["ok"] is False
 
@@ -232,7 +219,7 @@ def test_footer_check_never_changes_the_exit_code_contract(tmp_path: Path):
     proc = run_validate(path)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stderr == ""
-    rep = json.loads(proc.stdout)
+    rep = read_json(proc)
     assert rep["ok"] is True
     assert rep["issues"] == []
 
@@ -251,7 +238,7 @@ def test_smoke_corpus_has_no_footer_findings(name: str):
     if not path.exists():
         pytest.skip("_smoke/%s not present" % name)
     proc = run_validate(path)
-    rep = json.loads(proc.stdout)
+    rep = read_json(proc)
     assert footer_codes(rep) == [], rep["issues"]
     assert proc.returncode == 0, (proc.returncode, proc.stderr)
 
@@ -261,12 +248,10 @@ def test_smoke_footer_check_agrees_with_validate():
     path = SMOKE / "in.docx"
     if not path.exists():
         pytest.skip("_smoke/in.docx not present")
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    chk = subprocess.run(
-        [sys.executable, str(SCRIPTS / "docx_footer.py"), "check", str(path)],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+    chk = run_cli("docx_footer.py", "check", str(path), text=True,
+                  extra_env={"PYTHONUTF8": "1"})
     val = run_validate(path)
     assert chk.returncode == 0, chk.stderr
     assert val.returncode == 0, val.stdout
-    assert json.loads(chk.stdout)["ok"] is True
-    assert footer_codes(json.loads(val.stdout)) == []
+    assert read_json(chk)["ok"] is True
+    assert footer_codes(read_json(val)) == []

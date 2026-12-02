@@ -410,6 +410,7 @@ def test_linear_to_latex_then_no_layout(linear, expect_down):
     assert (M.no_layout_reason(latex) is not None) is expect_down, \
         f"{linear!r} -> {latex!r}"
 
+
 # ------------------------------------------------- 后缀型单位（温度 / 角度 / 千分）
 # linear_to_latex.UNITS 收的是「可独立成因子」的量纲符号；℃ 与 ° 是紧贴
 # 数值的后缀，不在那张表里。不单独放行的话 T=25℃ 会白留一个 OMML 公式对象 ——

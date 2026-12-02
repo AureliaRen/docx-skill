@@ -66,13 +66,7 @@ def convert(latex: str, **kw):
 # 见 docs/reports/P29-A-GUARD.md）。
 SPACING_AND_RULE = [
     (r"\rule", r"\rule{10pt}{2pt}"),
-    (r"\hspace", r"\hspace{1em}"),
-    (r"\hspace", r"\hspace*{1em}"),
-    (r"\hspace", r"a \hspace{1em} b"),
-    (r"\hskip", r"\hskip 1em"),
-    (r"\kern", r"\kern 1pt"),
     (r"\mspace", r"\mspace{1mu}"),
-    (r"\enspace", r"\enspace"),
 ]
 
 

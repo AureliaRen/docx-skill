@@ -73,6 +73,7 @@ from docx.oxml.ns import qn
 from docx.shared import Mm
 
 from docx_read import InputError, _check_input, _open_document
+from docx_common import ALIGNMENTS as _ALIGN
 from docx_utils import fix_child_order, insert_ordered
 
 # ``has_field`` 是「页脚里有没有 PAGE 域」的**唯一**判定（`docx_footer.py`），
@@ -127,13 +128,6 @@ START_TYPES = {
 # ``newPage`` is what the XML says; accept Word's own spelling too.
 START_ALIASES = {"nextpage": "new_page"}
 
-_ALIGN = {
-    "left": WD_ALIGN_PARAGRAPH.LEFT,
-    "center": WD_ALIGN_PARAGRAPH.CENTER,
-    "right": WD_ALIGN_PARAGRAPH.RIGHT,
-    "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
-    "both": WD_ALIGN_PARAGRAPH.JUSTIFY,
-}
 
 _ORIENT = {"portrait": WD_ORIENTATION.PORTRAIT,
            "landscape": WD_ORIENTATION.LANDSCAPE}

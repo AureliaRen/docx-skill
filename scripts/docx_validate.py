@@ -112,8 +112,8 @@ from lxml import etree
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input`），
 # 这里只 import、不复制判定 —— 与 `docx_edit.py` / `docx_mathify.py` 同形。
 from docx_read import InputError, _check_input
+from docx_utils import LATEX_RESIDUE_RE, W
 
-W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PR = "http://schemas.openxmlformats.org/package/2006/relationships"
 # ``wp:`` — the WordprocessingDrawing namespace that owns ``wp:inline`` /
@@ -321,7 +321,6 @@ _COLOR_STRICT = re.compile(r"^(?:auto|[0-9A-Fa-f]{6})$")
 #:
 #: The set of commands ``latex2mathml`` does not know is unbounded, so this is a
 #: shape test, never a list of forbidden names.
-LATEX_RESIDUE_RE = re.compile(r"^\\[A-Za-z]+\*?$")
 
 
 def _legal_highlight() -> tuple:

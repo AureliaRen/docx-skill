@@ -53,6 +53,9 @@ from pathlib import Path
 
 __all__ = ["unpack", "pack", "UnsafeArchiveError"]
 
+import _bootstrap  # noqa: F401
+from docx_read import InputError, _check_input
+
 
 class UnsafeArchiveError(ValueError):
     """Raised when an archive entry would escape the extraction root."""
@@ -120,8 +123,7 @@ def unpack(docx_path: str | Path, out_dir: str | Path) -> Path:
     """
     src = Path(docx_path)
     dst = Path(out_dir)
-    if not src.is_file():
-        raise FileNotFoundError(f"not a file: {src}")
+    _check_input(str(src))
     dst.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(src) as zf:

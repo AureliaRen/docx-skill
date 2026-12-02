@@ -290,6 +290,8 @@ def test_classify_run_text_is_the_documented_block_grammar():
     assert c("sinh") == [("sinh", "p")], "长名优先，不能被切成 sin + h"
 
 # ------------------------------------------------------------------ 11. 接线
+
+
 @needs_omml
 def test_docx_mathify_passes_stats_into_the_converter():
     r"""接线不是空壳：@@docx_mathify._omml_with_phasor(tex, stats)@@ 必须把同一个 dict
@@ -309,6 +311,8 @@ def test_docx_mathify_passes_stats_into_the_converter():
     assert "phasor_fixes" in stats, f"相量点键也应在同一份 stats 里：{stats!r}"
 
 # ------------------------------------------------------------------ 12. nor 整 run 不动（L5 缺口）
+
+
 @needs_omml
 @pytest.mark.parametrize("latex, expected_text", [
     (r"\text{if }x>0", "if\u00a0"),

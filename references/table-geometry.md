@@ -8,20 +8,20 @@
 
 `table_width.py` 管的是**既有文档的列宽**；`docx_create.py` 管的是**生成时就把版面钉住**。两套键各管一件事，别混：
 
-### `keep_together`：表格不跨页（`docx_create.py:1462`，实现 `:1259-1279`）
+### `keep_together`：表格不跨页（`docx_create.py:1456`，实现 `_keep_rows_together` `:1253-1279`）
 
 `{"type": "table", …, "keep_together": true}`。Word **没有**表级「keep together」属性，所以这个请求必须分两层写：
 
 | 层 | 落点 | 语义 | 代码 |
 |---|---|---|---|
-| 行 | `w:trPr/w:cantSplit` | 这一行不许被分页切成两半 | `_cant_split()`（`:1247-1256`），走 `docx_utils.TRPR_ORDER` 用 `insert_ordered` 落位 |
-| 段 | 单元格内每个段落 `w:pPr/w:keepNext` | 本行把下一行拽住 | `_keep_rows_together()`（`:1259-1279`），除**末行**外每行每段都写 |
+| 行 | `w:trPr/w:cantSplit` | 这一行不许被分页切成两半 | `_cant_split()`（`:1241-1256`），走 `docx_utils.TRPR_ORDER` 用 `insert_ordered` 落位 |
+| 段 | 单元格内每个段落 `w:pPr/w:keepNext` | 本行把下一行拽住 | `_keep_rows_together()`（`:1253-1279`），除**末行**外每行每段都写 |
 
-**红线：`keepNext` 不是 `trPr` 的子元素。** `TRPR_ORDER`（`scripts/docx_utils.py:194`）里没有它，写进 `trPr` 会被 Word **静默忽略**，而 `docx_validate` 照样返回 `{"ok": true}` —— 典型的假绿灯。所以这两层必须分开放：`cantSplit` 在 `trPr`，`keepNext` 在 `pPr`。
+**红线：`keepNext` 不是 `trPr` 的子元素。** `TRPR_ORDER`（`scripts/docx_utils.py:202`）里没有它，写进 `trPr` 会被 Word **静默忽略**，而 `docx_validate` 照样返回 `{"ok": true}` —— 典型的假绿灯。所以这两层必须分开放：`cantSplit` 在 `trPr`，`keepNext` 在 `pPr`。
 
 **`cantSplit` 只禁「拆行」，不禁「表跨页」。** 一张高过一整页的表开了 `keep_together` 仍然会跨页——Word 的行为如此，不是本实现的缺口。它救的是「本来只差两行」的中等表：实测 12 行 + 表头，不开时拆成 6+6 且第 2 页丢表头，开时整表落在一页（LibreOffice 渲染实测）。
 
-**`table_caption` 与紧随的 `table` 默认联动**（`_caption_glues_to_next_table`，`:1282-1299`），无需 spec 声明：caption 段拿 `keep_with_next`、表首行拿 `cantSplit`。「紧随」是在 **block 列表**上判的（`add_block(doc, block, blocks=blocks, index=i)` 传入 `blocks` 与 `index`），中间插任何一个别的 block 就断开。这属**行为变更**：旧 spec 重跑可能得到不同的分页结果。
+**`table_caption` 与紧随的 `table` 默认联动**（`_caption_glues_to_next_table`，`scripts/docx_create.py:1276-1299`），无需 spec 声明：caption 段拿 `keep_with_next`、表首行拿 `cantSplit`。「紧随」是在 **block 列表**上判的（`add_block(doc, block, blocks=blocks, index=i)` 传入 `blocks` 与 `index`），中间插任何一个别的 block 就断开。这属**行为变更**：旧 spec 重跑可能得到不同的分页结果。
 
 **默认 `False`**：不写这个键时 `trPr` 根本不会生成，产物在表格 XML 层与旧版完全一致。
 
@@ -38,7 +38,7 @@
 - `{"width_frac": null}` 走「没给」分支（保持原尺寸、exit 0）——这是**有意的决策**，别顺手改成崩溃。
 - 给了 `width_frac` 就不看 `width_mm`：互斥是校验层先拒绝，不是谁优先。
 
-### `page_break_before`：段前分页（`docx_create.py:989-991`）
+### `page_break_before`：段前分页（`docx_create.py:983-985`）
 
 `<w:pageBreakBefore/>` 写在段落的 `<w:pPr>` 里，是 Word 自己在*段落 → 换行和分页*里写的元素。`heading` / `paragraph` 等 block 都吃这个键（`PARA_FORMAT_KEYS`，`:197`），实测 XML 顺序合法、`docx_validate` `ok:true`。
 

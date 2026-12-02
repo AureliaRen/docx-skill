@@ -12,7 +12,7 @@
 | | `fix_fonts.py`（本文主角） | `docx_create.py`（`add_styles` 一族） |
 |---|---|---|
 | 时机 | **事后修**既有 `.docx`：遍历 `styles.xml` / `document.xml` 就地改写 | **生成时建**样式：spec 里一次写定 |
-| 绑定函数 | `set_fonts(rpr, ea)`（`scripts/fix_fonts.py:92`）——删旧 `w:rFonts` 后 `rpr.insert(0, rf)` | `_set_style_fonts(style, latin, east_asia)`（`scripts/docx_create.py:279`）——`rpr.insert_element_before(rf, *successors("rFonts"))`（`successors` 来自 `docx_crossref`，按 `RPR_ORDER` 算出 `rFonts` 之后的所有兄弟标签，保证插入位置符合 `CT_RPr` 的 xsd:sequence） |
+| 绑定函数 | `set_fonts(rpr, ea)`（`scripts/fix_fonts.py:85`）——删旧 `w:rFonts` 后 `rpr.insert(0, rf)` | `_set_style_fonts(style, latin, east_asia)`（`scripts/docx_create.py:273`）——`rpr.insert_element_before(rf, *successors("rFonts"))`（`successors` 来自 `docx_crossref`，按 `RPR_ORDER` 算出 `rFonts` 之后的所有兄弟标签，保证插入位置符合 `CT_RPr` 的 xsd:sequence） |
 | 怎么表达 | CLI 参数 `--heading-threshold` + 三层判定 | spec 键 `font` / `font_east_asia`（`SKILL.md` 的 `## Creating a document` 一节） |
 | 测试锚点 | 本文「解包自检」的 `(dup, not_first, total)` 判据 | `tests/test_style_fonts.py`（5 条） |
 
@@ -24,9 +24,9 @@
 > 不可靠。要定位就 `grep -n font_east_asia SKILL.md`。
 >
 > 上表的两个脚本行号同理，只是**当天**快照：`grep -n 'def set_fonts' scripts/fix_fonts.py`、
-> `grep -n 'def _set_style_fonts' scripts/docx_create.py`。`docx_create.py:211` 这条已经
+> `grep -n 'def _set_style_fonts' scripts/docx_create.py`。`docx_create.py:273` 这条已经
 > 失效过两次（spec 校验新增 ~400 行后真身挪到 L222、2026-11-30 复核又漂到 **L279**，L211 当时只剩一段 docstring 尾巴），
-> `fix_fonts.py:92` 复核仍准（`grep -n 'def set_fonts' scripts/fix_fonts.py`；行号只是当天快照）。
+> `fix_fonts.py:85` 复核仍准（`grep -n 'def set_fonts' scripts/fix_fonts.py`；行号只是当天快照）。
 
 **两条铁律跨入口都成立**——换个入口，约束不换：
 
@@ -82,7 +82,7 @@ def set_fonts(rpr, ea):
 
 ## `styles[]` 命中已存在样式：就地 modify，只改给出的键
 
-`add_styles()`（`scripts/docx_create.py:395`，取样式入口 `_get_or_add_style()` 在 `:380`）现在的语义是**命中即就地改**：
+`add_styles()`（`scripts/docx_create.py:389`，取样式入口 `_get_or_add_style()` 在 `:374`）现在的语义是**命中即就地改**：
 
 ```python
 style, created = _get_or_add_style(doc, s["name"])   # try doc.styles[name] / except KeyError: add_style
@@ -103,8 +103,8 @@ style, created = _get_or_add_style(doc, s["name"])   # try doc.styles[name] / ex
 ## 内置标题默认是黑的（`docx_create.py` 的中和层）
 
 生成路径上还有一层与字体同源、但更靠前的处理：**`Heading 1`–`Heading 9` / `Title` / `Subtitle`
-在套用任何 `styles[]` 之前先被中和成黑色**（`_neutralise_heading_styles()`，`scripts/docx_create.py:749`，
-在 `main()` 的 `:2104` 调用，位置在 `add_styles` **之前**）。
+在套用任何 `styles[]` 之前先被中和成黑色**（`_neutralise_heading_styles()`，`scripts/docx_create.py:743`，
+在 `main()` 的 `set_hdrftr_text` 调用（`:2104`），位置在 `add_styles` **之前**）。
 
 它做的事，逐项：
 
@@ -126,7 +126,7 @@ style, created = _get_or_add_style(doc, s["name"])   # try doc.styles[name] / ex
 照样覆盖（`add_styles` 的 `ColorFormat.rgb` setter 内部会 `_remove_color()`，主题属性一起清掉）。
 所以「想反悔颜色就显式写 `color`」这条通道是真的通的，不是纸面承诺。
 
-**同源的另一个坑：命名一个字面字体时必须摘掉主题字体绑定。** `_set_style_fonts()`（`scripts/docx_create.py:279`）写显式字体前会删 `w:asciiTheme` / `w:hAnsiTheme` / `w:eastAsiaTheme` / `w:cstheme`（`:307` 的循环）——因为 `CT_Fonts` 里主题属性优先于显式同名属性，只写 `w:ascii="黑体"` 会得到「XML 是黑体、Word 渲染主题字体」。这属于 honour `font` 的实现细节，不是改了 spec 没提的键：**没给 `font` 时一行都不动**。
+**同源的另一个坑：命名一个字面字体时必须摘掉主题字体绑定。** `_set_style_fonts()`（`scripts/docx_create.py:273`）写显式字体前会删 `w:asciiTheme` / `w:hAnsiTheme` / `w:eastAsiaTheme` / `w:cstheme`（`:301` 的循环）——因为 `CT_Fonts` 里主题属性优先于显式同名属性，只写 `w:ascii="黑体"` 会得到「XML 是黑体、Word 渲染主题字体」。这属于 honour `font` 的实现细节，不是改了 spec 没提的键：**没给 `font` 时一行都不动**。
 
 ## 中文排版默认值
 

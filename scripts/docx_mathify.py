@@ -156,7 +156,7 @@ _PLAIN_CMD.update({
     # 会渲染成 `M=18g/mol`）。
     r"\,": _NBSP, r"\:": _NBSP, r"\;": _NBSP,
     r"\quad": _NBSP, r"\qquad": _NBSP + _NBSP,
-    r"\!": "",                      # 负细空：本来就是「往回缩」，落成空串
+    r"\!": "",                      # 负细空：OMML 无负间距原语，丢弃（单条入口 keep_spacing 同步丢弃 + 计数，P32-C）
     r"\ ": " ", r"~": _NBSP,        # `~` 在 LaTeX 里就是不断行空格
     r"\%": "%", r"\&": "&", r"\#": "#",
     r"\_": "_", r"\^": "^", r"\$": "$",
@@ -622,6 +622,7 @@ def _ref_runs(key: str, number: str | None, rpr) -> list:
     return [fld("begin"), ins, fld("separate"),
             _text_run(rpr, shown), fld("end")]
 
+
 def _make_tc(width: int, jc: str, els: list):
     tc = OxmlElement("w:tc")
     tcpr = OxmlElement("w:tcPr")
@@ -998,8 +999,11 @@ def rebuild(p_el, segs: list[dict], stats: dict,
                 # label / tag 不渲染（编号处已放书签）
             flush()
             continue
-        text_runs = _om_or_scripts(seg["latex"], (seg["atoms"][0]["rpr"]
-                                                 if seg["atoms"] else None), stats)
+        text_runs = _om_or_scripts(
+            seg["latex"],
+            seg["atoms"][0]["rpr"] if seg["atoms"] else None,
+            stats,
+        )
         if text_runs is not None:
             for el in text_runs:
                 p_el.append(el)

@@ -27,18 +27,16 @@ Run:  python -m pytest tests/test_docx_section.py -q
 """
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from lxml import etree
 
+from _helpers import read_json, rewrite_part, run_cli
+
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPTS = SKILL / "scripts"
-SCRIPT = SCRIPTS / "docx_section.py"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
@@ -60,13 +58,11 @@ from test_docx_footer import (  # noqa: E402
 
 def run_list(path) -> dict:
     """以真子进程跑 ``docx_section list``，拿它真正打出来的 JSON。"""
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "list", str(path)],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+    proc = run_cli("docx_section.py", "list", str(path), text=True,
+                   extra_env={"PYTHONUTF8": "1"})
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stderr == ""
-    return json.loads(proc.stdout)
+    return read_json(proc)
 
 
 def three_sections(tmp_path: Path, name: str = "three.docx") -> Path:
@@ -245,7 +241,6 @@ def test_broken_footer_part_fails_at_the_python_docx_boundary(tmp_path: Path):
     真正的健壮性要求（``docx_validate`` 不能崩）由
     ``tests/test_docx_validate.py`` 覆盖，那边走的是 raw-zip 路径。
     """
-    import zipfile
 
     doc = Document()
     doc.add_paragraph("正文")
@@ -255,28 +250,20 @@ def test_broken_footer_part_fails_at_the_python_docx_boundary(tmp_path: Path):
                          '<w:ftr %s><w:p><w:r><w:t>x</w:t></w:r></w:p></w:ftr>'
                    % NSDECL)
     tmp = path.with_suffix(".t.docx")
-    with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, "w") as zout:
-        for n in zin.namelist():
-            data = zin.read(n)
-            if n == "word/footer1.xml":
-                data = b"<w:ftr><unclosed>"
-            zout.writestr(n, data)
+    rewrite_part(path, tmp, "word/footer1.xml", lambda _: b"<w:ftr><unclosed>")
     tmp.replace(path)
 
-    env = dict(os.environ, LC_ALL="C", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    listed = subprocess.run(
-        [sys.executable, str(SCRIPT), "list", str(path)],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+    listed = run_cli("docx_section.py", "list", str(path), text=True,
+                     extra_env={"PYTHONUTF8": "1"})
     assert listed.returncode != 0
     assert "python-docx-open-failed" in listed.stderr or "XMLSyntaxError" in \
         listed.stderr, listed.stderr
 
     # 同一条路径上的另一支：raw-zip 读取不受影响
-    checked = subprocess.run(
-        [sys.executable, str(SCRIPTS / "docx_footer.py"), "check", str(path)],
-        capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+    checked = run_cli("docx_footer.py", "check", str(path), text=True,
+                      extra_env={"PYTHONUTF8": "1"})
     assert checked.returncode == 0, checked.stderr
-    rep = json.loads(checked.stdout)
+    rep = read_json(checked)
     assert "footer-part-unreadable" in {i["code"] for i in rep["issues"]}
 
 

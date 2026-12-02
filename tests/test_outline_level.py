@@ -219,8 +219,8 @@ def test_heading_block_keeps_its_style_and_level():
     doc = Document()
     dc.add_block(doc, {"type": "heading", "text": "第一章", "level": 1})
     dc.add_block(doc, {"type": "heading", "text": "1.1 节", "level": 3})
-    assert [p.style.name for p in doc.paragraphs] == ["Heading 1",
-                                                     "Heading 3"]
+    assert [p.style.name for p in doc.paragraphs] == [
+        "Heading 1", "Heading 3"]
     assert [docx_read.heading_level(p) for p in doc.paragraphs] == [1, 3]
 
 

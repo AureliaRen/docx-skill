@@ -11,6 +11,11 @@ latex2mathml>=3.77.0
 # No library module imports it, so the scripts run fine without it.
 pypdfium2>=4.0
 
+# Optional feature: real glyph widths in `docx_footer check` (the code
+# degrades to its built-in width model when the import fails). Installed in
+# CI so the hmtx path is exercised on the runners.
+fonttools>=4.40.0
+
 # Optional hardening: minidom_compat falls back to the stdlib xml.dom.minidom
 # when defusedxml is absent, so this stays commented out on purpose.
 # defusedxml>=0.7
