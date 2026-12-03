@@ -156,7 +156,7 @@ _PLAIN_CMD.update({
     # 会渲染成 `M=18g/mol`）。
     r"\,": _NBSP, r"\:": _NBSP, r"\;": _NBSP,
     r"\quad": _NBSP, r"\qquad": _NBSP + _NBSP,
-    r"\!": "",                      # 负细空：OMML 无负间距原语，丢弃（单条入口 keep_spacing 同步丢弃 + 计数，P32-C）
+    r"\!": _NBSP,                   # P35-A：与 \, 同宽；两条链口径一致，见 tests/test_negspace_entry_parity.py
     r"\ ": " ", r"~": _NBSP,        # `~` 在 LaTeX 里就是不断行空格
     r"\%": "%", r"\&": "&", r"\#": "#",
     r"\_": "_", r"\^": "^", r"\$": "$",

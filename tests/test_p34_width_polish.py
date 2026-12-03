@@ -10,7 +10,13 @@ import subprocess
 import sys
 import zipfile
 
+import pytest
+
 SCRIPTS = os.path.join(os.path.dirname(__file__), "..", "scripts")
+if os.path.abspath(SCRIPTS) not in [os.path.abspath(p) for p in sys.path]:
+    sys.path.insert(0, SCRIPTS)
+
+import docx_footer as F  # noqa: E402
 TABLE_WIDTH = os.path.join(SCRIPTS, "table_width.py")
 FOOTER_SCRIPT = os.path.join(SCRIPTS, "docx_footer.py")
 
@@ -84,8 +90,15 @@ class TestPageWidthSourceHumanOutput:
         assert data["page_width_source"] == "explicit"
 
 
-def _create_mixed_size_docx(out_path):
-    """Create a .docx with footer containing 9pt + 12pt runs."""
+def _create_mixed_size_docx(out_path, ascii_font="NoSuchFont P35C"):
+    """Create a .docx with footer containing 9pt + 12pt runs.
+
+    *ascii_font* is written to ``w:rFonts/@w:ascii`` in ``docDefaults``.  The
+    default is a name no machine can resolve, which keeps
+    :func:`test_mixed_sizes_produce_correct_widths` on the estimation model and
+    therefore identical on every OS; pass ``"SimSun"`` to exercise the real
+    hmtx path instead (see :func:`test_simsun_footer_uses_real_metrics`).
+    """
     ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     rns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -111,7 +124,8 @@ def _create_mixed_size_docx(out_path):
     styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     styles += '<w:styles xmlns:w="' + ns + '">'
     styles += '<w:docDefaults><w:rPrDefault><w:rPr>'
-    styles += '<w:rFonts w:ascii="SimSun" w:eastAsia="SimSun"/><w:sz w:val="22"/>'
+    styles += ('<w:rFonts w:ascii="' + ascii_font + '" w:eastAsia="' + ascii_font
+               + '"/><w:sz w:val="22"/>')
     styles += '</w:rPr></w:rPrDefault></w:docDefaults>'
     styles += '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
     styles += '<w:name w:val="Normal"/><w:rPr><w:sz w:val="22"/></w:rPr></w:style>'
@@ -164,6 +178,11 @@ class TestMultiFontSizeCorrectness:
         assert result.returncode in (0, 1)
         report = json.loads(result.stdout)
         foot = report["sections"][0]["footers"][0]
+        # The fixture declares an unresolvable font on purpose (see
+        # _create_mixed_size_docx): this case pins **per-run sizes**, and the
+        # model keeps it identical on every OS.  The real-font path is pinned
+        # separately by test_simsun_footer_uses_real_metrics.
+        assert foot["width_source"] == "model"
         widths = foot["page_number_widths_pt"]
         # "Page " at 9pt: (0.5*4+0.25)*9 = 20.25pt
         # PAGE "1" at 12pt: 0.5*12 = 6.0; total = 26.25
@@ -171,3 +190,41 @@ class TestMultiFontSizeCorrectness:
         assert widths["1"] == 26.25
         assert widths["12"] == 32.25
         assert widths["123"] == 38.25
+
+
+def _simsun_with_metrics():
+    """Path of SimSun when it is installed *and* its .ttc face loads, else None."""
+    path = F._find_system_font("SimSun")
+    if not path:
+        return None
+    return path if F._load_hmtx(path, "SimSun") else None
+
+
+SIMSUN_PATH = _simsun_with_metrics()
+
+
+@pytest.mark.skipif(SIMSUN_PATH is None, reason="SimSun (simsun.ttc) not loadable")
+def test_simsun_footer_uses_real_metrics(tmp_path):
+    """A SimSun footer takes its widths from the font, not from the model.
+
+    SimSun advances were measured off the loaded face (see
+    docs/reports/P35-C-HMTX-CMAP.md): every Latin character here -
+    ``P a g e space 0-9`` - is 0.5 em (128/256).  So "Page " at 9 pt is
+    2.5 em = 22.5 pt, and the 12 pt digit run is 0.5 em per digit:
+    22.5 + 6.0 = 28.5, + 12.0 = 34.5, + 18.0 = 40.5.
+    The estimation model prices the space at 0.25 em instead of 0.5, which is
+    why the same footer reads 26.25 / 32.25 / 38.25 there - the 2.25 pt gap is
+    exactly that missing quarter em at 9 pt.
+    """
+    docx_path = str(tmp_path / "simsun.docx")
+    _create_mixed_size_docx(docx_path, ascii_font="SimSun")
+    result = _run(
+        [sys.executable, FOOTER_SCRIPT, "check", docx_path, "--json"],
+    )
+    assert result.returncode in (0, 1)
+    report = json.loads(result.stdout)
+    foot = report["sections"][0]["footers"][0]
+    assert foot["width_source"] == "docx"
+    assert foot["page_number_widths_pt"] == {
+        "1": 28.5, "12": 34.5, "123": 40.5,
+    }

@@ -15,7 +15,7 @@ r"""间距改写表的纯函数契约：`keep_spacing()` 的自洽性（P29-C �
 ## 钉的是什么
 
 「哪些正间距命令能活下来」完全由 `keep_spacing()` 的正则决定
-（`scripts/math_omml.py`；P32-C 起 ``\!`` 走丢弃分支，不再改写成控制空格）。
+（scripts/math_omml.py；P35-A 起 \! 映射成与 \, 相同的细间距）。
 把它**改窄**（少列一条命令）或**改宽**（误伤别的命令）都不会有别的测试变红，
 所以这里两个方向各钉一遍：
 
@@ -39,7 +39,7 @@ import math_omml  # noqa: E402
 
 #: 正间距命令全集 —— 与 keep_spacing() 正则里「改写成控制空格」的分支一致。
 #: 少一条就少一层覆盖（窄方向）；多一条正则不认的命令会被这里抓出来。
-#: \! 不在此列：P32-C 起它走「丢弃 + 计数」分支，见 test_negspace_dropped.py。
+#: \! 不在此列：P35-A 起它映射成与 \, 相同的细间距 + 计数，见 test_negspace_thin_space.py。
 SPACING_COMMANDS = (
     r"\quad",
     r"\qquad",

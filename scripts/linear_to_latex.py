@@ -20,7 +20,7 @@ import _bootstrap  # noqa: F401 — UTF-8 stdio on Windows
 
 import re
 
-W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+from docx_utils import W_BRACED as W  # noqa: E402 - after the bootstrap block
 
 # ---------------------------------------------------------------- 字符映射
 GREEK = {

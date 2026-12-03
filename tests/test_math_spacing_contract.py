@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""显式间距契约（成品侧）：6 条正间距命令必须活下来，落成 NBSP（P29-C / P32-C）。
+r"""显式间距契约（成品侧）：正间距命令（6 条）必须活下来落成 NBSP，\! 同产物（P35-A）。
 
 > 纯函数那一半（`keep_spacing()` 改写表本身，14 条 + 4 条反向）已拆到
 > `tests/test_keep_spacing_contract.py`，**不带门控**，因为它在任何机器上都能
@@ -26,9 +26,10 @@ XSLT 会丢弃间距（连普通空格也丢）。实测（`work/p29c/probe_spac
 
 ## 历史修正记录
 
-1. `\!`（负细间距）**P32-C 已修正**：不再改写成 NBSP，改为丢弃 + 计数
-   （`stats["negspace_dropped"]`）。旧用例 `test_negative_thin_space_also_becomes_nbsp`
-   已翻面为 `test_negative_thin_space_is_dropped_not_pushed_apart`。
+1. \!（负细间距）**P35-A 定稿**：映射成 thin space，产物与 \, 逐字节相同（1 个
+   NBSP），计数 stats["negspace_as_thin_space"]。P32-C 的「丢弃」与更早的「原样改成
+   正 NBSP」都已被取代 —— P34-1 / P34-1B 证「靠拢」物理不可行，故保留一个标记。
+   用例：test_negative_thin_space_becomes_thin_space。
 2. `\qquad` 曾经与 `\quad` 产物**完全相同**（各一个 NBSP）—— **P30 已修正**：
    正则对 `\qquad` 改写两次，产物是两个 NBSP。旧形态留在这里只为可追溯：它一度
    被当成契约定住，正是教训 61/64 说的「把 bug 固化成契约」。`\qquad` 的现行
@@ -57,9 +58,9 @@ pytestmark = needs_omml
 
 #: 间距命令全集 —— 与 keep_spacing() 正则里的交替完全一致（清单本体在
 #: test_keep_spacing_contract.py，这里按同一份语义再列一遍，避免跨文件 import）。
-# \! 不在此列：P32-C 起它走「丢弃 + stats["negspace_dropped"] 计数」分支，
-# 不再产 NBSP。见 test_negative_thin_space_is_dropped_not_pushed_apart 与
-# tests/test_negspace_dropped.py。
+# \! 不在此列：P35-A 起它与 \, 同产物（1 个 NBSP）+ stats["negspace_as_thin_space"]
+# 计数，单独由 test_negative_thin_space_becomes_thin_space 与
+# tests/test_negspace_thin_space.py 钉住。
 SPACING_COMMANDS = (
     r"\quad",
     r"\qquad",
@@ -120,25 +121,28 @@ def test_spacing_command_is_not_silently_dropped(cmd):
     assert joined != "ab", "%s 的间距被静默删除（m:t=%r）" % (_spaced(cmd), texts)
 
 
-# ── (2) 现状钉子：负间距语义丢失（`\qquad` 已于 P30 修正）────────────────
+# ── (2) 现状钉子：负间距落成 thin space（\qquad 已于 P30 修正）────────────────
 
 
-def test_negative_thin_space_is_dropped_not_pushed_apart():
-    r"""P32-C 翻面：`\!` 被丢弃（零宽），不再落成 NBSP。
+def test_negative_thin_space_becomes_thin_space():
+    r"""P35-A 翻面：\! 落成 thin space，产物与 \, 逐字节相同。
 
-    OMML 没有负间距原语；旧实现把 `\!` 改写成正 NBSP，等于把「靠拢」变成
-    「推远」。现在 `keep_spacing()` 直接删除 `\!` 并在 `stats["negspace_dropped"]`
-    里计数。本用例断言三件事：① m:t 里没有 NBSP；② 没有凭空插入负号；
-    ③ stats 计数为 1。
+    OMML 没有负间距原语（P34-1 量宽 + P34-1B 五机制两份独立实测已证「靠拢」不可
+    行，且 m:ctrlPr 注入会让 Word 报文件损坏），所以 \! 改为与 \, 等价的 1 个
+    NBSP，并在 stats["negspace_as_thin_space"] 里计数。本用例断言四件事：
+    ① m:t 里出现 NBSP；② 没有凭空插入负号；③ 计数为 1；④ 与 \, 产物逐字节相同。
     """
-    stats: dict = {}
-    el = math_omml.latex_to_omml_safe(_spaced(r"\!") + " + 1", stats=stats)
-    texts = _texts(el)
-    assert not any(NBSP in t for t in texts), (
-        r"\! 不应产 NBSP（P32-C 已改为丢弃）：m:t=%r" % (texts,))
-    assert not any("-" in t for t in texts), "不该凭空插入负号：%r" % (texts,)
-    assert stats.get("negspace_dropped", 0) == 1, (
-        r"stats['negspace_dropped'] 应为 1：stats=%r" % (stats,))
+    neg_stats: dict = {}
+    neg_el = math_omml.latex_to_omml_safe(_spaced(r"\!") + " + 1", stats=neg_stats)
+    neg_texts = _texts(neg_el)
+    assert any(NBSP in t for t in neg_texts), (
+        r"\! 应产 NBSP（P35-A 已改为 thin space）：m:t=%r" % (neg_texts,))
+    assert not any("-" in t for t in neg_texts), "不该凭空插入负号：%r" % (neg_texts,)
+    assert neg_stats.get("negspace_as_thin_space", 0) == 1, (
+        r"stats['negspace_as_thin_space'] 应为 1：stats=%r" % (neg_stats,))
+    pos_texts = _texts(_convert(_spaced(r"\,") + " + 1"))
+    assert neg_texts == pos_texts, (
+        r"\! 与 \, 的产物必须逐字节相同：\!=%r \,=%r" % (neg_texts, pos_texts))
 
 
 def test_qquad_is_two_nbsp_and_differs_from_quad():

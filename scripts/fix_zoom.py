@@ -52,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallbacks
 
-W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+from docx_utils import W_BRACED as W  # noqa: E402 - after the bootstrap block
 
 # <w:zoom ...> in either self-closing or paired form.
 # NOTE: matches attribute-bearing tags too — a bare r"<w:zoom\s*/>" silently

@@ -17,7 +17,7 @@
 | 行 | `w:trPr/w:cantSplit` | 这一行不许被分页切成两半 | `_cant_split()`（`:1241-1256`），走 `docx_utils.TRPR_ORDER` 用 `insert_ordered` 落位 |
 | 段 | 单元格内每个段落 `w:pPr/w:keepNext` | 本行把下一行拽住 | `_keep_rows_together()`（`:1253-1279`），除**末行**外每行每段都写 |
 
-**红线：`keepNext` 不是 `trPr` 的子元素。** `TRPR_ORDER`（`scripts/docx_utils.py:202`）里没有它，写进 `trPr` 会被 Word **静默忽略**，而 `docx_validate` 照样返回 `{"ok": true}` —— 典型的假绿灯。所以这两层必须分开放：`cantSplit` 在 `trPr`，`keepNext` 在 `pPr`。
+**红线：`keepNext` 不是 `trPr` 的子元素。** `TRPR_ORDER`（`scripts/docx_utils.py:207`）里没有它，写进 `trPr` 会被 Word **静默忽略**，而 `docx_validate` 照样返回 `{"ok": true}` —— 典型的假绿灯。所以这两层必须分开放：`cantSplit` 在 `trPr`，`keepNext` 在 `pPr`。
 
 **`cantSplit` 只禁「拆行」，不禁「表跨页」。** 一张高过一整页的表开了 `keep_together` 仍然会跨页——Word 的行为如此，不是本实现的缺口。它救的是「本来只差两行」的中等表：实测 12 行 + 表头，不开时拆成 6+6 且第 2 页丢表头，开时整表落在一页（LibreOffice 渲染实测）。
 
@@ -37,6 +37,7 @@
 - 判定必须是 `is not None` 而不是真值判断：`width_frac: 0.0` 若走 `if block.get("width_frac"):` 会静默落回原尺寸，调用方写下的数字被悄悄换掉。现在 `0.0` 与 `1.5` 一样 exit `2`，报错带合法区间，不 clamp。
 - `{"width_frac": null}` 走「没给」分支（保持原尺寸、exit 0）——这是**有意的决策**，别顺手改成崩溃。
 - 给了 `width_frac` 就不看 `width_mm`：互斥是校验层先拒绝，不是谁优先。
+- 版心宽度只来自纸张与页边距（`content_width_mm(doc.sections[-1])`），跟字形无关；本仓唯一按**字形宽度**估算的是 `docx_footer` 的页脚检查 —— 它读 `hmtx`，P35-C 起覆盖字体**全 `cmap`**（不再是固定字符集；TNR 3678 / SimHei 28522 / SimSun 28849 / 微软雅黑 29905 个码位），并支持 `.ttc` 字体集合（`simsun.ttc` / `msyh.ttc` 按 `w:rFonts` 族名选 face，选不到退 face 0）。
 
 ### `page_break_before`：段前分页（`docx_create.py:983-985`）
 
@@ -175,7 +176,8 @@ exit 0）；幂等，第二次跑报 `zoom element already valid`。纯函数入
 import zipfile
 from xml.etree import ElementTree as ET
 
-W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+from docx_utils import W_BRACED as W  # scripts/ on sys.path; the literal has one home
+
 with zipfile.ZipFile("out.docx") as z:
     root = ET.fromstring(z.read("word/document.xml"))
 

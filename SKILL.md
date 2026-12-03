@@ -888,8 +888,19 @@ does not and stays a fraction.
 
 One consequence worth knowing when you read the intermediate output: a spacing
 command (`\,` `\;` `\:` `\!` `\ `) is **one token**, not a backslash plus
-punctuation. (`\qquad` and `\quad` are word-form commands and were always one token; since P30 `\qquad` rewrites to two control spaces — 2 NBSP — while each of the other positive spacing commands still yields one. Since P32-C `\!` is dropped rather than rewritten; it increments `stats["negspace_dropped"]`.) It has to be, or the operand scan of a fraction pulls the backslash
-into the denominator and the brace closes early — `1/2 m/s` would come out as
+punctuation. (`\qquad` and `\quad` are word-form commands and were always one
+token; since P30 `\qquad` rewrites to two control spaces — 2 NBSP — while each
+of the other positive spacing commands still yields one. Since P35-A `\!` yields
+exactly what `\,` yields — one control space, one NBSP, ≈3.0pt at Times New
+Roman 12pt, with the two constructions measuring 2.976 and 3.000pt — and
+increments `stats["negspace_as_thin_space"]`: OMML has no negative-spacing
+primitive, and all five mechanisms tried for real tightening failed, so what
+comes out is a thin-space marker that keeps its direction and loses no
+information rather than a "tighten" that actually pushes the operands apart. The
+plain-text fallback chain (`docx_mathify._PLAIN_CMD`) lands the same NBSP, and
+`tests/test_negspace_entry_parity.py` pins the two chains together.) It has to
+be, or the operand scan of a fraction pulls the backslash into the denominator
+and the brace closes early — `1/2 m/s` would come out as
 `\frac{1}{2\},\text{m/s}`, whose denominator renders as the literal `2},`. That
 was a live bug until this round; the shape that triggers it is "a fraction
 followed by a unit string", which is most of a physics hand-out.
@@ -907,7 +918,12 @@ carrying `xmlns:m`, ready to append into a `w:p`. `assert_legal()` rejects the
 LaTeX (the XSLT then drops them). **Exception:** `\hspace{W}`, `\hspace*{W}`,
 `\enspace`, `\hskip W` and `\kern W` are always expanded to NBSP + `w:spacing`
 regardless of this flag — `expand_explicit_spaces()` runs unconditionally before
-the `raw_spacing` branch (`expand_explicit_spaces` at `math_omml.py:1365`; `keep_spacing` at `:1372`).
+the `raw_spacing` branch (`expand_explicit_spaces` at `math_omml.py:720`;
+`keep_spacing` at `:866`). That spacing is measured **in Word**: `w:spacing` is a
+Word-only property, so LibreOffice ignores it outright (the −60 and −120 twip
+cases produce the same 3.434pt gap) and WPS 12.1.0.29161 keeps only the NBSP
+base width (2.977pt against Word's 2.976pt). The ≤0.1pt figure is therefore a
+Word statement and does not carry to other renderers.
 two structures that make Word say "the file may be corrupted": a nested
 `<m:oMath>` inside `m:num` / `m:den` / `m:e` / `m:sub` / `m:sup` / `m:deg` /
 `m:fName` / `m:lim`, and an `m:rad` missing its `m:e`.
@@ -1331,8 +1347,8 @@ this round is about: a silent delivery defect, not a missing feature.
 
 | Layer | Where it runs | What it covers | What it does |
 |---|---|---|---|
-| 1. Pre-emptive rejection | `scripts/math_omml.py:1178` (`assert_no_unsupported_commands`), before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
-| 2. Post-conversion residue | `scripts/math_omml.py:1283` (`assert_no_latex_residue`), after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
+| 1. Pre-emptive rejection | `scripts/math_omml.py:1187` (`assert_no_unsupported_commands`), before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
+| 2. Post-conversion residue | `scripts/math_omml.py:1292` (`assert_no_latex_residue`), after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
 | 3. After-the-fact health check | `scripts/docx_validate.py`, code `omml_latex_residue` | documents already on disk | adds a warning; `ok` and the exit code stay put |
 
 Layer 1 is the only one that can explain *why*, because it works on the source
@@ -1413,11 +1429,11 @@ Spacing and rules — `MML2OMML.XSL` has no `mspace` template, so this family sw
 | Command | Write instead |
 |---|---|
 | `\rule` | Drop it; a horizontal rule is a paragraph or table border, a fraction is `\frac`, an overline is `\overline{…}` |
-| `\hspace` | Legal simple-size forms (`\hspace{W}`, `\hspace*{W}`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (target accuracy ≤0.1pt); unsupported forms (mu units, `plus`/`minus` stretch, malformed widths) are still refused at layer 1. `\!` (negative thin space) is dropped and counted in `stats["negspace_dropped"]` (P32-C; P34-1 proved no OMML mechanism achieves real tightening) |
-| `\hskip` | Legal simple-size forms (`\hskip W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are still refused at layer 1 (`\!` is dropped, P32-C; P34-1 confirmed this is optimal) |
-| `\kern` | Legal simple-size forms (`\kern W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are still refused at layer 1 (`\!` is dropped, P32-C; P34-1 confirmed this is optimal) |
-| `\mspace` | Drop it; that is the MathML spelling (`\mspace{1mu}`) and this chain only knows the LaTeX family — use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space (`\!` is dropped, P32-C; P34-1 confirmed this is optimal) |
-| `\enspace` | Legal simple-size form (fixed 0.5em) is **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); it is no longer refused |
+| `\hspace` | Legal simple-size forms (`\hspace{W}`, `\hspace*{W}`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (accuracy ≤0.1pt **in Word** — `w:spacing` is a Word-only property, so LibreOffice and WPS do not reproduce it and the figure must not be extrapolated); unsupported forms (mu units, `plus`/`minus` stretch, malformed widths) are still refused at layer 1. `\!` now produces exactly what `\,` produces and counts in `stats["negspace_as_thin_space"]`: OMML has no negative-spacing primitive |
+| `\hskip` | Legal simple-size forms (`\hskip W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are still refused at layer 1 (`\!` yields the same as `\,`, P35-A) |
+| `\kern` | Legal simple-size forms (`\kern W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are still refused at layer 1 (`\!` yields the same as `\,`, P35-A) |
+| `\mspace` | Drop it; that is the MathML spelling (`\mspace{1mu}`) and this chain only knows the LaTeX family — use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space (`\!` yields the same as `\,`, P35-A) |
+| `\enspace` | Legal simple-size form (fixed 0.5em) is **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt **in Word**); it is no longer refused |
 
 `\hspace*{1em}` needs no row of its own: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`, so it hits the same row (measured, not read off the regex).
 
@@ -1467,7 +1483,7 @@ The allowed side, measured on the same build: after a big operator, a subscripte
 `\sum` with `\nolimits` converts with no report at all; inside a real delimited group
 the `\middle` form converts with no report; `\def`+`\foo{1}` followed by `\foo` converts to
 `['1']`, and so does `\newcommand`+`{`+`\x`+`}{1}` followed by `\x`. The big operators the rule
-knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:915`).
+knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:924`).
 
 Two details worth knowing before you edit a formula:
 
@@ -1510,7 +1526,7 @@ round, and each is pinned by a test so it does not read as a new bug:
    nor the context rules. P29 put all six names into layer 1's refusal table.
    Since P32-D, `\hspace` / `\hskip` / `\kern` / `\enspace` have a pre-pass that
    expands their legal simple-size forms to NBSP + `w:spacing` before layer 1 runs
-   (target accuracy ≤0.1pt), so only the illegal forms (mu units, `plus`/`minus`
+   (accuracy ≤0.1pt in Word), so only the illegal forms (mu units, `plus`/`minus`
    stretch, malformed widths) still reach the refusal table. `\rule` and `\mspace`
    remain unconditionally refused. They are wrong in every position, so they stay
    name-based and need no context rule. The starred form goes through the same

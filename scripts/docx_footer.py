@@ -24,11 +24,13 @@ page number actually fits — as JSON on stdout.
 3. ``page_number_width_pt`` —— 按页脚里**实际**的字体与字号，把 ``第 1 页`` /
    ``第 12 页`` / ``第 123 页`` 这几种形态渲染出来各要多少 pt，再与框宽比。
 
-宽度是**估算**，不是字体度量
-----------------------------
+宽度来源：优先真实 hmtx，取不到才用估算
+----------------------------------------
 
-本脚本不读 TTF/OTF 的 ``hmtx`` 表，也不调 Word / LibreOffice 排版。估算模型明
-白写在这里，免得把估算值当实测值引用：
+字体文件能读到时（``--font-file`` 显式给出，或由文档 ``w:rFonts`` 解析到的系统
+字体），每个字符的宽度取该字体 ``hmtx`` 表的真实 advance，覆盖字体 ``cmap`` 里
+的**全部**码位；字体里没有的字符才回落到下面的估算模型。本脚本仍然不调 Word /
+LibreOffice 排版。估算模型明白写在这里，免得把估算值当实测值引用：
 
 * 全角字符（``unicodedata.east_asian_width`` 为 ``W``/``F``，含汉字、全角空格
   U+3000、全角标点）= **1.0 em**；
@@ -103,52 +105,149 @@ ESTIMATE_MODEL = ("full-width chars 1.0 em, ASCII digits/letters 0.5 em, "
 
 
 # ---- hmtx-based width estimation (P33-4 Part B) ----------------------------
+# ---- hmtx-based width estimation (P33-4 Part B, .ttc support P35-C) --------
 
 _HMTX_CACHE: dict = {}
-"""Cache loaded hmtx data keyed by resolved font path."""
+"""Cache loaded hmtx data keyed by resolved font path (plus the requested family
+when one was given, so two faces of the same ``.ttc`` get separate entries)."""
+
+_HMTX_FACE_INFO: dict = {}
+"""Which face of a ``.ttc`` each :data:`_HMTX_CACHE` entry came from.
+
+Values are ``{"path", "face_index", "chosen_by", "family_requested", "faces"}``
+with ``chosen_by`` one of ``"file"`` (plain .ttf/.otf), ``"family"`` (a face
+matched the requested family) or ``"first"`` (collection, no match, face 0).
+It lives beside the cache because :func:`char_em` needs the metrics to stay a
+plain ``{char: em_width}`` mapping.
+"""
 
 
-def _load_hmtx(font_path: str):
-    """Load advance widths from a TTF/OTF font's hmtx table.
+def _face_family_names(font) -> set:
+    """Family names one face advertises: ``name`` records 1 / 4 / 16.
 
-    Returns ``{char: em_width}`` for ASCII digits, letters, space, and common
-    punctuation, or ``None`` if the font cannot be read.  Results are cached by
-    *font_path* so repeated calls for the same font are free.
+    Lowercased so a ``w:rFonts`` value matches case-insensitively; localized
+    records (``宋体``, ``微软雅黑``) come along for free.  Never raises - a face
+    without a readable ``name`` table simply contributes nothing.
     """
-    if font_path in _HMTX_CACHE:
-        return _HMTX_CACHE[font_path]
+    names = set()
     try:
-        from fontTools.ttLib import TTFont
-        tt = TTFont(font_path)
-        hmtx = tt["hmtx"]
-        upem = tt["head"].unitsPerEm
-        cmap = tt.getBestCmap()
+        for record in font["name"].names:
+            if record.nameID in (1, 4, 16):
+                try:
+                    value = record.toUnicode()
+                except Exception:
+                    continue
+                if value and value.strip():
+                    names.add(value.strip().lower())
+    except Exception:
+        pass
+    return names
+
+
+def _open_face(font_path: str, family_name):
+    """Open *font_path*, resolving a ``.ttc`` collection to a single face.
+
+    Returns ``(font, collection, face_index, chosen_by)``.  *chosen_by* is
+    ``"file"`` for a plain .ttf/.otf, ``"family"`` when a face matched
+    *family_name*, and ``"first"`` when the collection had to fall back to
+    face 0.  *collection* is ``None`` for a plain file; otherwise the caller
+    owns it and must close it (closing the collection closes every face).
+    """
+    from fontTools.ttLib import TTFont, TTCollection, TTLibFileIsCollectionError
+    try:
+        return TTFont(font_path), None, 0, "file"
+    except TTLibFileIsCollectionError:
+        pass
+    collection = TTCollection(font_path)
+    wanted = (family_name or "").strip().lower()
+    if wanted:
+        for index, face in enumerate(collection.fonts):
+            if wanted in _face_family_names(face):
+                return face, collection, index, "family"
+    return collection.fonts[0], collection, 0, "first"
+
+
+def _close_quietly(obj):
+    """Close *obj* if it is not ``None``; a close failure never changes the result."""
+    if obj is None:
+        return
+    try:
+        obj.close()
+    except Exception:
+        pass
+
+
+def _load_hmtx(font_path: str, family_name=None):
+    """Load advance widths from a TTF/OTF font's ``hmtx`` table.
+
+    Returns ``{char: em_width}`` covering **every code point the font maps**
+    through its ``cmap``, or ``None`` when the font cannot be read at all.
+    Walking the whole cmap (rather than a fixed character set) is what gives
+    CJK, Greek letters, math symbols and full-width punctuation their real
+    advance width instead of a modelled guess.  Characters the font does not
+    map - and surrogates / out-of-Unicode code points - are simply absent from
+    the result, so :func:`char_em` falls back to the estimation model there.
+
+    ``.ttc`` collections are opened, not mistaken for failures: ``TTFont(path)``
+    raises ``TTLibFileIsCollectionError`` on them, which the old code swallowed
+    into ``None`` - that is why SimSun / Microsoft YaHei, the fonts Chinese
+    documents actually use, never produced metrics.  A collection is resolved
+    through :func:`_open_face`, which prefers the face whose family matches
+    *family_name* (the document's ``w:rFonts`` value, case-insensitive, name
+    IDs 1 / 4 / 16) and otherwise takes face 0.  The choice is recorded in
+    :data:`_HMTX_FACE_INFO`; the return value stays a plain character map.
+
+    A single unmapped glyph name is not a failure: format-14 variation
+    sequences make ``cmap`` report glyph names the ``hmtx`` table does not
+    carry, and one ``KeyError`` must not turn the whole table into ``None``.
+    Only a font-wide failure (unreadable file, no cmap, bad unitsPerEm) does.
+    Results are cached by *font_path* (and requested family) - including the
+    ``None`` failure result - so repeated calls for the same font are free.
+    """
+    cache_key = font_path
+    if family_name:
+        cache_key = "%s|%s" % (font_path, family_name.strip().lower())
+    if cache_key in _HMTX_CACHE:
+        return _HMTX_CACHE[cache_key]
+    font = None
+    collection = None
+    try:
+        font, collection, face_index, chosen_by = _open_face(font_path, family_name)
+        hmtx = font["hmtx"]
+        upem = font["head"].unitsPerEm
+        cmap = font.getBestCmap()
         if cmap is None or upem <= 0:
-            tt.close()
-            _HMTX_CACHE[font_path] = None
+            _HMTX_CACHE[cache_key] = None
             return None
         metrics: dict = {}
-        # Measure the characters that matter for page-number width estimation
-        chars_to_measure = (
-            "0123456789"  # digits
-            + "abcdefghijklmnopqrstuvwxyz"  # lowercase
-            + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"  # uppercase
-            + " \t"  # whitespace
-            + ".-,;:()[]"  # common punctuation
-            + "\u3000\uff0c\uff0e"  # fullwidth space, comma, period
-        )
-        for ch in chars_to_measure:
-            cp = ord(ch)
-            if cp in cmap:
-                glyph_name = cmap[cp]
+        for cp, glyph_name in cmap.items():
+            # Surrogates and code points past U+10FFFF are not characters.
+            if 0xD800 <= cp <= 0xDFFF or cp > 0x10FFFF:
+                continue
+            try:
                 advance, _lsb = hmtx[glyph_name]
-                metrics[ch] = advance / upem
-        tt.close()
-        _HMTX_CACHE[font_path] = metrics
+            except KeyError:
+                # format-14 variation sequences name glyphs absent from hmtx;
+                # skip that one entry rather than dropping the whole font.
+                continue
+            metrics[chr(cp)] = advance / upem
+        _HMTX_FACE_INFO[cache_key] = {
+            "path": font_path,
+            "face_index": face_index,
+            "chosen_by": chosen_by,
+            "family_requested": family_name,
+            "faces": 1 if collection is None else len(collection.fonts),
+        }
+        _HMTX_CACHE[cache_key] = metrics
         return metrics
     except Exception:
-        _HMTX_CACHE[font_path] = None
+        _HMTX_CACHE[cache_key] = None
         return None
+    finally:
+        if collection is not None:
+            _close_quietly(collection)
+        else:
+            _close_quietly(font)
 
 
 _COMMON_FONT_FILES = {
@@ -311,13 +410,13 @@ def _resolve_font_metrics(explicit_path: str | None,
     3. Fall back to the existing estimation model → ``"model"``.
     """
     if explicit_path:
-        metrics = _load_hmtx(explicit_path)
+        metrics = _load_hmtx(explicit_path, font_name_from_xml)
         if metrics:
             return metrics, "file"
     if font_name_from_xml:
         sys_path = _find_system_font(font_name_from_xml)
         if sys_path:
-            metrics = _load_hmtx(sys_path)
+            metrics = _load_hmtx(sys_path, font_name_from_xml)
             if metrics:
                 return metrics, "docx"
     return None, "model"
