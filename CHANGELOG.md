@@ -40,6 +40,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fix_zoom.py` / `linear_to_latex.py` alias-import it (`from docx_utils import W_BRACED as
   W`), so not one call site changed. `tests/test_namespace_single_source.py` (12 cases)
   pins the shape and refuses a script that re-types the literal.
+- **Five spacing spellings now land one NBSP on both chains (P36-A).** ``\medspace``
+  and ``\thickspace`` used to reach ``latex2mathml``, which does not know them, so the
+  whole formula raised with the command printed into ``m:t``; the three negative spellings
+  ``\negthinspace`` / ``\negmedspace`` / ``\negthickspace`` did the same. ``keep_spacing()``
+  now rewrites all five to the control space: ``\medspace`` lands exactly what ``\:``
+  lands and ``\thickspace`` exactly what ``\;`` lands (one NBSP each — one product per
+  width, so an alias cannot diverge from its canonical spelling), while the three
+  ``\neg*`` names land exactly what ``\!`` lands and count in
+  ``stats["negspace_as_thin_space"]``. ``--raw-spacing`` still keeps them literal, like
+  ``\qquad``.
+- **A letter command written straight against its operand is split at the alias (P36-A).**
+  ``a\medspaceb`` is undefined TeX, but the OMML path always cut ``\medspace`` out of it
+  (its regex matches the name), while ``docx_mathify.walk()`` read the whole ``\medspaceb``
+  as one unknown name and fell back to OMML — one input, two routes. ``walk()`` now
+  attempts a narrow prefix split for these five aliases only; ``\zzzb`` and ``\newwordb``
+  still return ``None``, so the tolerance did not widen into a general rule.
 
 ### Fixed
 
@@ -54,6 +70,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   math font; WPS 12.1.0.29161 ignores it too (no-spacing case 2.977pt against Word's
   2.976pt, i.e. only the base NBSP width agrees). `references/formula-guide.md` now says so
   next to the claim instead of leaving it renderer-agnostic.
+- **A bare ``~`` no longer splits the two chains (P36-A).** The OMML path passed it
+  through to ``latex2mathml``, where a literal NBSP is swallowed and the gap vanishes,
+  while the plain-text degradation path printed a literal ``~`` into the deliverable.
+  ``keep_spacing()`` now rewrites it to a control space outside ``\text{}`` / ``\textrm{}``
+  and to a literal NBSP inside those groups (a control space there prints its own
+  backslash into ``mtext``); ``docx_mathify.walk()`` now emits ``_PLAIN_CMD[r"~"]``
+  instead of leaving that entry unreachable, so both chains emit the same NBSP.
+  ``tests/test_spacing_aliases.py`` pins the parity, and ``\~{n}`` (the tilde accent)
+  is untouched.
 
 ### Breaking
 

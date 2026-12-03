@@ -863,6 +863,82 @@ def apply_hspace_spacing(omml, stats: dict | None = None, queue: list[int] | Non
         )
 
 
+# P36-A：与 \! 同产物（1 个 NBSP）的负间距别名。stats 键沿用 P35-A 的
+# negspace_as_thin_space（口径由 P35-A 定死：OMML 没有负间距原语，一律映射成
+# 一个 thin space，方向不反、信息不丢）。
+_NEGSPACE_ALIASES = ("negthinspace", "negmedspace", "negthickspace")
+
+# P36-A：正间距别名 medspace = 4mu、thickspace = 5mu。为什么落 1 个 NBSP 而不是
+# 「NBSP + 负 w:spacing」：本链早已把 \,（3mu）/ \:（4mu）/ \;（5mu）统一标定成
+# 1 个 NBSP（3.0pt @TNR 12pt），medspace 与 \: 同为 4mu、thickspace 与 \; 同为
+# 5mu —— 只给新别名做精确宽度，会让**同一个 LaTeX 宽度**因拼写不同而分叉。
+# 而且批量纯文字链（docx_mathify）只有字符、没有 w:spacing，精确宽度必然破坏
+# 两链同产物。12pt 下 1mu = 2/3pt：2.67 / 3.33pt 各差 0.33pt（方向相反），算术见 docs/reports/P36-A-SPACING-ALIASES.md。
+_POSSPACE_ALIASES = ("medspace", "thickspace")
+
+#: ``\text`` 族：组内空白要落**字面** NBSP（理由见 _rewrite_bare_tilde）。
+_TEXT_GROUP_CMDS = ("text", "textrm")
+
+#: 控制空格形态的间距命令全集（不含两个控制符号 ``\,`` / ``\;`` / ``\:`` / ``\!``）。
+_SPACING_WORD_CMDS = ("qquad", "quad") + _NEGSPACE_ALIASES + _POSSPACE_ALIASES
+_SPACING_RE = re.compile(
+    r"\\(" + "|".join(_SPACING_WORD_CMDS) + r"|,|;|:|!)"
+)
+
+_TILDE_CMD_RE = re.compile(r"\\([A-Za-z]+|.)")
+_TEXT_GROUP_RE = re.compile(
+    r"\\(%s)\s*\{" % "|".join(_TEXT_GROUP_CMDS)
+)
+
+
+def _rewrite_bare_tilde(latex: str) -> str:
+    r"""裸 ``~``（LaTeX 不换行空格）→ 控制空格；``\text{}`` 组内 → 字面 NBSP。
+
+    为什么要分两种形态（latex2mathml 实测）：
+
+    * 数学态里**字面 NBSP 会被吃掉**（``a\xa0b`` → ``<mi>a</mi><mi>b</mi>``，
+      空格凭空消失），必须写成控制空格 ``\ `` 才会落成 ``<mtext>NBSP</mtext>``；
+    * ``\text{a\ b}`` 会把反斜杠一起印进 ``mtext``（``a\&#xA0;b``，交付物里
+      真有一个 ``\``），而字面 NBSP 在 ``mtext`` 里原样保留 —— 所以组内改用
+      字面 NBSP。
+
+    ``\~``（波浪号重音）不是空格，整条命令原样放过（扫描时先整条吃掉命令）。
+    """
+    out: list[str] = []
+    i, n = 0, len(latex)
+    text_depth = 0                      # >0 = 正在 \text{...} 组内
+    while i < n:
+        ch = latex[i]
+        if ch == "\\":
+            m = _TEXT_GROUP_RE.match(latex, i)
+            if m is not None:
+                out.append(m.group(0))
+                i = m.end()
+                text_depth = 1
+                continue
+            m = _TILDE_CMD_RE.match(latex, i)
+            if m is not None:           # 反斜杠命令整条放过（含 \~）
+                out.append(m.group(0))
+                i = m.end()
+                continue
+        if text_depth:
+            if ch == "{":
+                text_depth += 1
+            elif ch == "}":
+                text_depth -= 1
+            elif ch == "~":
+                out.append("\u00a0")
+                i += 1
+                continue
+        elif ch == "~":
+            out.append("\\ ")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def keep_spacing(latex: str, stats: dict | None = None) -> str:
     r"""间距命令会被 XSLT 丢掉（普通空格也会），改写为 ``\ ``；``\qquad`` 是两个控制空格（P30）。
 
@@ -876,13 +952,22 @@ def keep_spacing(latex: str, stats: dict | None = None) -> str:
     ``m:ctrlPr`` 注入会让 Word 报**文件损坏**）。所以语义从「靠拢」改为「保留一个
     细间距标记」：方向不反、信息不丢。``\qquad`` / ``\quad`` / ``\,`` / ``\;`` /
     ``\:`` 这五条正间距命令行为不变。
-    """
-    import re
 
+    P36-A 两张新表：
+
+    * **负间距别名** ``\negthinspace`` / ``\negmedspace`` / ``\negthickspace``
+      与 ``\!`` 同产物（1 个 NBSP），同样记 ``negspace_as_thin_space``；
+    * **正间距别名** ``\medspace``（4mu）/ ``\thickspace``（5mu）各落 1 个 NBSP ——
+      与早已落 1 个 NBSP 的 ``\:``（4mu）/ ``\;``（5mu）标定一致，见
+      ``_POSSPACE_ALIASES`` 上方注释。
+
+    裸 ``~``（不换行空格）也在这里落成 1 个 NBSP，两条链同产物；``\text{}`` 组内
+    的写法差异见 :func:`_rewrite_bare_tilde`。
+    """
     def _replace(m):
         cmd = m.group(1)
-        if cmd == "!":
-            # 负细间距：映射成与 \, 相同的细间距（P35-A）
+        if cmd == "!" or cmd in _NEGSPACE_ALIASES:
+            # 负间距：映射成与 \, 相同的细间距（P35-A 定口径，P36-A 扩到三个别名）
             if stats is not None:
                 stats["negspace_as_thin_space"] = (
                     stats.get("negspace_as_thin_space", 0) + 1
@@ -890,7 +975,7 @@ def keep_spacing(latex: str, stats: dict | None = None) -> str:
             return "\\ "
         return "\\ " * (2 if cmd == "qquad" else 1)
 
-    return re.sub(r"\\(qquad|quad|,|;|:|!)", _replace, latex)
+    return _rewrite_bare_tilde(_SPACING_RE.sub(_replace, latex))
 
 
 # ── 控制序列守卫（P27-A）：LaTeX 专属命令硬拒 + 残留兜底 ─────────────────────
