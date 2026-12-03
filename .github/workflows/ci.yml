@@ -399,18 +399,20 @@ jobs:
           python - "$log" "$collect_log" <<'PY'
           import pathlib, re, sys
 
-          MIN_PASSED = 2474                        # monotone floor, measured on a clean clone
-                                                   # 2026-12-03 PR#12 four legs: ubuntu 2474/919
-                                                   # (both pythons), windows 2480/913 (both);
-                                                   # accounted == collected == 3393 on every leg.
+          MIN_PASSED = 2567                        # monotone floor, measured on a clean clone
+                                                   # 2026-12-03 PR#13 four legs: ubuntu 2567/943
+                                                   # (both pythons), windows 2584/926 (both);
+                                                   # accounted == collected == 3510 on every leg.
                                                    # The floor is the WEAKEST leg (ubuntu).
-                                                   # +62 on the weakest leg = 88 newly collected
-                                                   # minus 26 that skip without Office (the P32/P33/
-                                                   # P34 formula work: \hspace expansion, \! dropping
-                                                   # and the negative-spacing probes all need the XSL).
-                                                   # Windows reads HIGHER because the hmtx tests now
-                                                   # resolve a real font there; ubuntu still skips them.
-                                                   # Do NOT read the +51 local delta as a floor.
+                                                   # +93 on the weakest leg = 117 newly collected
+                                                   # minus 24 that skip without Office (the P36 spacing
+                                                   # aliases and the P35 hmtx probes need the XSL).
+                                                   # Previous floor 2474 was PR#12's ubuntu reading:
+                                                   # +62 = 88 collected minus 26 skipped (the P32/P33/
+                                                   # P34 formula work); windows read higher because the
+                                                   # hmtx tests resolve a real font there.
+                                                   # Do NOT read a local delta as a floor: P35 + P36 moved
+                                                   # the local tree by +84 and the weakest leg by +93.
                                                    # 2026-12-01 PR#10 four legs: ubuntu 2412/893
                                                    # (both pythons), windows 2415/890 (both).
                                                    # The floor is the WEAKEST leg (ubuntu).
