@@ -442,7 +442,7 @@ def test_pattern_is_whole_run_anchored():
         assert rx.match(text), f"{text!r} 该命中却没命中"
     # 不许命中：正文路径、转义反斜杠、UNC 路径 —— 开头都不是控制序列
     for text in (r"C:\Users\me", r"a\\b", r"\\server\share",
-                 r"路径 D:\E\BUAA", r"\Users\me", r"\tmp\x"):
+                 r"路径 D:\proj\docs", r"\Users\me", r"\tmp\x"):
         assert not rx.match(text), f"{text!r} 不该命中却命中了"
 
 
