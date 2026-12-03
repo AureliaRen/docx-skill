@@ -68,6 +68,18 @@ Checks (health-check tier, NOT full XSD schema validation):
     w:val="normal"`` opens (schema-illegal, so it is accepted) while
     ``w:effect w:val="ants"`` is **refused** (schema-legal, so it is an error).
 
+  - **the application that last saved the package**: ``docProps/app.xml``'s
+    ``<Application>``.  Word writes ``Microsoft Office Word``, WPS
+    ``WPS Office_<version>_<GUID>``, LibreOffice ``LibreOffice/<version>$...``,
+    and python-docx - this chain's own writer - carries the template's
+    ``Microsoft Macintosh Word`` through unchanged, so the family test has to
+    accept both Word spellings or it rejects this skill's own output.
+    Anything outside the Word family reports ``renderer-not-word``
+    (**warning**: the package opens and every other check here passes; what
+    LibreOffice actually costs is the formula spacing written for Word, so the
+    note is advice, not a verdict).  A missing or empty ``<Application>``
+    answers ``unknown`` and reports nothing at all.
+
 ``word/document.xml`` (and ``word/styles.xml``) failing to parse is reported as
 one ``bad-document-xml`` / ``bad-styles-xml`` issue instead of a traceback: the
 package is a real .docx, so it is a document problem (exit 1, JSON on stdout),
@@ -112,7 +124,7 @@ from lxml import etree
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input`），
 # 这里只 import、不复制判定 —— 与 `docx_edit.py` / `docx_mathify.py` 同形。
 from docx_read import InputError, _check_input
-from docx_utils import LATEX_RESIDUE_RE, W
+from docx_utils import LATEX_RESIDUE_RE, W, renderer_of
 
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PR = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -555,6 +567,39 @@ def _part_breakdown(hits) -> str:
     return ", ".join(f"{part} ({count})" for part, count in hits)
 
 
+def _renderer_detail(renderer: dict) -> str:
+    """The ``renderer-not-word`` sentence: what was found, what it costs, fix.
+
+    The consequence is per family on purpose.  Only LibreOffice was measured
+    to lose something (P36-B: five formulas targeting 1 pt through 1 em all
+    came back at the same 1.600 pt gap, so ``w:spacing`` and the NBSP that
+    carries it are both dropped inside OMML); WPS 12.1 honours the same
+    ``w:spacing`` Word does.  Saying "WPS loses spacing too" would be a
+    finding this project does not have - and a reader who checks it once and
+    finds it false stops trusting the rest of the report.
+
+    The raw ``<Application>`` string goes in verbatim: it is the evidence,
+    and the reader who wants to argue with the verdict needs to see the exact
+    value it was derived from.
+    """
+    if renderer["kind"] == "libreoffice":
+        consequence = (
+            "LibreOffice drops the inter-character ``w:spacing`` inside OMML "
+            "formulas - formulas targeting 1 pt, 3 pt and 4.5 pt were measured "
+            "coming back at one and the same 1.600 pt gap - so formula spacing "
+            "written for Word does not survive a round trip through it.")
+    else:
+        consequence = (
+            "WPS honours ``w:spacing`` inside OMML formulas (measured on "
+            "12.1.0.29690), but it is not Word, and layout details Word alone "
+            "implements may still shift.")
+    return (f"docProps/app.xml records ``{renderer['application']}`` as the "
+            f"application that last saved this package, so the file was not "
+            f"saved by Microsoft Word (detected: {renderer['kind']}). "
+            f"{consequence} Fix: open the file in Word (or WPS) and save it "
+            f"again before delivery.")
+
+
 def validate(path: str) -> dict:
     issues: list[dict] = []
 
@@ -575,6 +620,40 @@ def validate(path: str) -> dict:
                    f"required part absent: {required}")
     if issues and any(i["severity"] == "error" for i in issues):
         return {"ok": False, "issues": issues}
+
+    # --- which application last saved this package -------------------------
+    # ``docProps/app.xml``'s ``<Application>`` is the **last writer's**
+    # signature, not a promise about who will render the file: Word writes
+    # ``Microsoft Office Word``, WPS ``WPS Office_<version>_<GUID>``,
+    # LibreOffice ``LibreOffice/<version>$...``, and python-docx - this chain's
+    # own writer - copies the template's ``Microsoft Macintosh Word`` through
+    # unchanged.  Every real save by Word/WPS/LO rewrites it; python-docx never
+    # does, so a file edited here keeps the last real renderer's name (stale,
+    # but stale in the right direction).  Detection therefore has to read
+    # "who last touched it", never "who produced it".
+    #
+    # The measured reason to care (P36-B): LibreOffice 26.8 drops the
+    # inter-character ``w:spacing`` inside OMML formulas - five formulas
+    # targeting 1 pt through 1 em all came back at one 1.600 pt gap - while
+    # Word 16 and WPS 12.1 both honour it.  A document written here and
+    # round-tripped through LO therefore loses spacing a reader of the source
+    # has no way to suspect.
+    #
+    # Severity is **warning** for the reason spelled out above the OMML scans:
+    # every check in this file still passes, Word still opens the document, and
+    # this report feeds pass/fail decisions downstream - a renderer note must
+    # not reject a file that is fine.  So ``ok`` and the exit code do not move.
+    # ``kind == "unknown"`` says nothing at all: "the part is missing / empty /
+    # unreadable" is not evidence about the renderer, and emitting a warning
+    # for it would put noise in front of every hand-built or stripped package.
+    #
+    # Placed after the required-part gate rather than immediately after
+    # ``names`` so a package too broken to check does not also collect a
+    # cosmetic verdict, and so an unreadable package never leads with a warning.
+    renderer = renderer_of(path)
+    if renderer["kind"] not in ("word", "unknown"):
+        _issue(issues, "warning", "renderer-not-word",
+               _renderer_detail(renderer))
 
     # --- relationships resolve ------------------------------------------
     # Keyed by the **part that owns the .rels file**, not by its parent

@@ -157,7 +157,12 @@ _PLAIN_CMD.update({
     r"\,": _NBSP, r"\:": _NBSP, r"\;": _NBSP,
     r"\quad": _NBSP, r"\qquad": _NBSP + _NBSP,
     r"\!": _NBSP,                   # P35-A：与 \, 同宽；两条链口径一致，见 tests/test_negspace_entry_parity.py
-    r"\ ": " ", r"~": _NBSP,        # `~` 在 LaTeX 里就是不断行空格
+    # P36-A：\medspace（4mu）/ \thickspace（5mu）与早就落 1 个 NBSP 的
+    # \:（4mu）/ \;（5mu）对齐；三个 \neg* 别名与 \! 同产物。单条链
+    # math_omml.keep_spacing 同步改，parity 钉在 tests/test_spacing_aliases.py。
+    r"\medspace": _NBSP, r"\thickspace": _NBSP,
+    r"\negthinspace": _NBSP, r"\negmedspace": _NBSP, r"\negthickspace": _NBSP,
+    r"\ ": " ", r"~": _NBSP,        # `~` 在 LaTeX 里就是不断行空格（P36-A 起真正可达，见 walk()）
     r"\%": "%", r"\&": "&", r"\#": "#",
     r"\_": "_", r"\^": "^", r"\$": "$",
     r"\{": "{", r"\}": "}",
@@ -166,6 +171,14 @@ _PLAIN_CMD.update({
     # `30^{\circ}` 里的 `\circ`：度符号是单字符，落成 ° 就够（它在上标里）
     r"\circ": "\u00b0",
 })
+# P36-A：新间距别名的**命令形态**。walk() 在「整条字母命令不在表里」时按这些
+# 前缀再切一刀 —— 用户照教材抄时常漏掉定界空格（`a\medspaceb`），TeX 里那是
+# 未定义命令，但单条链 math_omml.keep_spacing 的正则本来就会切出 `\medspace`，
+# 两条链必须同口径，否则同一份源文本一条落 NBSP、一条退回 OMML。
+_SPACING_ALIAS_CMDS = tuple(
+    "\\" + _c for _c in (
+        "negthickspace", "negmedspace", "negthinspace", "medspace", "thickspace"))
+
 # `\mathrm{...}` / `\text{...}`：正体组，内容照常展开（不保留命令）
 _PLAIN_GROUP_CMDS = (r"\mathrm", r"\text", r"\textrm", r"\operatorname")
 
@@ -290,6 +303,12 @@ def _latex_to_pieces(latex: str) -> list[tuple[str, str | None]] | None:
                     return False
                 name = "\\" + m.group(1)
                 j = i + m.end()
+                if name not in _PLAIN_CMD:
+                    for _cand in _SPACING_ALIAS_CMDS:
+                        if name.startswith(_cand) and name[len(_cand):].isalpha():
+                            name = _cand
+                            j = i + len(_cand)
+                            break
                 if name in _PLAIN_GROUP_CMDS:
                     while j < n and s[j] == " ":
                         j += 1
@@ -317,6 +336,14 @@ def _latex_to_pieces(latex: str) -> list[tuple[str, str | None]] | None:
                     while j < n and s[j] == " ":
                         j += 1
                 i = j
+                continue
+            # —— 裸 ~：LaTeX 的不换行空格（P36-A）——
+            # 查表而不是硬编码 NBSP：_PLAIN_CMD[r"~"] 此前是**死映射**
+            # （分片只认反斜杠命令），这里是它真正可达的唯一入口，也让它继续
+            # 当两条链共用的唯一真源。
+            if ch == "~":
+                emit(_PLAIN_CMD[r"~"], vert)
+                i += 1
                 continue
             # —— 普通字符 ——
             emit(ch, vert)

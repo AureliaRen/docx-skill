@@ -898,9 +898,24 @@ primitive, and all five mechanisms tried for real tightening failed, so what
 comes out is a thin-space marker that keeps its direction and loses no
 information rather than a "tighten" that actually pushes the operands apart. The
 plain-text fallback chain (`docx_mathify._PLAIN_CMD`) lands the same NBSP, and
-`tests/test_negspace_entry_parity.py` pins the two chains together.) It has to
-be, or the operand scan of a fraction pulls the backslash into the denominator
-and the brace closes early — `1/2 m/s` would come out as
+`tests/test_negspace_entry_parity.py` pins the two chains together.)
+
+Since P36-A the family also covers the five alphabetically spelled aliases and a
+bare `~`. `\negthinspace`, `\negmedspace` and `\negthickspace` land exactly what
+`\!` lands — one NBSP, counted in the same `stats["negspace_as_thin_space"]` —
+while `\medspace` lands what `\:` lands and `\thickspace` lands what `\;` lands:
+each width has one product, so an alias and its canonical spelling cannot drift
+apart. A bare `~` is the LaTeX non-breaking space, handled in two forms on
+purpose. Outside `\text{}` / `\textrm{}` it is rewritten to a control space,
+because a literal NBSP in math mode is swallowed by `latex2mathml` (`a\xa0b`
+comes out as two adjacent `<mi>`) and the gap vanishes; inside those groups it
+becomes a literal NBSP, because a control space there prints its own backslash
+into `mtext` (`a\&#xA0;b` in the deliverable). `docx_mathify._PLAIN_CMD` lands
+the same NBSP for every one of these spellings, so the two chains stay
+byte-identical.
+
+It has to be one token, or the operand scan of a fraction pulls the backslash
+into the denominator and the brace closes early — `1/2 m/s` would come out as
 `\frac{1}{2\},\text{m/s}`, whose denominator renders as the literal `2},`. That
 was a live bug until this round; the shape that triggers it is "a fraction
 followed by a unit string", which is most of a physics hand-out.
@@ -915,11 +930,14 @@ linear text --(linear_to_latex)--> LaTeX --(latex2mathml)--> MathML --(MML2OMML.
 carrying `xmlns:m`, ready to append into a `w:p`. `assert_legal()` rejects the
 
 `raw_spacing=True` keeps `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as literal
-LaTeX (the XSLT then drops them). **Exception:** `\hspace{W}`, `\hspace*{W}`,
-`\enspace`, `\hskip W` and `\kern W` are always expanded to NBSP + `w:spacing`
-regardless of this flag — `expand_explicit_spaces()` runs unconditionally before
-the `raw_spacing` branch (`expand_explicit_spaces` at `math_omml.py:720`;
-`keep_spacing` at `:866`). That spacing is measured **in Word**: `w:spacing` is a
+LaTeX (the XSLT then drops them), and since P36-A the same goes for `\medspace`,
+`\thickspace` and the three `\neg*` names — the flag bypasses `keep_spacing()`
+entirely, so none of the aliases is rewritten on this path.
+**Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W`
+are always expanded to NBSP + `w:spacing` regardless of this flag —
+`expand_explicit_spaces()` runs unconditionally before the `raw_spacing`
+branch (`expand_explicit_spaces` at `math_omml.py:720`;
+`keep_spacing` at `:942`). That spacing is measured **in Word**: `w:spacing` is a
 Word-only property, so LibreOffice ignores it outright (the −60 and −120 twip
 cases produce the same 3.434pt gap) and WPS 12.1.0.29161 keeps only the NBSP
 base width (2.977pt against Word's 2.976pt). The ≤0.1pt figure is therefore a
@@ -1347,8 +1365,8 @@ this round is about: a silent delivery defect, not a missing feature.
 
 | Layer | Where it runs | What it covers | What it does |
 |---|---|---|---|
-| 1. Pre-emptive rejection | `scripts/math_omml.py:1187` (`assert_no_unsupported_commands`), before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
-| 2. Post-conversion residue | `scripts/math_omml.py:1292` (`assert_no_latex_residue`), after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
+| 1. Pre-emptive rejection | `scripts/math_omml.py:1272` (`assert_no_unsupported_commands`), before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
+| 2. Post-conversion residue | `scripts/math_omml.py:1377` (`assert_no_latex_residue`), after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
 | 3. After-the-fact health check | `scripts/docx_validate.py`, code `omml_latex_residue` | documents already on disk | adds a warning; `ok` and the exit code stay put |
 
 Layer 1 is the only one that can explain *why*, because it works on the source
@@ -1434,6 +1452,12 @@ Spacing and rules — `MML2OMML.XSL` has no `mspace` template, so this family sw
 | `\kern` | Legal simple-size forms (`\kern W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are still refused at layer 1 (`\!` yields the same as `\,`, P35-A) |
 | `\mspace` | Drop it; that is the MathML spelling (`\mspace{1mu}`) and this chain only knows the LaTeX family — use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space (`\!` yields the same as `\,`, P35-A) |
 | `\enspace` | Legal simple-size form (fixed 0.5em) is **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt **in Word**); it is no longer refused |
+| `\medspace` | Rewritten to one NBSP before `latex2mathml`, exactly what `\:` produces — both are 4mu, and the chain keeps one product per width rather than one per spelling (P36-A) |
+| `\thickspace` | Rewritten to one NBSP, exactly what `\;` produces — both are 5mu (P36-A) |
+| `\negthinspace` | Rewritten to one NBSP, byte-identical to `\!`, counted in `stats["negspace_as_thin_space"]`; OMML has no negative-spacing primitive, so the marker is kept rather than inverted (P35-A; this spelling added in P36-A) |
+| `\negmedspace` | Same product as `\negthinspace` and `\!` — one NBSP, one increment of the same counter. The three negative widths are not told apart, because no OMML mechanism produces real tightening (P36-A) |
+| `\negthickspace` | Same product as `\negthinspace` and `\!` — one NBSP, one increment of the same counter (P36-A) |
+| `~` | The LaTeX non-breaking space, not a command: one NBSP on both chains. In math mode it is rewritten to a control space first, because `latex2mathml` drops a literal NBSP there; inside `\text{}` / `\textrm{}` it stays a literal NBSP, because a control space would print its own backslash into `mtext`. `\~{n}` is the tilde accent and is left alone (P36-A) |
 
 `\hspace*{1em}` needs no row of its own: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`, so it hits the same row (measured, not read off the regex).
 
@@ -1483,7 +1507,7 @@ The allowed side, measured on the same build: after a big operator, a subscripte
 `\sum` with `\nolimits` converts with no report at all; inside a real delimited group
 the `\middle` form converts with no report; `\def`+`\foo{1}` followed by `\foo` converts to
 `['1']`, and so does `\newcommand`+`{`+`\x`+`}{1}` followed by `\x`. The big operators the rule
-knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:924`).
+knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:1009`).
 
 Two details worth knowing before you edit a formula:
 
@@ -1506,7 +1530,7 @@ Two details worth knowing before you edit a formula:
 
 **`\label`, `\eqref` and `\ref`: know which entry point the guard is for.** In the
 whole-document chain `docx_mathify` strips these three before the LaTeX is
-analysed (`_mark_commands`, `scripts/docx_mathify.py:498`, runs before `_analyze`),
+analysed (`_mark_commands`, `scripts/docx_mathify.py:525`, runs before `_analyze`),
 so they become numbering atoms and never reach the converter — layer 1 neither
 sees them nor needs to. The guard is the **single-formula** defence:
 `insert_formula` and a `latex` block in `docx_create` have no such pre-pass, and

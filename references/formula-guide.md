@@ -510,7 +510,7 @@ italic in Word.
 
 Since this round the converter repairs it in `split_runs_for_upright()`
 (`split_runs_for_upright` at `scripts/math_omml.py:237`, called from `latex_to_omml_lxml` at
-`scripts/math_omml.py:1425` calls `split_runs_for_upright`; per-run classification lives in `classify_run_text`, `:179`): it classifies each run's characters and rebuilds the
+`scripts/math_omml.py:1510` calls `split_runs_for_upright`; per-run classification lives in `classify_run_text`, `:179`): it classifies each run's characters and rebuilds the
 run as segments, giving every digit run, operator, and whitelisted function name
 its own `m:rPr/m:sty val="p"`.
 
@@ -878,7 +878,7 @@ and may only warn.
 
 | Layer | Function | Criterion | Failure mode it can have |
 |---|---|---|---|
-| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:1187`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
+| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:1272`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
 | residue | `assert_no_latex_residue` (`scripts/math_omml.py:1283`) | whitespace token that *is* a command | a command glued to its neighbour |
 | health check | `docx_validate`, code `omml_latex_residue` | same token shape, warning only | same as residue |
 
@@ -925,13 +925,13 @@ Unicode space character as a separator. `a`+NBSP+`\zzz`+NBSP+`b` therefore yield
 token that starts with `C:` and never matches.
 
 The same shape test is used in `docx_validate.py` (`LATEX_RESIDUE_RE`,
-`scripts/docx_validate.py:906` — `omml_latex_residue`) and in `math_omml.find_latex_residue`
-(`find_latex_residue`, `scripts/math_omml.py:1235`), so a document is judged by the same rule before and
+`scripts/docx_validate.py:985` — `omml_latex_residue`) and in `math_omml.find_latex_residue`
+(`find_latex_residue`, `scripts/math_omml.py:1320`), so a document is judged by the same rule before and
 after it is written. What differs is the consequence, not the test.
 
 ### The commands layer 1 refuses by name
 
-All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:941`) groups
+All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:1026`) groups
 them. The right-hand column is the replacement that ships in the error message.
 
 | Command | Write instead |
@@ -993,6 +993,12 @@ them. The right-hand column is the replacement that ships in the error message.
 | `\kern` | legal simple-size forms auto-converted to NBSP + `w:spacing` (≤0.1pt); illegal forms (stretch/shrink components, malformed widths) refused at layer 1 (`\!` becomes one NBSP, same width as `\,` — P35-A; P34-1 confirmed real tightening is out of reach) |
 | `\mspace` | the MathML spelling (`\mspace{1mu}`) this chain does not know; `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space (`\!` becomes one NBSP, same width as `\,` — P35-A; P34-1 confirmed real tightening is out of reach) |
 | `\enspace` | legal simple-size form (fixed 0.5em) auto-converted to NBSP + `w:spacing` (≤0.1pt); no longer refused |
+| `\medspace` | rewritten to one NBSP before `latex2mathml`, the same product as `\:` (both 4mu — one product per width, not one per spelling; P36-A) |
+| `\thickspace` | rewritten to one NBSP, the same product as `\;` (both 5mu; P36-A) |
+| `\negthinspace` | rewritten to one NBSP, byte-identical to `\!`, counted in `stats["negspace_as_thin_space"]` (P35-A; this spelling added in P36-A) |
+| `\negmedspace` | same product as `\negthinspace` / `\!` — one NBSP, one increment; the three negative widths are not distinguished, because no OMML mechanism produces real tightening (P36-A) |
+| `\negthickspace` | same product as `\negthinspace` / `\!` — one NBSP, one increment (P36-A) |
+| `~` | the LaTeX non-breaking space, one NBSP on both chains: rewritten to a control space in math mode (a literal NBSP there is dropped by `latex2mathml`), kept literal inside `\text{}` / `\textrm{}` (a control space would print its own backslash into `mtext`); `\~{n}` is the tilde accent and is untouched (P36-A) |
 
 `\hspace*{1em}` needs no row: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`.
 
@@ -1022,7 +1028,7 @@ them. The right-hand column is the replacement that ships in the error message.
 
 ### The five context-dependent names
 
-`CONTEXT_RULES` (`scripts/math_omml.py:939`) holds the names a blacklist cannot
+`CONTEXT_RULES` (`scripts/math_omml.py:1024`) holds the names a blacklist cannot
 handle: each converts cleanly in one position and leaks in another, measured in
 both directions on the same build.
 
@@ -1034,9 +1040,9 @@ both directions on the same build.
 | `\def` | `macro_use` | `\def\foo{1}\foo` → `['1']` | `\def\foo{1}` alone → reported, empty formula |
 | `\newcommand` | `macro_use` | `\newcommand{\x}{1}\x` → `['1']` | `\newcommand{\x}{1}` alone → reported, empty formula |
 
-The rule bodies are in `_rule_bigop_prefix` (`scripts/math_omml.py:1073`),
-`_rule_left_right` (`:1084`) and `_rule_macro_use` (`:1096`); `BIG_OPERATORS`
-(`BIG_OPERATORS`, `:924`) is the 25-name set the first two consult. `\limits` is **not** a no-op:
+The rule bodies are in `_rule_bigop_prefix` (`scripts/math_omml.py:1158`),
+`_rule_left_right` (`:1169`) and `_rule_macro_use` (`:1181`); `BIG_OPERATORS`
+(`BIG_OPERATORS`, `:1009`) is the 25-name set the first two consult. `\limits` is **not** a no-op:
 on a big operator it flips `m:limLoc` from `subSup` to `undOvr`, stacking the
 limits above and below, and on a function name (`\max`, `\lim`, `\sup`, `\inf`,
 `\det`, `\gcd`, `\Pr`) it swaps `m:sSub` for `m:limLow`. `\nolimits` is the one
@@ -1102,7 +1108,7 @@ adjustment is simply absent. Do not carry `≤0.1pt` onto either renderer.
 ### Which entry point the name list defends
 
 `\label`, `\eqref` and `\ref` are removed before analysis in the whole-document
-chain: `_mark_commands` (`scripts/docx_mathify.py:498`) runs ahead of `_analyze`
+chain: `_mark_commands` (`scripts/docx_mathify.py:525`) runs ahead of `_analyze`
 and turns them into numbering atoms, so they never reach `latex_to_omml_lxml`.
 On that path the guard is neither reached nor needed. The single-formula entry
 points — `insert_formula`, and a `latex` block in `docx_create` — have no such
@@ -1114,7 +1120,7 @@ numbering segment or `\tag`; cross-references belong to `docx_crossref`.
 
 `docx_validate` reports the same shape as a `warning` issue and never changes `ok`
 or the exit code, because "this document already shipped residue" is not "this
-run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:877`), across document,
+run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:956`), across document,
 headers, footers, footnotes and endnotes — a backslash in `<w:t>` is legitimate body
 text — and a clean document does not grow the key at all. Measured issue:
 
@@ -1230,7 +1236,9 @@ reads `2},`. It opens fine and looks like a fraction from across the desk, so
 nobody reported it — the shape that triggers it is "a fraction followed by a
 unit string", which is most of a physics hand-out. All five two-character
 spacing commands (`\,` `\;` `\:` `\!` `\ `) are now collected as a single
-`space` token before any operand scanning runs.
+`space` token before any operand scanning runs. The letter-form names — `\qquad`,
+`\quad` and the five aliases P36-A added — never had this problem: `_CMD_RE`
+matches a whole `[A-Za-z]+` name, so each was one atom from the start.
 
 This is separate from `keep_spacing()` below: that one is about what survives
 the trip through MathML and the XSLT, this one is about tokenising the LaTeX
@@ -1534,7 +1542,7 @@ The second is the LaTeX.
 | `--after MARKER` | place the equation after the paragraph containing that text |
 | `--before MARKER` | place it before that paragraph |
 | `--display` | emit `m:oMathPara` — a centred display equation rather than inline |
-| `--raw-spacing` | keep `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as written (the XSLT then drops them; `\!` is also kept literal under this flag, not rewritten by `keep_spacing`). **Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W` are **always** expanded to NBSP + `w:spacing` before this flag takes effect — they are handled by `expand_explicit_spaces()` which runs unconditionally before the `raw_spacing` branch (`math_omml.py:1374` vs `:1381`) |
+| `--raw-spacing` | keep `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as written (the XSLT then drops them; `\!` is also kept literal under this flag, not rewritten by `keep_spacing`). Since P36-A `\medspace`, `\thickspace` and the three `\neg*` names are literal under this flag as well — it bypasses `keep_spacing()` entirely. **Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W` are **always** expanded to NBSP + `w:spacing` before this flag takes effect — they are handled by `expand_explicit_spaces()` which runs unconditionally before the `raw_spacing` branch (`math_omml.py:1459` vs `:1466`) |
 | `--dump` | print the generated OMML and write nothing |
 
 `--after` and `--before` are mutually exclusive, and a marker that is not found is
@@ -1568,6 +1576,14 @@ Two things the script does for you:
   closes up. `keep_spacing()` rewrites each to `\ `, a control space, which does survive
   — except `\qquad`, which becomes two control spaces (2 NBSP). Before P30 it became one,
   indistinguishable from `\quad` on every path that runs this rewrite.
+  Since P36-A the rewrite covers five more spellings and a bare `~`. `\medspace`
+  lands exactly what `\:` lands and `\thickspace` exactly what `\;` lands — one NBSP
+  each, one product per width, so an alias cannot diverge from its canonical
+  spelling — while `\negthinspace` / `\negmedspace` / `\negthickspace` land exactly
+  what `\!` lands and count in the same `stats["negspace_as_thin_space"]`. A bare
+  `~` lands one NBSP as well: a control space outside `\text{}` / `\textrm{}` (a
+  literal NBSP in math mode is dropped by `latex2mathml`), a literal NBSP inside
+  those groups (a control space there would print its own backslash into `mtext`).
   Since P35-A, `\!` (negative thin space) is rewritten to **one control space**, so it
   lands as one NBSP — byte-identical to `\,`, ≈3.0pt @ TNR 12pt (two constructions, one
   read from PDF character boxes and one from a panel build, measured 2.976pt and

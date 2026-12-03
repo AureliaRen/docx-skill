@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -87,6 +88,82 @@ def register_all() -> None:
 
 def parse(path: str | Path) -> ET.ElementTree:
     return ET.parse(str(path))
+
+
+# ---- renderer detection ----------------------------------------------------
+#
+# ``docProps/app.xml`` records the application that **last saved** the package,
+# not the one that will render it: Word writes ``Microsoft Office Word``, WPS
+# writes ``WPS Office_<version>_<GUID>``, LibreOffice writes
+# ``LibreOffice/<version>$<platform> ...``, and python-docx - this chain's only
+# writer - copies the template's ``Microsoft Macintosh Word`` through
+# untouched, so a freshly built document looks like it came from Word for Mac.
+# Every Word/WPS/LO save rewrites the field; python-docx never does, so the
+# value goes stale in the *right* direction (a document edited here keeps the
+# last real renderer's name).
+#
+# That makes it usable as "who last touched this", and worthless as "who will
+# open it correctly" - see ``docx_validate``'s ``renderer-not-word``, which
+# only warns.  The prefixes below are matched case-insensitively and only at
+# the start; anything else (Aspose, a hand-edited value, an empty element) is
+# ``unknown``, because guessing a family from an unrecognized string would be
+# a claim this function cannot back.
+_RENDERER_PREFIXES = (
+    ("microsoft office word", "word"),
+    ("microsoft macintosh word", "word"),   # python-docx template value
+    ("wps office", "wps"),
+    ("libreoffice", "libreoffice"),
+)
+
+
+def _unknown_renderer() -> dict:
+    return {"kind": "unknown", "application": "", "app_version": None}
+
+
+def renderer_of(path: str | Path) -> dict:
+    """Which application last saved *path*, per ``docProps/app.xml``.
+
+    Returns ``{"kind": "word|wps|libreoffice|unknown", "application": str,
+    "app_version": str | None}``.  ``application`` is the text found in
+    ``<Application>`` (stripped; ``""`` when the element is empty or the part
+    is absent); ``app_version`` is ``<AppVersion>`` when present, else
+    ``None`` - WPS 12.1 does not write that element at all.
+
+    Never raises.  A missing part, an unreadable archive, a part that is not
+    well-formed XML and an empty ``<Application/>`` all answer ``unknown``:
+    this feeds a health check, and "I cannot tell" has to stay a sentence in
+    the report rather than a traceback that takes the whole report with it.
+    """
+    try:
+        with zipfile.ZipFile(str(path)) as zf:
+            raw = zf.read("docProps/app.xml")
+    except Exception:  # noqa: BLE001 - a health check must not raise
+        return _unknown_renderer()
+
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return _unknown_renderer()
+
+    application = ""
+    app_version = None
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        local = el.tag.rsplit("}", 1)[-1]
+        if local == "Application" and not application:
+            application = (el.text or "").strip()
+        elif local == "AppVersion" and app_version is None:
+            app_version = (el.text or "").strip() or None
+
+    kind = "unknown"
+    if application:
+        low = application.lower()
+        for prefix, name in _RENDERER_PREFIXES:
+            if low.startswith(prefix):
+                kind = name
+                break
+    return {"kind": kind, "application": application, "app_version": app_version}
 
 
 def write(tree: ET.ElementTree, path: str | Path) -> None:

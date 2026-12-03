@@ -15,7 +15,9 @@ r"""间距改写表的纯函数契约：`keep_spacing()` 的自洽性（P29-C �
 ## 钉的是什么
 
 「哪些正间距命令能活下来」完全由 `keep_spacing()` 的正则决定
-（scripts/math_omml.py；P35-A 起 \! 映射成与 \, 相同的细间距）。
+（scripts/math_omml.py；P35-A 起 \! 映射成与 \, 相同的细间距；P36-A 起
+`\medspace` / `\thickspace` 进表、三条 `\neg*` 与 \! 同产物 —— 后三条与 \!
+一样不列在这里，覆盖在 tests/test_spacing_aliases.py）。
 把它**改窄**（少列一条命令）或**改宽**（误伤别的命令）都不会有别的测试变红，
 所以这里两个方向各钉一遍：
 
@@ -46,6 +48,8 @@ SPACING_COMMANDS = (
     r"\,",
     r"\;",
     r"\:",
+    r"\medspace",     # P36-A：3mu，与 \, 同宽 → 1 个控制空格
+    r"\thickspace",   # P36-A：5mu，与 \; 同宽 → 1 个控制空格
     r"\ ",      # 控制空格：本身就是要改写成的目标形态
 )
 
