@@ -7,7 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- **`\!` now maps to a thin space instead of disappearing (P35-A).** The command is
+  rewritten to one control space, so the payload is byte-identical to `\,` — one NBSP,
+  ≈3.0pt at Times New Roman 12pt (two independent constructions measured 2.976pt from PDF
+  character boxes and 3.000pt from a panel build). `keep_spacing()` counts each occurrence
+  in `stats["negspace_as_thin_space"]`. The claim is deliberately narrow: the marker is
+  preserved, direction not inverted, information not lost — not that the characters are
+  pulled closer, which P34-1 / P34-1B showed is unattainable (OMML has no
+  negative-spacing primitive; Word clamps a space to zero width, and `w:spacing` inside
+  `m:ctrlPr` makes Word report the file as corrupt). `--raw-spacing` still keeps a literal
+  `\!` and does not count it.
+- **Both conversion chains agree on `\!` (P35-A).** `keep_spacing()` (OMML path) and
+  `docx_mathify._PLAIN_CMD` (plain-text degradation path) now emit the same NBSP;
+  `tests/test_negspace_entry_parity.py` pins the two entries against each other, the same
+  shape as the `\qquad` parity test.
+- **`docx_footer` reads the whole `cmap`, and `.ttc` collections open (P35-C).**
+  `_load_hmtx()` no longer walks a fixed character set: it covers every code point the font
+  maps — Times New Roman 3678, SimHei 28522, SimSun 28849, NSimSun 28849 (identical to
+  SimSun advance by advance), Microsoft YaHei 29905, against 76 in the old fixed set.
+  `.ttc` files (`simsun.ttc`, `msyh.ttc`) used to raise `TTLibFileIsCollectionError`, which
+  the old code swallowed into a `None` result — the fonts Chinese documents actually use
+  never produced metrics. They are now opened through `TTCollection`, and the face is
+  chosen by the document's `w:rFonts` family name (name IDs 1 / 4 / 16, lower-cased,
+  localised names included), falling back to face 0 and recording the choice in
+  `_HMTX_FACE_INFO`. Unmapped characters still fall back to the estimation model, and
+  `width_source` keeps its three states (`file` / `docx` / `model`). The blast radius is
+  the footer width estimate; document content is untouched.
+- **`W_BRACED` is the single home for the braced namespace (P35-B).** `docx_utils`
+  exported the bare `W`; it now also exports `W_BRACED = "{" + W + "}"`, and
+  `fix_zoom.py` / `linear_to_latex.py` alias-import it (`from docx_utils import W_BRACED as
+  W`), so not one call site changed. `tests/test_namespace_single_source.py` (12 cases)
+  pins the shape and refuses a script that re-types the literal.
+
+### Fixed
+
+- **Three `hmtx` widths the full-cmap table exposed (P35-C).** The old fixed character set
+  never reached these glyphs, so the model stood in for them: Times New Roman's em dash was
+  modelled at 0.3em and is 1.0em, Microsoft YaHei's `0` at 0.5em and is 0.5864em, SimSun's
+  space at 0.25em and is 0.5em. Footer width estimates move for documents that lean on
+  those characters.
+- **`\hspace` accuracy is now stated as a Word number (P35-D).** The ≤0.1pt claim rests on
+  `w:spacing`, which only Word honours. LibreOffice ignores it outright — −60 and −120
+  twips render the identical 3.434pt gap — and substitutes LiberationSerif-Italic for the
+  math font; WPS 12.1.0.29161 ignores it too (no-spacing case 2.977pt against Word's
+  2.976pt, i.e. only the base NBSP width agrees). `references/formula-guide.md` now says so
+  next to the claim instead of leaving it renderer-agnostic.
+
+### Breaking
+
+- **The `\!` counter key is renamed to `stats["negspace_as_thin_space"]`.** The P32-era
+  spelling is retired rather than aliased, so any caller that reads the stats dict, sums
+  the counter or asserts on the old name has to be updated. The retired spelling is
+  recorded in the git history and in `docs/reports/P35-E2-REFS-CHANGELOG.md`; it is kept
+  out of this file so a grep for the current key stays unambiguous.
+
+### Docs
+
+- **P33-5's four open probes are answered (P35-D).** (a) The widening knee tracks the point
+  size: TNR 10.5pt → −60 twips (gap 0.022pt), 12pt → −60 (−0.024pt), 14pt → −80
+  (−0.029pt); past the knee the gap locks. (b) Stacking is strictly linear — each `\,` or
+  `\!` contributes 3.000pt, so `\!\,` adds 6.000pt over the baseline (absolute gap
+  5.976pt in the 12pt panel). (c) Word 16.0 / build 16.0.20625 — these readings cover that
+  build only. (d) LibreOffice and WPS behave as recorded under Fixed. They document the
+  historical NBSP + negative-`w:spacing` mechanism; since P35-A the product no longer uses
+  negative spacing at all.
+- **`references/formula-guide.md`** states the new `\!` contract, the Word-only scope of
+  `w:spacing` and replaces the P32-C wording; `references/table-geometry.md`,
+  `references/merge-and-export.md` and `references/font-scheme.md` now import `W_BRACED` in
+  their examples instead of printing the namespace literal.
 
 ## [1.3.6] - 2026-12-03
 
@@ -101,11 +170,12 @@ Nothing yet.
   turned ``\!`` (which pulls characters closer together) into a non-breaking space
   (which pushes them apart), silently inverting the author's intent. The command is
   now deleted from the LaTeX source before conversion, and each occurrence increments
-  ``stats["negspace_dropped"]``. Positive spacing commands (``\qquad``, ``\quad``,
+  the negative-space counter in ``stats`` (renamed under [Unreleased]; the P32-era key
+  name is retired). Positive spacing commands (``\qquad``, ``\quad``,
   ``\,``, ``\;``, ``\:``, control space) are unaffected. The batch entry
-  (``docx_mathify._PLAIN_CMD``) already mapped ``\!`` to the empty string and
-  continues to do so; its comment now notes the alignment with the single-formula
-  path. ``--raw-spacing`` still suppresses this rewrite (the `\hspace` expansion is
+  (``docx_mathify._PLAIN_CMD``) dropped it the same way; since P35-A that chain lands
+  a non-breaking space instead, so the two chains agree again — see [Unreleased].
+  ``--raw-spacing`` still suppresses this rewrite (the `\hspace` expansion is
   the documented exception — see below).
 - **`MathEnvError` collapses its message to one line at construction (P33).** The
   exit-code 2 tier promises exactly one stderr line (`D-024`), but that contract was

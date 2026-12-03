@@ -58,7 +58,7 @@ base 是基底（页面设置与样式以它为准），src 整段追加。任�
 ```python
 import zipfile
 from xml.etree import ElementTree as ET
-W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+from docx_utils import W_BRACED as W  # scripts/ on sys.path; the literal has one home
 
 with zipfile.ZipFile(base) as z:
     b = ET.fromstring(z.read("word/document.xml"))

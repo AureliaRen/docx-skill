@@ -49,6 +49,8 @@
 
 违反任意一条，Word 直接报「文件可能已损坏」。
 
+下面几段代码里的 `q(tag)`、`M`、`W` 都不是要读者手抄的字面量：`q` 就是 `scripts/docx_utils.py` 的 `wtag`，带花括号的 wml URI 叫 `W_BRACED`（示例里写 `from docx_utils import W_BRACED as W`）。`tests/test_namespace_single_source.py` 钉住「脚本里不许再自己写带花括号的 wml URI」，示例跟着走就不会把旧写法抄回去。
+
 **铁律 1：`w:rPr` 内同名子元素只能留一个，先 dedupe 只留最后一个。** `rPr` 子元素是
 `xsd:sequence` 且多数 `maxOccurs=1`，重复即 schema 非法；实测 Word/WPS 打开含重复 `rFonts` 会
 直接弹修复提示。

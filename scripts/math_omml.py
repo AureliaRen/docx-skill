@@ -866,19 +866,28 @@ def apply_hspace_spacing(omml, stats: dict | None = None, queue: list[int] | Non
 def keep_spacing(latex: str, stats: dict | None = None) -> str:
     r"""间距命令会被 XSLT 丢掉（普通空格也会），改写为 ``\ ``；``\qquad`` 是两个控制空格（P30）。
 
-    P32-C：``\!``（负细间距）不再改写成控制空格 —— OMML 没有负间距原语，
-    改成 NBSP 等于把「靠拢」变成「推远」。现在直接删除并在 ``stats["negspace_dropped"]``
-    里计数。正间距命令（``\qquad`` / ``\quad`` / ``\,`` / ``\;`` / ``\:``）行为不变。
+    P35-A：``\!``（负细间距）改为**保留一个细间距标记** —— 产物与 ``\,`` 逐字节
+    相同（1 个控制空格 → 1 个 NBSP，Times New Roman 12pt 下约 3.0pt），计数键为
+    ``stats["negspace_as_thin_space"]``。
+
+    为什么不做「靠拢」：OMML 没有负间距原语，两份独立实测已证不可行 —— P34-1
+    量宽（NBSP 挂负 ``w:spacing`` 的拐点在 TNR 下约 −60 twips，再低 gap 收敛到
+    −0.024pt）与 P34-1B 五机制（``w:kern`` / MathML ``lspace`` 等，其中
+    ``m:ctrlPr`` 注入会让 Word 报**文件损坏**）。所以语义从「靠拢」改为「保留一个
+    细间距标记」：方向不反、信息不丢。``\qquad`` / ``\quad`` / ``\,`` / ``\;`` /
+    ``\:`` 这五条正间距命令行为不变。
     """
     import re
 
     def _replace(m):
         cmd = m.group(1)
         if cmd == "!":
-            # 负细间距：丢弃 + 计数（P32-C）
+            # 负细间距：映射成与 \, 相同的细间距（P35-A）
             if stats is not None:
-                stats["negspace_dropped"] = stats.get("negspace_dropped", 0) + 1
-            return ""
+                stats["negspace_as_thin_space"] = (
+                    stats.get("negspace_as_thin_space", 0) + 1
+                )
+            return "\\ "
         return "\\ " * (2 if cmd == "qquad" else 1)
 
     return re.sub(r"\\(qquad|quad|,|;|:|!)", _replace, latex)
@@ -982,15 +991,15 @@ LATEX_ONLY_COMMANDS: dict[str, str] = {
     "rule": r"去掉 \rule：公式里不画横线 —— 横线用段落边框或表格边框；分数用 \frac；要上划线用 \overline{…}",
     "hspace": (
         r"\hspace{W} 的合法写法（\hspace{1em} / \hspace*{6pt} 等正数简单尺寸）会被自动换算成 NBSP + w:spacing（精度 ≤0.1pt）；"
-        r"你这条不被识别（可能是单位写错、用了 mu、或写了负宽度）。负宽度请改用 \!（本链路会丢弃它）或直接删掉间距。"
+        r"你这条不被识别（可能是单位写错、用了 mu、或写了负宽度）。负宽度本链路不支持（OMML 没有负间距原语，P34-1/1B 已证）；要收紧就去掉那个间距。"
         r"要正间距也可以用 \qquad / \quad / \, / \; / \: / \ "),
     "hskip": (
         r"\hskip W 的正数简单形态（\hskip 1em / \hskip{6pt}）会被自动换算；"
-        r"你这条含 plus/minus 伸缩量、负宽度或单位不被支持。负宽度请改用 \! 或删除。替代：\qquad / \quad / \, / \; / \: / \ "),
-    "kern": r"\kern W 的正数简单形态（\kern 1pt / \kern{2mm}）会被自动换算；你这条含 plus/minus、负宽度或单位不被支持。负宽度请改用 \! 或删除。微调用 \, ，整档用 \quad",
+        r"你这条含 plus/minus 伸缩量、负宽度或单位不被支持。负宽度不支持，删除该间距。替代：\qquad / \quad / \, / \; / \: / \ "),
+    "kern": r"\kern W 的正数简单形态（\kern 1pt / \kern{2mm}）会被自动换算；你这条含 plus/minus、负宽度或单位不被支持。负宽度不支持，删除该间距。微调用 \, ，整档用 \quad",
     "mspace": (
         r"去掉 \mspace：它是 MathML 风格的间距写法（\mspace{1mu}），本链路只认 LaTeX 那一族；"
-        r"改用 \qquad（2em）/ \quad / \, / \; / \: / \ 控制空格（\! 负细间距会被丢弃）"),
+        r"改用 \qquad（2em）/ \quad / \, / \; / \: / \ 控制空格（\! 与 \, 同宽，保留一个细间距）"),
     "enspace": r"\enspace 会被自动换算为 0.5em 的 NBSP + w:spacing；如果你看到这条消息说明预改写未能识别（请联系维护者）。替代：\,（3/18em）/ \: / \quad",
     "multicolumn": r"去掉 \multicolumn{}：单元格合并用 docx_edit 的 merge_cells",
     # —— 盒子：OMML 无对应结构 ——
@@ -1513,7 +1522,7 @@ def assert_legal(omml, latex: str) -> None:
                     "\\def / \\newcommand」同样落成空公式。"
                     "怎么做：把公式补全再转；要间距就用 \\qquad（2em）/ \\quad（1em）"
                     "/ \\,（3/18em）/ \\; / \\: / \\ （控制空格）—— 这六个正间距是本链路"
-                    "能保留的间距（\\! 负细间距会被丢弃）；要横线用段落边框或表格边框；\\def / \\newcommand "
+                    "能保留的间距（\\! 与 \\, 同宽，保留一个细间距）；要横线用段落边框或表格边框；\\def / \\newcommand "
                     "要么删掉，要么确保后面真的引用了它。"
                 )
 

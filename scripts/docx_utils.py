@@ -6,6 +6,11 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+# Element qualified-name form ({uri}tag) of the *same* namespace: ``W``
+# above stays the bare URI (it feeds ``wtag`` and the xmlns registration);
+# this is the braced spelling, so both live here and no script re-types
+# either one.
+W_BRACED = "{" + W + "}"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
