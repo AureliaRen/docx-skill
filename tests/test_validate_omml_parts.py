@@ -50,6 +50,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from docx import Document  # noqa: E402
+from _helpers import clean_issues  # noqa: E402
 
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -211,7 +212,8 @@ def test_clean_header_and_footer_report_nothing(tmp_path):
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stderr == ""
     rep = json.loads(proc.stdout)
-    assert rep == {"ok": True, "issues": []}, rep
+    assert rep["ok"] is True, rep
+    assert clean_issues(rep) == [], rep
     for code in CODES:
         assert code not in proc.stdout, f"干净文档不该出现 {code}"
 
@@ -244,7 +246,8 @@ def test_document_without_any_auxiliary_part(tmp_path):
     proc = run_validate(src)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
-    assert rep == {"ok": True, "issues": []}, rep
+    assert rep["ok"] is True, rep
+    assert clean_issues(rep) == [], rep
 
 
 # ===========================================================================
@@ -338,7 +341,7 @@ def test_cli_exit_code_stays_zero(tmp_path, label, part):
     assert proc.stderr == "", "warning 不该往 stderr 写东西"
     rep = json.loads(proc.stdout)
     assert rep["ok"] is True
-    assert [i["code"] for i in rep["issues"]] == [RESIDUE]
+    assert [i["code"] for i in clean_issues(rep)] == [RESIDUE]
 
 
 # ===========================================================================

@@ -65,7 +65,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallbacks
 
 from docx_read import InputError, _check_input  # noqa: E402
-from docx_utils import W, wtag, XML_SPACE, regw  # noqa: E402
+from docx_utils import W, finalize_output, wtag, XML_SPACE, regw  # noqa: E402
 
 _RPR_MAP = {"rFonts":"font","b":"bold","bCs":"boldCs","i":"italic","iCs":"italicCs",
             "u":"underline","color":"color","sz":"size","szCs":"sizeCs",
@@ -472,6 +472,7 @@ def _apply_existing(tpl: dict, docx: Path, fix_formulas: bool = False) -> None:
                 print(f"  fix_formulas: repaired {n} run(s)")
         blobs["word/document.xml"] = _tree_to_bytes(tree)
     _write_blobs(docx, names, blobs)
+    finalize_output(docx)
 
 
 def _patch_styles(root: ET.Element, tpl: dict) -> None:
@@ -644,6 +645,7 @@ def _fill(template: Path, values_path: Path, output: Path, strict: bool = False)
     remaining = sorted({m for para in iter_all_paragraphs(doc)
                         for m in TOKEN_RE.findall(para.text)})
     doc.save(str(output))
+    finalize_output(output)
     return {"ok": not (strict and remaining), "output": str(output),
             "filled": filled, "unfilled_tokens": remaining}
 
@@ -818,6 +820,10 @@ def main(argv=None):
                         _write_blobs(out_path, names, blobs)
                 if args.omml_formulas:
                     omml_code = _convert_formulas(out_path)
+                # Last write wins: the node builder above is a separate
+                # process, so its output still carries the template
+                # fingerprints even when nothing else touched the file.
+                finalize_output(out_path)
                 print(f"Created → {out_path}")
             finally:
                 Path(spath).unlink(missing_ok=True)

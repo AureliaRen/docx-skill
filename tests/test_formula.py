@@ -39,6 +39,7 @@ sys.path.insert(0, str(SCRIPTS))
 import linear_to_latex as L  # noqa: E402
 import math_omml  # noqa: E402
 import fix_phasor_dot  # noqa: E402
+from docx_utils import metadata_fingerprints  # noqa: E402
 
 # `_smoke` 基线在合并仓的**上一层**（docx-skill-build\_smoke\），不是
 # docx-merged\_smoke\。本地版原按 `SKILL.parent / "_smoke"` 算（SKILL 是本地
@@ -909,3 +910,27 @@ def test_mathify_valid_document_dry_run_still_works(tmp_path: Path):
     assert out.startswith("段落 ")
     assert "备份" not in out, "--dry-run 不许出现备份回显"
     assert not (tmp_path / "in.bak.docx").exists()
+
+
+# --------------------------------------------------------------------------
+# P37-D：docx_mathify 落盘后自带干净元数据
+# --------------------------------------------------------------------------
+def test_mathify_output_carries_no_metadata_fingerprints(tmp_path):
+    """真 CLI 端到端：`-o` 写出后 markers 为空。
+
+    刻意不依赖 latex2mathml / MML2OMML.XSL：没有公式的文档同样会走 `doc.save()`
+    那一支，而本条要钉的是**落盘之后的收尾**，不是转换结果。
+    """
+    from docx import Document
+
+    src = tmp_path / "plain.docx"
+    out = tmp_path / "plain_out.docx"
+    doc = Document()
+    doc.add_paragraph("no formula here")
+    doc.save(str(src))
+
+    proc = run_cli("docx_mathify.py", src, "-o", out)
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    assert out.is_file()
+
+    assert metadata_fingerprints(out)["markers"] == []

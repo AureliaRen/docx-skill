@@ -64,7 +64,7 @@ from lxml import etree  # noqa: E402
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input` /
 # `_open_document`），这里只 import，不复制判定 —— 与 `docx_edit.py` 同形。
 from docx_read import InputError, _check_input, _open_document  # noqa: E402
-from docx_utils import W, wtag as q  # noqa: E402
+from docx_utils import W, finalize_output, wtag as q  # noqa: E402
 
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PR = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -294,6 +294,10 @@ def main(base_path: str, src_path: str, out_path: str) -> None:
         for n in bb:
             if n not in bn:
                 zout.writestr(n, bb[n])
+
+    # The merged package keeps the *base* document's core.xml / app.xml, so
+    # python-docx fingerprints survive the merge unless they are scrubbed here.
+    finalize_output(out_path)
 
     print(f"输出: {out_path}")
 

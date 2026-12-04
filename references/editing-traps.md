@@ -1,16 +1,16 @@
-# Editing traps: six things that fail silently
+# Editing traps: seven things that fail silently
 
 Every trap here has the same shape: the script exits `0`, stdout says `{"ok":
 true}`, stderr is empty — and the document that comes out is wrong in a way only
 a human opening it in Word will notice. That is what makes them expensive.
 
-The rule that follows from all six: **`exit 0` is not evidence that the edit
+The rule that follows from all seven: **`exit 0` is not evidence that the edit
 did what you meant it to do.** Read the output document back before you hand it
 over.
 
-Two of the six are fixed in the scripts (a warning or an error now fires). The
-other four are not fixable in a library — they are mistakes in how a caller uses
-it, so the fix lives here.
+Three of the seven are fixed in the scripts (a warning or an error now fires).
+The other four are not fixable in a library — they are mistakes in how a caller
+uses it, so the fix lives here.
 
 ---
 
@@ -294,12 +294,61 @@ back to the source.
 
 ---
 
+## 7. The package still names the writer that made it
+
+### What happens
+
+Nothing in the document looks wrong. Open it, read it, print it — every word is
+where you put it, `docx_validate` returns `{"ok": true}`, exit code 0. The
+signature is in `docProps/` and in one structural part: `creator` =
+`python-docx`, `Application` = `Microsoft Macintosh Word`, both timestamps
+`2013-12-23T23:15:00Z`, `Words` / `Characters` / `Paragraphs` = `0`
+next to a full page of text, a 438 KB `word/stylesWithEffects.xml` that Word 16
+never writes, and `<w:zoom w:val="bestFit"/>`.
+
+Why it matters beyond tidiness: the file is supposed to say who wrote it and
+when. A `0` under `Words` is not "unknown", it is a claim that the document
+is empty — and a reviewer comparing two submissions, or a journal's metadata
+pass, reads exactly those fields.
+
+### What the scripts do now
+
+`docx_utils.finalize_output()` runs after every save, so a file produced by
+this toolkit arrives without the metadata family, and `docx_create`'s output
+also has the structural parts removed (17 parts / 827,420 B → 13 / 387,858 B on
+the P37-C sample, untouched parts byte-identical). `docx_validate` emits a
+`metadata-fingerprint` **warning** — it does not fail the file, because nothing
+about the metadata changes how it renders.
+
+### What you have to do
+
+Read the warning instead of the exit code. A `metadata-fingerprint` warning on
+a file this toolkit produced means one of two things, and both are worth a
+look: the document came from somewhere else (a template, a colleague, an older
+run), or `DOCX_META_SCRUB=off` was set. For a file you inherited, either
+
+```python
+from docx_utils import finalize_output
+finalize_output('inherited.docx')          # metadata only, in place
+```
+
+or re-save it once through Word / WPS, which rewrites `core.xml` and
+`app.xml` wholesale. Renaming the file removes none of this. And if the
+document is a deliverable that third parties will inspect, the structural pass
+(`detemplate=True`) is what removes the parts a Word 16 package never
+contains — do not run it on a document whose rsid history or `customXml` store
+somebody still needs: it remaps the first and keeps the second, reporting
+`custom-xml-kept:data` when a bibliography store is in use.
+
+---
+
 ## Checklist before you hand a document over
 
 1. `python scripts/docx_read.py out.docx --runs` — did the runs and their
    formatting survive where you meant them to?
-2. `python scripts/docx_validate.py out.docx` — exit `0`, and specifically no
-   `empty-drawing` issue.
+2. `python scripts/docx_validate.py out.docx` — exit `0`, no `empty-drawing`
+   issue, and no `metadata-fingerprint` warning (that warning means the file did
+   not come from this toolkit, or `DOCX_META_SCRUB` was off — see trap 7).
 3. Open it once in Word or WPS. A file that passes both checks can still look
    wrong (column widths, page breaks), and only the renderer can tell you.
 4. For a template fill: diff the run inventory before and after, not just the

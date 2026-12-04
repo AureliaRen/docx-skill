@@ -129,3 +129,20 @@ def one_error_line(stderr: str | bytes) -> str:
         f"expected one line on stderr, got {len(lines)}: {stderr}"
     )
     return lines[0]
+
+
+METADATA_FINGERPRINT = "metadata-fingerprint"
+
+
+def clean_issues(rep: dict) -> list:
+    """``rep["issues"]`` minus the P37-D ``metadata-fingerprint`` warning.
+
+    The suite's fixtures are written by python-docx, and the ``_smoke`` corpus
+    is this chain's own output, so every one of them carries the template
+    fingerprints and now earns that one (honest) warning.  Tests that pin "no
+    *other* finding on this document" filter it out rather than scrubbing each
+    fixture: scrubbing would change the starting point those tests were built
+    on, and the warning has its own tests - ``test_docx_validate.py`` section 5
+    and ``test_renderer_of.py`` section 4.
+    """
+    return [i for i in rep["issues"] if i["code"] != METADATA_FINGERPRINT]
