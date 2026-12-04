@@ -32,7 +32,7 @@ import json
 import sys
 
 from docx_common import iter_part_roots
-from docx_utils import W, wtag as q
+from docx_utils import W, finalize_output, wtag as q
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input` /
 # `_open_document`），这里只 import，不复制判定 —— 与 `docx_edit.py` 同形。
 from docx_read import InputError, _check_input, _open_document
@@ -144,6 +144,7 @@ def main() -> int:
         return 1
     out = args.output or args.path
     doc.save(out)
+    finalize_output(out)
     print(json.dumps({"ok": True, "output": out, "resolved": n,
                       "action": "accept" if accept else "reject"},
                      ensure_ascii=False))

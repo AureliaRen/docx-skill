@@ -43,7 +43,7 @@ from pathlib import Path
 
 import pytest
 
-from _helpers import rewrite_part, run_cli  # noqa: E402
+from _helpers import clean_issues, rewrite_part, run_cli  # noqa: E402
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPTS = SKILL / "scripts"
@@ -202,7 +202,9 @@ def test_vert_align_normal_is_reported_as_clean(base_docx, tmp_path):
     assert proc.returncode == 0, proc.stdout
     assert rep["ok"] is True
     # 连 warning 都不该有：Word 存盘时自己会丢掉这个元素，没有任何内容损失。
-    assert rep["issues"] == [], rep["issues"]
+    # 唯一例外是 P37-D 的 ``metadata-fingerprint``（fixture 出自 _smoke，天生带
+    # 模板指纹），它不是本条所钉检查的产出。
+    assert clean_issues(rep) == [], rep["issues"]
     assert enum_issues(rep) == []
 
 
@@ -502,6 +504,9 @@ def test_unreadable_part_is_skipped_not_fatal(base_docx, tmp_path):
 
 
 def test_report_shape_is_unchanged_for_healthy_doc(base_docx):
-    """健康文档的报告形状不变：``{"ok": true, "issues": []}``。"""
+    """健康文档的报告形状不变：键只有 ``ok`` / ``issues``，且 issues 里没有
+    本文件所钉的枚举类问题（P37-D 的 ``metadata-fingerprint`` 另算，见下）。"""
     rep = report_of(run_cli("docx_validate.py", base_docx, text=True))
-    assert rep == {"ok": True, "issues": []}
+    assert set(rep) == {"ok", "issues"}
+    assert rep["ok"] is True
+    assert clean_issues(rep) == []

@@ -27,6 +27,7 @@ from _helpers import read_json, run_cli
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+from docx_utils import metadata_fingerprints, structure_fingerprints  # noqa: E402
 
 from fix_zoom import fix_docx, fix_settings_xml  # noqa: E402
 
@@ -174,3 +175,81 @@ def test_docx_create_keeps_exit_0_when_fix_zoom_succeeds(tmp_path, monkeypatch):
                         ["docx_create.py", str(spec), str(out)])
 
     assert docx_create.main() == 0
+
+
+# --------------------------------------------------------------------------
+# P37-D：docx_create 的产物自带干净元数据（不靠调用方补一步）
+# --------------------------------------------------------------------------
+def test_docx_create_output_carries_no_metadata_fingerprints(tmp_path):
+    """真 CLI 端到端：doc.save → fix_zoom → finalize，跑完 markers 必须为空。
+
+    `fix_zoom` 重打 zip 会保留 part 字节，所以顺序写反（先 finalize 后 fix_zoom）
+    也不会立刻红 —— 它只是白洗一次。这里钉的是**结果**，顺序由代码位置保证。
+    """
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(SPEC), encoding="utf-8")
+    out = tmp_path / "out.docx"
+
+    assert _run_create(tmp_path, spec, out).returncode == 0
+
+    assert metadata_fingerprints(out)["markers"] == []
+
+
+def test_docx_create_keeps_the_fingerprints_when_the_scrub_is_off(tmp_path):
+    """DOCX_META_SCRUB=off 走一遍，指纹应当原样留着 —— 开关真的有效。
+
+    这条是正向用例的对照组：只断言「擦了之后为空」时，一个永远什么都不做的
+    finalize 也能通过。
+    """
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(SPEC), encoding="utf-8")
+    out = tmp_path / "out_off.docx"
+
+    proc = run_cli("docx_create.py", str(spec), str(out), text=True,
+                   extra_env={"DOCX_META_SCRUB": "off"})
+    assert proc.returncode == 0, proc.stderr
+
+    markers = metadata_fingerprints(out)["markers"]
+    assert "creator-python-docx" in markers
+    assert "app-mac-word" in markers
+
+
+# --------------------------------------------------------------------------
+# P37-E：docx_create 是唯一做结构去模板化的写入者
+# --------------------------------------------------------------------------
+# 结构指纹（stylesWithEffects / customXml / 模板 rsid / <w:zoom w:val="bestFit"/>）
+# 只有「这份文档是我刚造出来的」才敢删：编辑类 CLI 动的是别人正在用的文件，删 part
+# 是另一个量级的决定。所以 detemplate 只挂在 docx_create 上，这里钉两个方向。
+def test_docx_create_output_carries_no_structure_fingerprints(tmp_path):
+    """真 CLI 端到端：save → fix_zoom → finalize(detemplate=True)。"""
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(SPEC), encoding="utf-8")
+    out = tmp_path / "out.docx"
+
+    assert _run_create(tmp_path, spec, out).returncode == 0
+
+    rep = structure_fingerprints(out)
+    assert rep["markers"] == []
+    assert rep["styles_with_effects"] is False
+    assert rep["custom_xml_parts"] == []
+    # fix_zoom 补过 w:percent 之后，归一化必须做到 Word 16 的写法：
+    # 只剩 percent，没有 w:val="bestFit"（那个组合没有任何 Word 会写）
+    with zipfile.ZipFile(str(out)) as zf:
+        settings = zf.read("word/settings.xml").decode("utf-8")
+    assert '<w:zoom w:percent="100"/>' in settings
+    assert "bestFit" not in settings
+
+
+def test_docx_create_keeps_the_structure_when_detemplate_is_off(tmp_path):
+    """DOCX_DETEMPLATE=off 的对照组：指纹原样留着，而元数据仍然擦干净。"""
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(SPEC), encoding="utf-8")
+    out = tmp_path / "out_keep.docx"
+
+    proc = run_cli("docx_create.py", str(spec), str(out), text=True,
+                   extra_env={"DOCX_DETEMPLATE": "off"})
+    assert proc.returncode == 0, proc.stderr
+
+    assert structure_fingerprints(out)["markers"] == [
+        "styles-with-effects", "custom-xml", "template-rsid", "zoom-bestfit"]
+    assert metadata_fingerprints(out)["markers"] == []

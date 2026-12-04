@@ -44,7 +44,8 @@ if str(SCRIPTS) not in sys.path:
 
 from docx import Document  # noqa: E402
 
-from _helpers import make_png, one_error_line, rewrite_part, run_cli  # noqa: E402
+from _helpers import (clean_issues, make_png, one_error_line, rewrite_part,
+                      run_cli)  # noqa: E402
 
 SMOKE = SKILL.parent / "_smoke"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -131,7 +132,7 @@ def test_empty_drawing_inside_alternate_content_is_still_caught(tmp_path: Path):
     proc = run_cli("docx_validate.py", src, text=True)
     rep = json.loads(proc.stdout)
     assert proc.returncode == 1
-    assert [i["code"] for i in rep["issues"]] == ["empty-drawing"], rep
+    assert [i["code"] for i in clean_issues(rep)] == ["empty-drawing"], rep
 
 
 # ===========================================================================
@@ -162,8 +163,9 @@ def test_table_inside_run_is_invalid_nesting(tmp_path: Path):
     proc = run_cli("docx_validate.py", src, text=True)
     rep = json.loads(proc.stdout)
     assert proc.returncode == 1
-    assert [i["code"] for i in rep["issues"]] == ["invalid-nesting"]
-    assert "<w:tbl>" in rep["issues"][0]["detail"]
+    issues = clean_issues(rep)
+    assert [i["code"] for i in issues] == ["invalid-nesting"]
+    assert "<w:tbl>" in issues[0]["detail"]
 
 
 # ===========================================================================
@@ -179,7 +181,8 @@ def test_real_picture_document_has_no_issues(tmp_path: Path):
     proc = run_cli("docx_validate.py", src, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
-    assert rep == {"ok": True, "issues": []}
+    assert rep["ok"] is True
+    assert clean_issues(rep) == []
 
 
 def test_anchored_drawing_is_not_empty(tmp_path: Path):
@@ -193,16 +196,22 @@ def test_anchored_drawing_is_not_empty(tmp_path: Path):
         '<w:p><w:r><w:drawing><wp:anchor/></w:drawing></w:r></w:p>')
     proc = run_cli("docx_validate.py", src, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stdout)
-    assert json.loads(proc.stdout)["issues"] == []
+    assert clean_issues(json.loads(proc.stdout)) == []
 
 
 @pytest.mark.parametrize("name", ["in.docx", "out.docx", "out_tnr.docx"])
 def test_smoke_fixtures_stay_completely_clean(name):
-    """仓内真实 fixture（只读）→ issues **空**，与改动前逐字节一致。
+    """仓内真实 fixture（只读）→ 除了元数据指纹，issue 为空。
 
     P13-B 的硬约束：「加检查绝不能把正常文档判坏」。这三份是真实产出的
-    docx（公式 / 字体 / 版式都在里面），改动前后 ``docx_validate`` 的输出都是
-    ``{"ok": true, "issues": []}`` —— 本用例就是那条不变量的常驻护栏。
+    docx（公式 / 字体 / 版式都在里面），``docx_validate`` 对它们仍然 ``ok:true``
+    + exit 0 —— 本用例就是那条不变量的常驻护栏。
+
+    P37-D 之后它们各自多一条 ``metadata-fingerprint``：这三份**就是**本链用
+    python-docx 写出来的，模板指纹（creator / Mac word / 2013 时间戳 / 缩略图）
+    全在，所以那条 warning 是**真发现**而不是误报。fixture 是只读的（
+    ``remote-baseline``/``_smoke`` 不许动），因此这里按代码滤掉它 —— 用
+    ``clean_issues`` 而不是放宽成「有没有 error」，其余任何一条仍然立刻红。
     """
     src = SMOKE / name
     if not src.exists():  # pragma: no cover - 装机副本没有 _smoke 父目录
@@ -210,7 +219,9 @@ def test_smoke_fixtures_stay_completely_clean(name):
     proc = run_cli("docx_validate.py", src, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
     assert proc.stderr == ""
-    assert json.loads(proc.stdout) == {"ok": True, "issues": []}
+    rep = json.loads(proc.stdout)
+    assert rep["ok"] is True
+    assert clean_issues(rep) == [], rep["issues"]
 
 
 # ===========================================================================
@@ -351,7 +362,8 @@ def test_two_rels_files_do_not_collide(tmp_path: Path, seed: str):
     )
     assert proc.returncode == 0, (seed, proc.returncode, proc.stderr, proc.stdout)
     rep = json.loads(proc.stdout)
-    assert rep == {"ok": True, "issues": []}, (seed, rep)
+    assert rep["ok"] is True, (seed, rep)
+    assert clean_issues(rep) == [], (seed, rep)
 
 
 def test_a_header_rels_still_resolves_its_own_targets(tmp_path: Path):
@@ -388,4 +400,6 @@ def test_a_header_rels_still_resolves_its_own_targets(tmp_path: Path):
 
     proc = run_cli("docx_validate.py", target, text=True)
     assert proc.returncode == 0, (proc.returncode, proc.stderr, proc.stdout)
-    assert json.loads(proc.stdout) == {"ok": True, "issues": []}
+    rep = json.loads(proc.stdout)
+    assert rep["ok"] is True
+    assert clean_issues(rep) == [], rep["issues"]

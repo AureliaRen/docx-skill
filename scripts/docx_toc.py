@@ -52,6 +52,7 @@ import docx_read
 # imports the very same three names; both halves live in ``scripts/``, which
 # ``_bootstrap`` already put on ``sys.path``.
 from docx_read import InputError, _check_input, _open_document
+from docx_utils import finalize_output
 
 # Word's built-in TOC line styles are ``toc 1`` … ``toc 9``; their style ids are
 # ``TOC1`` … ``TOC9``.  python-docx knows neither (the default template keeps
@@ -969,6 +970,7 @@ def main(argv=None) -> int:
         return 2
     if not args.dry_run:
         doc.save(args.output or args.docx)
+        finalize_output(args.output or args.docx)
     report["output"] = None if args.dry_run else (args.output or args.docx)
     report["dry_run"] = bool(args.dry_run)
     print(json.dumps(report, ensure_ascii=False))

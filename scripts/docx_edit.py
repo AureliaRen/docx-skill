@@ -50,7 +50,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from docx_common import iter_all_paragraphs, replace_in_paragraph
-from docx_utils import W
+from docx_utils import W, finalize_output
 
 # Input validation is **not** reimplemented here. `docx_read` owns the single
 # definition (`InputError` / `_check_input` / `_open_document`) so the two CLIs
@@ -1102,6 +1102,7 @@ def main() -> int:
     if result.get("changed", True) \
             or os.path.abspath(out) != os.path.abspath(args.path):
         doc.save(out)
+        finalize_output(out)
     result.update({"ok": True, "output": out})
     print(json.dumps(result, ensure_ascii=False))
     return 0

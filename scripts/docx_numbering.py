@@ -46,7 +46,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from docx_read import InputError, _check_input, _open_document
-from docx_utils import insert_ordered
+from docx_utils import finalize_output, insert_ordered
 
 # Formats Word accepts for <w:numFmt w:val="...">.
 VALID_FMT = {
@@ -460,6 +460,7 @@ def main() -> int:
     if args.cmd != "list":
         out = args.output or args.path
         doc.save(out)
+        finalize_output(out)
         result.update({"output": out})
     print(json.dumps(result, ensure_ascii=False))
     return 0

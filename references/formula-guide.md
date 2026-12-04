@@ -925,7 +925,7 @@ Unicode space character as a separator. `a`+NBSP+`\zzz`+NBSP+`b` therefore yield
 token that starts with `C:` and never matches.
 
 The same shape test is used in `docx_validate.py` (`LATEX_RESIDUE_RE`,
-`scripts/docx_validate.py:985` — `omml_latex_residue`) and in `math_omml.find_latex_residue`
+`scripts/docx_validate.py:1030` — `omml_latex_residue`) and in `math_omml.find_latex_residue`
 (`find_latex_residue`, `scripts/math_omml.py:1320`), so a document is judged by the same rule before and
 after it is written. What differs is the consequence, not the test.
 
@@ -1108,7 +1108,7 @@ adjustment is simply absent. Do not carry `≤0.1pt` onto either renderer.
 ### Which entry point the name list defends
 
 `\label`, `\eqref` and `\ref` are removed before analysis in the whole-document
-chain: `_mark_commands` (`scripts/docx_mathify.py:525`) runs ahead of `_analyze`
+chain: `_mark_commands` (`scripts/docx_mathify.py:526`) runs ahead of `_analyze`
 and turns them into numbering atoms, so they never reach `latex_to_omml_lxml`.
 On that path the guard is neither reached nor needed. The single-formula entry
 points — `insert_formula`, and a `latex` block in `docx_create` — have no such
@@ -1120,7 +1120,7 @@ numbering segment or `\tag`; cross-references belong to `docx_crossref`.
 
 `docx_validate` reports the same shape as a `warning` issue and never changes `ok`
 or the exit code, because "this document already shipped residue" is not "this
-run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:956`), across document,
+run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:1001`), across document,
 headers, footers, footnotes and endnotes — a backslash in `<w:t>` is legitimate body
 text — and a clean document does not grow the key at all. Measured issue:
 

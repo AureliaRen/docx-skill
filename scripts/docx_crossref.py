@@ -101,7 +101,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from docx_read import InputError, _check_input, _open_document
-from docx_utils import PPR_ORDER, insert_ordered, is_cjk, next_bm_id
+from docx_utils import (PPR_ORDER, finalize_output, insert_ordered, is_cjk,
+                        next_bm_id)
 
 XMLSPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
@@ -1585,6 +1586,7 @@ def main() -> int:
     if args.cmd != "list":
         out = args.output or args.path
         doc.save(out)
+        finalize_output(out)
         result["output"] = out
     print(json.dumps(result, ensure_ascii=False))
     return 0

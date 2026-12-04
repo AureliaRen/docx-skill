@@ -68,7 +68,7 @@ from docx_read import InputError, _check_input  # noqa: E402
 # D-008: reuse the remote root-element repair so the bare-zipfile output gets
 # the same full xmlns declaration set + rewritten mc:Ignorable that
 # docx_utils.write() applies automatically to every part it serializes.
-from docx_utils import W, M, fix_root_any, wtag as q  # noqa: E402
+from docx_utils import W, M, finalize_output, fix_root_any, wtag as q  # noqa: E402
 
 
 # ---- 铁律 1：rPr 内同名子元素只留最后一个 ----
@@ -245,6 +245,7 @@ def main() -> int:
 
     for p in paths:
         _fix_docx(p, threshold_half_pt)
+        finalize_output(p)
     return 0
 
 

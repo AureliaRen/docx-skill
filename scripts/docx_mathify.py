@@ -79,6 +79,7 @@ import linear_to_latex as L
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input` /
 # `_open_document`），这里只 import，不复制判定 —— 与 `docx_edit.py` 同形。
 from docx_read import InputError, _check_input, _open_document
+from docx_utils import finalize_output
 from math_omml import latex_to_omml_lxml, failure_error_text, failure_message_text
 from fix_phasor_dot import fix_phasor_dots
 
@@ -1237,6 +1238,7 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
     if not dry_run and out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
         doc.save(str(out))
+        finalize_output(out)
 
     if report is not None:
         # dry-run 时 rebuild 不跑，`stats['plain_no_layout']` 还是 0；但报告要能预览

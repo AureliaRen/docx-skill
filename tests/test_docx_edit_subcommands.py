@@ -57,6 +57,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 from docx import Document  # noqa: E402
 from docx.enum.text import WD_BREAK  # noqa: E402
+from docx_utils import metadata_fingerprints  # noqa: E402
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -1650,3 +1651,36 @@ def test_valid_document_still_round_trips_after_the_guard(tmp_path: Path):
     assert res["replacements"] == 1
     assert res["ok"] is True
     assert [p.text for p in Document(str(out)).paragraphs] == ["ALPHA", "beta"]
+
+
+# ---------------------------------------------------------------- P37-D
+def test_edit_output_carries_no_metadata_fingerprints(tmp_path: Path):
+    """真 CLI 端到端：docx_edit 改完的产物 markers 为空（finalize 跟在 save 后）。"""
+    src = save(tmp_path, "meta_src.docx", ["hello world"])
+    out = tmp_path / "meta_out.docx"
+
+    payload(run_edit("replace", src, "--find", "hello", "--replace", "HI",
+                     "-o", out))
+
+    assert metadata_fingerprints(out)["markers"] == []
+
+
+def test_edit_in_place_rerun_stays_byte_identical_and_scrubbed(tmp_path: Path):
+    """无操作分支既不许写盘，也不许把第一遍擦掉的指纹带回来。
+
+    `finalize_output` 只挂在 `doc.save()` 那一支里（"changed" 为假且就地时不
+    进），所以第二遍跑完 SHA256 与 mtime 都必须一字不差 —— 与
+    test_page_numbers_in_place_rerun_writes_nothing_at_all 同一条契约，这里再加
+    一条：擦干净的结果也不会被这次重跑悄悄恢复。
+    """
+    src = save(tmp_path, "meta_noop.docx", ["body text"])
+    payload(run_edit("page-numbers", src))
+    first_sha, first_mtime = sha256(src), src.stat().st_mtime_ns
+    assert metadata_fingerprints(src)["markers"] == []
+
+    res = payload(run_edit("page-numbers", src))
+
+    assert res["changed"] is False
+    assert sha256(src) == first_sha
+    assert src.stat().st_mtime_ns == first_mtime
+    assert metadata_fingerprints(src)["markers"] == []

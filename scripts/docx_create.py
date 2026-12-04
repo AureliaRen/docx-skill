@@ -192,7 +192,8 @@ from docx_section import (
 )
 from docx_crossref import check_crossref_anchors, successors
 from docx_common import ALIGNMENTS as _ALIGNMENTS
-from docx_utils import PPR_ORDER, next_bm_id, insert_ordered
+from docx_utils import (PPR_ORDER, finalize_output, insert_ordered,
+                        next_bm_id)
 
 # Keys every paragraph-producing block understands.
 PARA_FORMAT_KEYS = (
@@ -2168,6 +2169,19 @@ def main() -> int:
         zoom_code = fix_docx(Path(args.output))
     if zoom_code:
         return zoom_code
+    # Metadata last: doc.save wrote python-docx's template fingerprints and
+    # fix_docx just rewrote the package around them.  Scrubbing before either
+    # step would be undone by the next zip rewrite (the parts themselves are
+    # preserved, but the attempt would be wasted), so the order is
+    # save -> fix_zoom -> finalize.
+    #
+    # detemplate=True is the one place the *structural* fingerprints are
+    # removed as well (stylesWithEffects, the customXml store, the template
+    # rsids, <w:zoom w:val="bestFit"/>).  It belongs here and nowhere else: a
+    # document this script just built has no author yet, while the editing CLIs
+    # operate on files somebody is already working on.  DOCX_DETEMPLATE=off
+    # turns it back off without touching the metadata pass.
+    finalize_output(args.output, detemplate=True)
     # ``ok`` is false when a formula failed even though a file *was* written, so
     # ``output`` — not ``ok`` alone — is what tells a caller the deliverable
     # exists.  Same contract as the dangling-cross-reference refusal (exit 1).

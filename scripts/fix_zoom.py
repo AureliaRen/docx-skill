@@ -52,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallbacks
 
-from docx_utils import W_BRACED as W  # noqa: E402 - after the bootstrap block
+from docx_utils import W_BRACED as W, finalize_output  # noqa: E402 - after the bootstrap block
 
 # <w:zoom ...> in either self-closing or paired form.
 # NOTE: matches attribute-bearing tags too — a bare r"<w:zoom\s*/>" silently
@@ -110,6 +110,7 @@ def fix_docx(src: Path, dst: Path | None = None, percent: int = 100) -> int:
         print("zoom element already valid — nothing to do")
         if dst != src:
             shutil.copyfile(src, dst)
+            finalize_output(dst)
         return 0
 
     blobs["word/settings.xml"] = patched.encode("utf-8")
@@ -120,6 +121,7 @@ def fix_docx(src: Path, dst: Path | None = None, percent: int = 100) -> int:
             info = infos[name]
             zout.writestr(info, blobs[name])
     tmp.replace(dst)
+    finalize_output(dst)
     print(f'patched {touched} <w:zoom> element(s) with w:percent="{percent}" -> {dst}')
     return 0
 

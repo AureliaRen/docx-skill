@@ -80,6 +80,18 @@ Checks (health-check tier, NOT full XSD schema validation):
     note is advice, not a verdict).  A missing or empty ``<Application>``
     answers ``unknown`` and reports nothing at all.
 
+  - **the writer's metadata fingerprints**: ``docProps/core.xml`` and
+    ``docProps/app.xml`` still holding what python-docx's template ships
+    (creator ``python-docx``, a ``python-docx`` description, ``Microsoft
+    Macintosh Word`` / ``AppVersion 14.``, the 2013 template timestamps, the
+    template thumbnail, an empty ``<dc:title/>``).  Reported as
+    ``metadata-fingerprint`` (**warning**) listing every marker found: the
+    document opens and renders identically, the fingerprint only tells a
+    reader which generator produced it, so this must not move ``ok`` or the
+    exit code - same tier as ``renderer-not-word`` above.  A package whose
+    metadata cannot be read (not a zip, missing parts) reports nothing here;
+    the errors above already cover it, and two issues for one cause is noise.
+
 ``word/document.xml`` (and ``word/styles.xml``) failing to parse is reported as
 one ``bad-document-xml`` / ``bad-styles-xml`` issue instead of a traceback: the
 package is a real .docx, so it is a document problem (exit 1, JSON on stdout),
@@ -124,7 +136,7 @@ from lxml import etree
 # 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input`），
 # 这里只 import、不复制判定 —— 与 `docx_edit.py` / `docx_mathify.py` 同形。
 from docx_read import InputError, _check_input
-from docx_utils import LATEX_RESIDUE_RE, W, renderer_of
+from docx_utils import LATEX_RESIDUE_RE, W, metadata_fingerprints, renderer_of
 
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PR = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -600,6 +612,24 @@ def _renderer_detail(renderer: dict) -> str:
             f"again before delivery.")
 
 
+def _metadata_detail(report: dict) -> str:
+    """The ``metadata-fingerprint`` sentence: which markers, why, and the fix.
+
+    Every marker is listed in its fixed order rather than counted, because the
+    reader's next question is always "which ones" - a count sends them back to
+    the source to find out, and each family has a different cause (template
+    identity vs. timestamps vs. the thumbnail).  The advice names the two
+    repairs that actually work: this skill's own ``scrub_metadata()``, or a
+    re-save through Word/WPS, both of which rewrite core.xml and app.xml
+    wholesale.  Renaming the file does not remove any of them.
+    """
+    return ("docProps/core.xml and docProps/app.xml still carry the writer's "
+            "template fingerprints (" + ", ".join(report["markers"]) + "), so "
+            "the package advertises the generator that built it instead of its "
+            "author. Run docx_utils.scrub_metadata() or re-save through a "
+            "writer (Word/WPS) before delivery.")
+
+
 def validate(path: str) -> dict:
     issues: list[dict] = []
 
@@ -654,6 +684,21 @@ def validate(path: str) -> dict:
     if renderer["kind"] not in ("word", "unknown"):
         _issue(issues, "warning", "renderer-not-word",
                _renderer_detail(renderer))
+
+    # --- writer fingerprints (P37-D) --------------------------------------
+    # ``renderer-not-word`` above is about *who last saved*; this one is about
+    # *what the template left behind*.  Both are read from docProps/, both are
+    # warnings for the same reason: the package opens, every content check
+    # here passes, and neither fact changes how the file renders.  A metadata
+    # fingerprint just tells a reader (or a reviewer of a thesis) which chain
+    # produced the document - which is exactly what a deliverable should not
+    # volunteer.  ``metadata_fingerprints`` never raises and answers empty
+    # markers for a package it cannot read, so an unreadable file gets no
+    # second complaint on top of the errors above.
+    fingerprints = metadata_fingerprints(path)
+    if fingerprints["markers"]:
+        _issue(issues, "warning", "metadata-fingerprint",
+               _metadata_detail(fingerprints))
 
     # --- relationships resolve ------------------------------------------
     # Keyed by the **part that owns the .rels file**, not by its parent

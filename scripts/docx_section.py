@@ -74,7 +74,7 @@ from docx.shared import Mm
 
 from docx_read import InputError, _check_input, _open_document
 from docx_common import ALIGNMENTS as _ALIGN
-from docx_utils import fix_child_order, insert_ordered
+from docx_utils import finalize_output, fix_child_order, insert_ordered
 
 # ``has_field`` 是「页脚里有没有 PAGE 域」的**唯一**判定（`docx_footer.py`），
 # 这里 import 而不是重写：两种域形态（``w:fldSimple`` 与 complex）的识别细节只
@@ -1272,6 +1272,7 @@ def main() -> int:
 
     out = args.output or args.path
     doc.save(out)
+    finalize_output(out)
     result["output"] = out
     print(json.dumps(result, ensure_ascii=False))
     return 0

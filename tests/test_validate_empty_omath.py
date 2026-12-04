@@ -70,6 +70,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from docx import Document  # noqa: E402
+from _helpers import clean_issues  # noqa: E402
 
 CODE = "omml_empty_omath"
 SIBLING = "omml_empty_slot"
@@ -181,7 +182,7 @@ def test_cli_exit_code_stays_zero(tmp_path: Path):
     assert proc.stderr == "", "warning 不该往 stderr 写东西"
     rep = json.loads(proc.stdout)
     assert rep["ok"] is True
-    assert [i["code"] for i in rep["issues"]] == [CODE]
+    assert [i["code"] for i in clean_issues(rep)] == [CODE]
 
 
 # ===========================================================================
@@ -243,7 +244,7 @@ def test_plain_document_has_no_key(tmp_path: Path):
 
     rep = validate_inproc(src)
     assert rep["ok"] is True
-    assert rep["issues"] == []
+    assert clean_issues(rep) == []
     assert CODE not in json.dumps(rep), "无空公式的文档不许出现这个键"
 
 

@@ -39,6 +39,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import docx_utils  # noqa: E402
 from test_docx_footer import (  # noqa: E402
     NSDECL, ZH_PAGE_LINE, _splice_footer, build_floating_footer,
     build_plain_footer,
@@ -221,7 +222,10 @@ def test_footer_check_never_changes_the_exit_code_contract(tmp_path: Path):
     assert proc.stderr == ""
     rep = read_json(proc)
     assert rep["ok"] is True
-    assert rep["issues"] == []
+    # python-docx 造的包自带模板指纹，P37-D 起会多一条 ``metadata-fingerprint``
+    # warning（见 §5）。本条钉的是「页脚检查不改成功路径」，所以只看其余 issue，
+    # ok / 退出码仍是本条真正要守的东西。
+    assert [i for i in rep["issues"] if i["code"] != "metadata-fingerprint"] == []
 
 
 # =============================================================================
@@ -255,3 +259,74 @@ def test_smoke_footer_check_agrees_with_validate():
     assert val.returncode == 0, val.stdout
     assert read_json(chk)["ok"] is True
     assert footer_codes(read_json(val)) == []
+
+
+# =============================================================================
+# 5. metadata-fingerprint (P37-D)
+# =============================================================================
+# python-docx 的模板元数据（creator / description / Mac word / 2013 时间戳 /
+# 缩略图 / 空 title）不影响渲染，所以只能是一条 warning：ok 与退出码都不许动。
+# 擦干净之后这条必须消失 —— 否则「修了还在报」，报告就没人信了。
+
+def _python_docx(path: Path) -> Path:
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph("hello")
+    doc.save(str(path))
+    return path
+
+
+def test_metadata_fingerprint_warns_on_a_python_docx_package(tmp_path: Path):
+    path = _python_docx(tmp_path / "fresh.docx")
+
+    proc = run_validate(path)
+
+    assert proc.stderr == "", proc.stderr
+    rep = read_json(proc)
+    assert "metadata-fingerprint" in codes(rep)
+    assert rep["ok"] is True
+    assert proc.returncode == 0
+
+
+def test_metadata_fingerprint_lists_every_marker(tmp_path: Path):
+    """detail 里逐个列出 markers（不是只给个数），并给出可执行建议。"""
+    path = _python_docx(tmp_path / "fresh.docx")
+    markers = docx_utils.metadata_fingerprints(path)["markers"]
+    assert markers
+
+    rep = read_json(run_validate(path))
+    detail = next(i["detail"] for i in rep["issues"]
+                  if i["code"] == "metadata-fingerprint")
+    for marker in markers:
+        assert marker in detail
+    assert "scrub_metadata" in detail
+
+
+def test_metadata_fingerprint_names_the_zero_app_counts(tmp_path: Path):
+    """app.xml 里「有正文却写 0」也进同一份报告（P37-E 的第五类指纹）。
+
+    只看 markers 非空会漏掉「到底是哪一类」——detail 必须点名，读者才知道是
+    计数造假，而不是又一条 creator 提示。
+    """
+    path = _python_docx(tmp_path / "fresh.docx")
+    assert "appcounts-zero" in docx_utils.metadata_fingerprints(path)["markers"]
+
+    rep = read_json(run_validate(path))
+
+    detail = next(i["detail"] for i in rep["issues"]
+                  if i["code"] == "metadata-fingerprint")
+    assert "appcounts-zero" in detail
+    assert rep["ok"] is True
+
+
+def test_metadata_fingerprint_is_silent_after_the_scrub(tmp_path: Path):
+    path = _python_docx(tmp_path / "fresh.docx")
+    docx_utils.scrub_metadata(path)
+
+    proc = run_validate(path)
+
+    rep = read_json(proc)
+    assert "metadata-fingerprint" not in codes(rep)
+    assert rep["ok"] is True
+    assert proc.returncode == 0
