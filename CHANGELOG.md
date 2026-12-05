@@ -5,6 +5,51 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`pdf_scrub.py` removes the provenance `pdf_export.ps1` leaves on its PDF
+  (P39).** The export calls `ExportAsFixedFormat($pdf, 17)` — the two-argument
+  form, which behaves as `IncludeDocProps=false`, so `/Author` `/Title`
+  `/Subject` `/Keywords` never reach the PDF and nothing `python-docx` wrote into
+  `docProps/core.xml` follows the document out. What is written every time is
+  provenance of a different kind: `/Creator` and `/Producer` (both
+  `Microsoft® Word 适用于 Microsoft 365`, repeated in the XMP packet as
+  `pdf:Producer` and `xmp:CreatorTool`), `/CreationDate` and `/ModDate` in local
+  time with the offset spelled out, and a fresh `/ID` plus `xmpMM:DocumentID` /
+  `InstanceID` per export. `pdf_scrub.py report.pdf [--check] [--json] [-o OUT]`
+  clears the Info dictionary, deletes the XMP packet and re-saves with
+  `garbage=3, deflate=True`; `--check` is read-only and exits `3` while any
+  fingerprint is left. Two implementation details are load-bearing: MuPDF writes
+  `/Info<</Producer(MuPDF x.y.z)>>` into the catalog on `save()`, so the catalog
+  key is nulled before saving and the `% Written by MuPDF` comment is blanked in
+  the output bytes afterwards — otherwise one producer stamp replaces another;
+  and the search runs over raw UTF-8, raw UTF-16BE and decoded `<FEFF…>` hex
+  strings, because Word stores `/Creator` and `/Producer` as hex strings that a
+  UTF-8-only scan never matches. The script is **never** on a default path: no
+  module imports it, no environment variable switches it on, and neither
+  `pdf_export.ps1` nor `docx_preview.py` calls it — a test asserts that absence.
+  It needs PyMuPDF, which stays out of `requirements.txt` (only `pypdfium2` is
+  there); a missing `fitz` is exit `1` with one `error:` line.
+- **The file counts in all six manuals were recounted against the tree**
+  (`README.md`, `README.zh-CN.md`, `SKILL.md`, `SKILL.zh-CN.md`,
+  `THIRD-PARTY-NOTICES.md` and this file). `scripts/` is **29 `.py` + 1 `.ps1`
+  = 30 files** (28 CLIs, one pure library — `_bootstrap.py`), **21** of which
+  expose an argparse surface; `tests/` is
+  **109 `.py`** (107 `test_*.py` plus the `_helpers.py` and `_omml.py` helpers).
+  The previous text said 28/29 files, 27 CLIs, 20 argparse surfaces and 84 test
+  files, of which 83 were `test_*.py` — it had also never listed `_helpers.py`.
+  `ci.yml` needed no change: its CLI/library split is derived mechanically, so
+  `pdf_scrub.py` is picked up on the next run.
+
+### Notes
+
+- The new `--check` exit `3` follows the toolkit's existing four-bucket scheme
+  (`2` usage, `1` a real file this machine cannot process, `3` a result that is a
+  partial success). Scrubbing rewrites the whole file and is not reversible; the
+  export is never modified in place unless no `-o` is given.
+
 ## [1.3.8] - 2026-12-05
 
 ### Added

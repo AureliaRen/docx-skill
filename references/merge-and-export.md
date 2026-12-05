@@ -103,6 +103,25 @@ $doc.ExportAsFixedFormat($pdfFull, 17)
 的 `$false` = 不保存；**路径必须绝对**。`finally` 里 `Close`/`Quit` 后还要
 `ReleaseComObject($doc)`（`$word` 同理），不释放偶尔留半死 WINWORD。
 
+## 导出 PDF 上的出处，以及要不要洗掉
+
+两参 `ExportAsFixedFormat($pdfFull, 17)` 等价 `IncludeDocProps=false`：`/Author` `/Title` `/Subject`
+`/Keywords` **不写**，所以 `python-docx` 塞进 `docProps/core.xml` 的 creator 跟不到 PDF 里。每次都会写的是另外三类：
+
+- `/Creator` 与 `/Producer` = `Microsoft® Word 适用于 Microsoft 365`，XMP 里 `pdf:Producer` / `xmp:CreatorTool` 同值 —— 泄的是**软件**，不是你。
+- `/CreationDate` / `/ModDate` 本地时间带 `+08'00'`，能反推机器时区。
+- `/ID` 与 `xmpMM:DocumentID` / `InstanceID` 每次导出都是新 uuid —— 两份 PDF 能被认出同一次导出，导出也就无法字节复现。
+
+审计、法务留证要的正是这些，所以**默认不清洗**。要交出 PDF 而出处不必跟着走时，显式点名：
+
+```bash
+python scripts/pdf_scrub.py out.pdf --check          # 只报不写，有指纹 exit 3
+python scripts/pdf_scrub.py out.pdf -o clean.pdf     # 写到别处
+python scripts/pdf_scrub.py out.pdf                  # 原地清洗
+```
+
+它清 Info 字典 + 删 XMP 包 + `save(garbage=3, deflate=True)`。两个承重细节：MuPDF 在 `save()` 时会往 catalog 写 `/Info<</Producer(MuPDF …)>>`，所以存盘前置空该键、存盘后再把字节里的 `% Written by MuPDF` 等长抹掉，否则只是换了个出处；另外 Word 的 `/Creator` `/Producer` 是 `<FEFF…>` 十六进制串，只扫 UTF-8 一条都命不中，实现要同时扫 UTF-16BE 与解码后的十六进制形式。**这个脚本不在任何默认路径上**，`pdf_export.ps1` 与 `docx_preview.py` 都不调用它。
+
 ## 不用 Word 的渲染：`docx_preview.py`
 
 `pdf_export.ps1` 要 Office；只要**看版面**、不需要文本层，就走 `scripts/docx_preview.py`——它调无头 LibreOffice，产出 PDF + 每页 PNG + 版面 lint，一条命令：
