@@ -1526,7 +1526,7 @@ tests/       pytest 套件 —— 84 个 .py（83 个 test_*.py + _omml.py 辅�
 不同脚本的落点不一样，而这件事直接决定「写错一次」会不会把原件搭进去。
 
 **`-o` 默认覆盖输入。** 所有编辑类 CLI 都收 `-o` / `--output`，不给就等于
-「写回你给我的那个文件」：`docx_edit`（九个子命令全收）、`docx_section`、
+「写回你给我的那个文件」：`docx_edit`（十个子命令全收）、`docx_section`、
 `docx_crossref`、`docx_toc`、`docx_comments`、`docx_revisions`。help 文本自己写
 着 `output path (default: overwrite input)` 或 `(default: overwrite)`。这也正是
 「人可能在 Word / WPS 里开着这个文件」时必须显式传 `-o` 的原因——文件被占用会
@@ -1592,6 +1592,26 @@ zip 条目顺序与压缩方式保持、正文与表格一致，Word 16 在前�
 页数也一致。`docx_validate` 在两种文件上都仍返回 `{"ok": true}`——指纹是**交付**
 问题，不是良构问题——只多一条 `metadata-fingerprint` **警告**，把命中的 marker
 逐个列出来。
+
+要手工查一份文件，或者给一份别人给的稿子写上真名，用 CLI，不必开 Python 会话：
+
+```bash
+# 只读自查：这份文件带不带这两族指纹？带了就 exit 3
+python scripts/docx_edit.py meta inherited.docx --check
+
+# 写作者与标题，结构部件原样留着
+python scripts/docx_edit.py meta inherited.docx --author "张三" --title "报告"
+
+# 当交付物：连结构残留一起清，另存一份
+python scripts/docx_edit.py meta inherited.docx --detemplate -o out.docx
+```
+
+`--check` 一个字节都不写，每行一个字段地回答；加 `--json` 就是结构化 JSON。两个
+marker 列表都空时 exit `0`，还剩就算 exit `3`——也就是这套工具一贯的「跑出了报告，
+而报告发现了问题」那一档。不带 `--check` 就是清洗，而 `--author` 值得在交付稿上写：
+Word 自己的 `creator` 是空的，`lastModifiedBy` 是当时登录的那个账号，两个都不填，看
+起来比真 Word 文档**更**无形，不是更低调。编个名字更糟——那读起来像有人签了字，
+而这正是审稿人在核对的东西。
 
 三个环境变量，都可选：
 

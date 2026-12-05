@@ -325,11 +325,18 @@ about the metadata changes how it renders.
 Read the warning instead of the exit code. A `metadata-fingerprint` warning on
 a file this toolkit produced means one of two things, and both are worth a
 look: the document came from somewhere else (a template, a colleague, an older
-run), or `DOCX_META_SCRUB=off` was set. For a file you inherited, either
+run), or `DOCX_META_SCRUB=off` was set. For a file you inherited, three ways out:
 
 ```python
 from docx_utils import finalize_output
 finalize_output('inherited.docx')          # metadata only, in place
+```
+
+or, with no Python session and without writing a byte:
+
+```bash
+python scripts/docx_edit.py meta inherited.docx --check      # report only, exit 3 while any marker is left
+python scripts/docx_edit.py meta inherited.docx --author "Your Name" --title "Report"
 ```
 
 or re-save it once through Word / WPS, which rewrites `core.xml` and
@@ -349,6 +356,8 @@ somebody still needs: it remaps the first and keeps the second, reporting
 2. `python scripts/docx_validate.py out.docx` — exit `0`, no `empty-drawing`
    issue, and no `metadata-fingerprint` warning (that warning means the file did
    not come from this toolkit, or `DOCX_META_SCRUB` was off — see trap 7).
+   `python scripts/docx_edit.py meta out.docx --check` answers the same question
+   with the markers spelled out, and exits `3` while any of them survives.
 3. Open it once in Word or WPS. A file that passes both checks can still look
    wrong (column widths, page breaks), and only the renderer can tell you.
 4. For a template fill: diff the run inventory before and after, not just the

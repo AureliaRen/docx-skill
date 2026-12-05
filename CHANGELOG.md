@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`docx_edit.py` gains a `meta` subcommand, so both fingerprint families are
+  reachable from the CLI (P38-B).** `meta PATH --check` is read-only: it prints
+  `metadata_fingerprints()` and `structure_fingerprints()` as two blocks, one
+  field per line, or as JSON with `--json`, and exits `3` while any marker is
+  left (`0` when both lists are empty). Without `--check` it scrubs —
+  `--author` / `--title` / `--application` / `--app-version` / `--created` /
+  `--modified` write those fields, `--detemplate` also drops the structural
+  leftovers, `--keep-thumbnail` keeps the template thumbnail. `--detemplate` runs
+  **before** the scrub, matching `finalize_output`'s order, so the reported
+  `removed` markers describe the file that actually ships; with `-o` both steps
+  write the same output and the source stays byte-identical. Ten arguments that
+  would write are refused alongside `--check` rather than silently ignored
+  (usage error, exit `2`). The subcommand edits `zip` parts directly and never
+  opens a `python-docx` object, so a damaged package still gets a fingerprint
+  report instead of an `InputError`; only a missing path or a non-ZIP file is a
+  usage error. A missing `--author` empties `creator` / `lastModifiedBy` rather
+  than inventing a name: Word's own `creator` is empty and its
+  `lastModifiedBy` is whichever account was logged in, so a made-up name reads
+  like a real signature — worse than the blank it replaces. The exit pass
+  `finalize_output` is deliberately **not** called here: an explicit request must
+  not be turned into a no-op by `DOCX_META_SCRUB=off`.
 - **A delivered file no longer names the chain that wrote it (P37-A…P37-E).** Two
   fingerprint families are cleaned on the way out and reported before delivery.
   *Metadata* (`docx_utils.scrub_metadata`): creator `python-docx`, the

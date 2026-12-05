@@ -445,26 +445,54 @@ def test_illegal_value_in_any_run_property_part_is_caught(base_docx, tmp_path,
     """
     src = base_docx
     dst = tmp_path / ("part_" + Path(part).stem + ".docx")
-    with zipfile.ZipFile(src) as zin, \
-            zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
-        for item in zin.infolist():
-            data = zin.read(item.filename)
-            if item.filename == part:
-                text = data.decode("utf-8")
-                at = text.find("<w:rPr>")
-                if at >= 0:
-                    text = (text[:at + 7] + '<w:highlight w:val="purple"/>'
-                            + text[at + 7:])
-                else:
-                    # ``word/settings.xml`` 本身没有 rPr。挂到**根元素**里 ——
-                    # 命名空间声明在根上，插到 XML 声明后面会让 ``w:`` 前缀
-                    # 悬空、整份 part 变坏（那测到的就不是枚举检查了）。
-                    root_end = text.index(">", text.index("?>") + 2) + 1
-                    text = (text[:root_end]
-                            + '<w:rPr><w:highlight w:val="purple"/></w:rPr>'
-                            + text[root_end:])
-                data = text.encode("utf-8")
-            zout.writestr(item, data)
+
+    def _inject(text: str) -> str:
+        at = text.find("<w:rPr>")
+        if at >= 0:
+            return (text[:at + 7] + '<w:highlight w:val="purple"/>'
+                    + text[at + 7:])
+        # ``word/settings.xml`` 本身没有 rPr。挂到**根元素**里 ——
+        # 命名空间声明在根上，插到 XML 声明后面会让 ``w:`` 前缀
+        # 悬空、整份 part 变坏（那测到的就不是枚举检查了）。
+        root_end = text.index(">", text.index("?>") + 2) + 1
+        return (text[:root_end]
+                + '<w:rPr><w:highlight w:val="purple"/></w:rPr>'
+                + text[root_end:])
+
+    with zipfile.ZipFile(src) as zin:
+        items = [(info, zin.read(info.filename)) for info in zin.infolist()]
+    blobs = {info.filename: data for info, data in items}
+    appended: list[str] = []
+
+    if part in blobs:
+        blobs[part] = _inject(blobs[part].decode("utf-8")).encode("utf-8")
+    else:
+        # P38-A 之后 `_smoke/in.docx` 已被 detemplate 洗掉
+        # `word/stylesWithEffects.xml`（它就是结构指纹之一）。这条用例钉的是
+        # 「扫描覆盖到哪些 part」，不是「fixture 里恰好有这个 part」，所以部件
+        # 缺席时按同族 schema 的 `word/styles.xml` 合成一份：本检查按 part
+        # **名字**选件，合成件与原件的扫描路径完全相同。
+        assert part == "word/stylesWithEffects.xml", \
+            "%s is missing from the base document" % part
+        blobs[part] = _inject(blobs["word/styles.xml"].decode("utf-8")).encode("utf-8")
+        # The content type is copied from the part's own Override in the pre-P38
+        # backups (work/p38a/backup/*.docx), not invented for this test.  The
+        # checker selects parts by **name** (`_RUN_PROPERTY_PARTS` in
+        # docx_validate.py), so this value decides nothing today — a wrong one
+        # would still pass, which is exactly why it must be the real spelling.
+        blobs["[Content_Types].xml"] = blobs["[Content_Types].xml"].decode(
+            "utf-8").replace(
+                "</Types>",
+                '<Override PartName="/%s" ContentType="application/'
+                'vnd.ms-word.stylesWithEffects+xml"/></Types>' % part,
+            ).encode("utf-8")
+        appended.append(part)
+
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info, _data in items:
+            zout.writestr(info, blobs[info.filename])
+        for name in appended:
+            zout.writestr(name, blobs[name])
 
     proc = run_cli("docx_validate.py", dst, text=True)
     rep = report_of(proc)
