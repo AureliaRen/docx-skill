@@ -17,6 +17,12 @@ Subcommands:
   char-format   set character formatting (highlight/colour/bold/italic) on
                 the runs that carry some anchor text; runs are split when the
                 anchor is only part of them, so untouched text keeps its format
+  meta          report (--check) or rewrite the fingerprints python-docx
+                leaves in the package: creator/description/app.xml/timestamps/
+                thumbnail/empty title/zero counts, plus (--detemplate) the
+                structural leftovers stylesWithEffects / customXml / template
+                rsids / bestFit zoom.  Works on the zip directly, so a package
+                python-docx refuses to open can still be reported on.
 
 Examples:
   docx_edit.py replace in.docx --find old --replace new -o out.docx
@@ -30,6 +36,9 @@ Examples:
   docx_edit.py char-format in.docx --find "见附录" --highlight darkMagenta
   docx_edit.py char-format in.docx --find "重点" --highlight DARK_MAGENTA --color FF0000
   docx_edit.py char-format in.docx --find "关键词" --bold --italic -o out.docx
+  docx_edit.py meta in.docx --check             # exit 3 while any marker is present
+  docx_edit.py meta in.docx --author "张三" --title "报告" -o out.docx
+  docx_edit.py meta in.docx --detemplate -o out.docx
 
 Field results (TOC entries, page numbers) are computed by Word or
 LibreOffice when the document is opened, not by python-docx; until then
@@ -50,7 +59,16 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from docx_common import iter_all_paragraphs, replace_in_paragraph
-from docx_utils import W, finalize_output
+# The metadata family is not reimplemented here either: docx_utils owns
+# metadata_fingerprints / structure_fingerprints (never raise - a health
+# report), scrub_metadata and detemplate_structure (zip-level rewrites that
+# need no python-docx object). Its env switches live inside finalize_output,
+# which this CLI deliberately does NOT call for meta: typing
+# 'docx_edit.py meta' is the caller asking for the pass, so DOCX_META_SCRUB=off
+# must not silently turn an explicit request into a no-op.
+from docx_utils import (METADATA_FIELDS, W, _meta_error_line, detemplate_structure,
+                        finalize_output, metadata_fingerprints, scrub_metadata,
+                        structure_fingerprints)
 
 # Input validation is **not** reimplemented here. `docx_read` owns the single
 # definition (`InputError` / `_check_input` / `_open_document`) so the two CLIs
@@ -970,6 +988,182 @@ def cmd_char_format(doc, args) -> dict:
     return result
 
 
+# ---- meta: report or rewrite the writer fingerprints -----------------------
+#
+# The only subcommand that runs *before* the shared input guard, and
+# deliberately so: it needs no python-docx object.  `scrub_metadata` and
+# `detemplate_structure` rewrite the zip directly, and the two fingerprint
+# readers answer from parts alone - so a package python-docx refuses to open
+# is exactly the one whose fingerprints a caller most wants to see.
+#
+# `finalize_output` is **not** called here.  It exists so a writer's own
+# output stops advertising the chain that made it, and it honours
+# DOCX_META_SCRUB / DOCX_DETEMPLATE so a test can turn that pass off.  A
+# caller typing `docx_edit.py meta` is asking for the pass by name; an
+# environment variable must not turn their request into a silent no-op.
+
+#: --check writes nothing, so every flag that would write is a conflict.
+META_WRITE_FLAGS = (
+    ("author", "--author"),
+    ("title", "--title"),
+    ("application", "--application"),
+    ("app_version", "--app-version"),
+    ("created", "--created"),
+    ("modified", "--modified"),
+)
+
+
+def _meta_conflicts(args) -> list:
+    """The flags that contradict ``--check``'s documented read-only contract.
+
+    Refused instead of ignored: honouring them would write a file the caller
+    asked not to touch, and dropping them silently would let a caller believe
+    an author landed in a package nobody rewrote.  Both are exit 2 - the
+    argument combination is unusable as given.
+    """
+    bad = [flag for attr, flag in META_WRITE_FLAGS if getattr(args, attr)]
+    if args.output:
+        bad.append("-o/--output")
+    if args.keep_thumbnail:
+        bad.append("--keep-thumbnail")
+    if args.detemplate:
+        bad.append("--detemplate")
+    return bad
+
+
+def meta_report(path: str) -> dict:
+    """The merged fingerprint view of *path*: both dicts, plus the union.
+
+    Neither reader can raise (they are health reports, see `docx_utils`), so
+    this answers for a missing part, a broken XML part and a non-zip alike -
+    the caller gets empty fields and no markers rather than a traceback.
+    """
+    meta = metadata_fingerprints(path)
+    struct = structure_fingerprints(path)
+    return {"path": str(path),
+            "metadata": meta,
+            "structure": struct,
+            "markers": meta["markers"] + struct["markers"]}
+
+
+def _meta_human_report(report: dict) -> list:
+    """One field per line - the same information the JSON carries."""
+    meta = report["metadata"]
+    struct = report["structure"]
+    lines = ["path: " + report["path"],
+             "clean: " + ("yes" if not report["markers"] else "no")]
+    for name in METADATA_FIELDS:
+        lines.append(name + ": " + (meta.get(name) or ""))
+    lines.append("thumbnail: " + str(meta["thumbnail"]))
+    lines.append("metadata markers: " + (", ".join(meta["markers"])
+                                           or "none"))
+    lines.append("styles_with_effects: "
+                 + str(struct["styles_with_effects"]))
+    lines.append("styles_with_effects_bytes: "
+                 + str(struct["styles_with_effects_bytes"]))
+    lines.append("custom_xml_parts: "
+                 + (", ".join(struct["custom_xml_parts"]) or "none"))
+    lines.append("template_rsids: "
+                 + (", ".join(struct["template_rsids"]) or "none"))
+    lines.append("rsid_root: " + (struct["rsid_root"] or ""))
+    lines.append("zoom_best_fit: " + str(struct["zoom_best_fit"]))
+    lines.append("structure markers: " + (", ".join(struct["markers"])
+                                            or "none"))
+    return lines
+
+
+def cmd_meta_check(args) -> int:
+    """``meta --check``: report, write nothing, and say so in the exit code."""
+    report = meta_report(args.path)
+    clean = not report["markers"]
+    if args.json:
+        body = dict(report)
+        body.update({"ok": True, "clean": clean})
+        print(json.dumps(body, ensure_ascii=False))
+    else:
+        for line in _meta_human_report(report):
+            print(line)
+    # Exit 3 is the project's "it produced something, and something is wrong"
+    # code (D-024).  A clean file must exit 0, or `meta --check && ship` would
+    # happily ship a package that still names python-docx.
+    return 0 if clean else 3
+
+
+def cmd_meta_rewrite(args) -> dict:
+    """``meta`` (write mode): detemplate first, scrub last.
+
+    That order is `finalize_output`'s, and it is what makes the reported
+    markers describe the file as it will ship: the scrub is the pass that
+    reads fingerprints to compute ``removed``, so anything still structural
+    has to be gone before it measures.  With ``-o`` the detemplate produces
+    *out* and the scrub then edits *out* in place, leaving the input byte-for-
+    byte untouched.
+    """
+    dst = args.output or args.path
+    det = None
+    if args.detemplate:
+        # Step one writes *dst* (or rewrites the input when -o is absent).
+        det = detemplate_structure(args.path, out=args.output or None)
+
+    kwargs = {}
+    for attr in ("author", "title", "application", "app_version",
+                 "created", "modified"):
+        value = getattr(args, attr)
+        if value is not None:
+            kwargs[attr] = value
+    kwargs.setdefault("application", "Microsoft Office Word")
+    kwargs.setdefault("app_version", "16.0000")
+    kwargs["drop_thumbnail"] = not args.keep_thumbnail
+    # Step two is the scrub, and it is last so the 'removed' list it computes
+    # by re-reading the file describes the package as it will ship.  Without
+    # --detemplate the input is still the source; with it, *dst* already
+    # exists and is scrubbed in place (same two-step shape as
+    # finalize_output: detemplate, then scrub).
+    if args.detemplate:
+        scrubbed = scrub_metadata(dst, None, **kwargs)
+    else:
+        scrubbed = scrub_metadata(args.path, args.output or None, **kwargs)
+
+    return {"ok": True, "output": str(dst), "scrubbed": True,
+            "removed": scrubbed["removed"], "set": scrubbed["set"],
+            "detemplated": bool(det),
+            "removed_parts": det["removed"] if det else [],
+            "changed_parts": det["changed"] if det else [],
+            "rsids_mapped": det["rsids_mapped"] if det else 0}
+
+
+def _meta_main(args) -> int:
+    """``meta``'s own entry point, run before the shared document guard.
+
+    ``--check`` needs only ``_check_input``'s cheapest question ("is this a
+    ZIP at all") because both readers answer from parts: a package python-docx
+    would refuse is reported on instead of rejected.  The write path gets its
+    one-line ``ValueError`` from ``scrub_metadata`` / ``detemplate_structure``
+    (missing part, not a zip, malformed ISO timestamp) and turns it into exit
+    2 exactly as every other usage error here does.
+    """
+    if args.check:
+        bad = _meta_conflicts(args)
+        if bad:
+            print("error: --check writes nothing; it cannot be combined with "
+                  + ", ".join(bad), file=sys.stderr)
+            return 2
+    try:
+        _check_input(args.path)
+    except InputError as exc:
+        print("error: " + str(exc), file=sys.stderr)
+        return 2
+    if args.check:
+        return cmd_meta_check(args)
+    try:
+        result = cmd_meta_rewrite(args)
+    except ValueError as exc:
+        print("error: " + _meta_error_line(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Edit a .docx file.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1034,7 +1228,65 @@ def main() -> int:
     common(p)
     _apply_char_format_args(p)
 
+    p = sub.add_parser(
+        "meta",
+        help="report (--check) or rewrite the python-docx writer fingerprints",
+        description="Report or rewrite the fingerprints python-docx leaves in "
+                    "the package.  Runs on the zip directly, so a package "
+                    "python-docx refuses to open can still be reported on.")
+    common(p)
+    p.add_argument("--check", action="store_true",
+                   help="report only: print the metadata and structure "
+                        "fingerprints and write nothing.  exit 0 when clean, "
+                        "exit 3 when any marker is present")
+    p.add_argument("--json", action="store_true",
+                   help="with --check: print one JSON object instead of "
+                        "one field per line (same information either way)")
+    p.add_argument("--author", metavar="NAME",
+                   help="write dc:creator and cp:lastModifiedBy.  Omitted "
+                        "means both are emptied, which is the honest default: "
+                        "Word's own creator is empty on a document nobody "
+                        "signed, and lastModifiedBy holds the *machine's login "
+                        "name* (the account that saved it, not the person who "
+                        "wrote it).  Inventing a name for either field reads "
+                        "as a real signature, so it is harder to spot than "
+                        "the obvious 'python-docx' it replaces")
+    p.add_argument("--title", metavar="TEXT",
+                   help="write dc:title; omitted deletes an empty <dc:title/> "
+                        "element (the template leaves one behind)")
+    # Defaults are applied by cmd_meta_rewrite, not by argparse: `--check` has
+    # to be able to tell "the caller asked for this value" from "argparse
+    # filled in its default", or a plain `meta --check` would look like a
+    # write request and be refused.
+    p.add_argument("--application", metavar="APP",
+                   help="write app.xml <Application> (default: Microsoft "
+                        "Office Word, what Word 16 itself writes)")
+    p.add_argument("--app-version", metavar="V",
+                   help="write app.xml <AppVersion> (default: 16.0000)")
+    p.add_argument("--created", metavar="ISO",
+                   help="core.xml dcterms:created, YYYY-MM-DDTHH:MM:SSZ "
+                        "(default: now, UTC)")
+    p.add_argument("--modified", metavar="ISO",
+                   help="core.xml dcterms:modified, same shape "
+                        "(default: now, UTC)")
+    p.add_argument("--keep-thumbnail", action="store_true",
+                   help="keep docProps/thumbnail.jpeg (default: drop it - Word "
+                        "does not add one to a document you create)")
+    p.add_argument("--detemplate", action="store_true",
+                   help="also drop the structural leftovers: "
+                        "word/stylesWithEffects.xml, the customXml store, the "
+                        "template rsid constants, <w:zoom w:val=\"bestFit\"/>. "
+                        "Runs first; the metadata scrub then measures what is "
+                        "left")
+
     args = ap.parse_args()
+    # `meta` is handled here, **before** the shared guard below, because it is
+    # the one subcommand that does not need a python-docx document: it rewrites
+    # the zip and reads parts directly (see the meta section above). Reaching
+    # `Document()` first would reject exactly the broken package whose
+    # fingerprints a caller most wants reported.
+    if args.cmd == "meta":
+        return _meta_main(args)
     # The input file is validated here — before `Document()` and before any
     # subcommand — because a broken package used to be a bare traceback with
     # exit 1 on **every** subcommand (measured 2026-11-11: 19 lines for a

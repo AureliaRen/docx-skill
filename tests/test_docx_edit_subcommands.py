@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""``docx_edit.py`` 八个子命令的深覆盖（P5 / A-2）。
+"""``docx_edit.py`` 十个子命令的深覆盖（P5 / A-2 / P38-B）。
 
 ## 为什么单独成文件
 
 `test_scripts.py` 只是**顺手**用到了 `docx_edit` 背后的 `replace_in_paragraph`，
-八个子命令的 **CLI 契约**（argparse 参数、JSON stdout、退出码、写盘时机）与
+十个子命令的 **CLI 契约**（argparse 参数、JSON stdout、退出码、写盘时机）与
 **位置语义**（index 是 body 段落序号、跨 run 替换、field 三件套）从来没有被断言过。
 「文件里能搜到那个词就算过」这类断言对「改错了段落」「字段少一个 separate」
 「merge 时吃掉一个字」完全免疫——所以本文件把每条断言钉在**具体元素 / 具体下标 /
@@ -22,6 +22,7 @@
 | `normalize` | 合并后 `w:r` 数量下降且**文本逐字不变**；`w:rPr` 不同不合并；带 `w:br` 的 run 是隔离带；空白保留（`xml:space="preserve"`） |
 | `toc` | 段落里有 `TOC` 域，且 `fldChar begin → instrText → separate → 占位文本 → end` 顺序齐全 |
 | `page-numbers` | 页脚 `PAGE`+`NUMPAGES` 各一套 begin/separate/end；幂等（XML/mtime/SHA256 不变）；原有 run 文字+加粗保留 |
+| `meta` | `--check` 只读且 marker 在场 exit 3；`--detemplate` 后两类清空；`--author` 同写 creator+lastModifiedBy；`-o` 另存源 SHA256 不变 |
 
 ## 边界用例（非零退出 + 源文件 SHA256 不变）
 
@@ -32,7 +33,7 @@
 
 读源码确认过：`docx_edit.py` 只 import `_bootstrap` / `argparse` / `json` / `sys` /
 `python-docx` / `docx_common`，`docx_common` 也不碰 `math_omml` / `latex2mathml` /
-`MML2OMML.XSL`。八个子命令全程没有 LaTeX→OMML 转换路径，因此在无 Office 的 CI 上
+`MML2OMML.XSL`。十个子命令全程没有 LaTeX→OMML 转换路径，因此在无 Office 的 CI 上
 这些用例**必须照常运行**，挂 skip 标记反而会白丢覆盖。
 
 Run:  python -m pytest tests/test_docx_edit_subcommands.py -q
@@ -57,7 +58,8 @@ sys.path.insert(0, str(SCRIPTS))
 
 from docx import Document  # noqa: E402
 from docx.enum.text import WD_BREAK  # noqa: E402
-from docx_utils import metadata_fingerprints  # noqa: E402
+from docx_utils import (metadata_fingerprints,  # noqa: E402
+                        structure_fingerprints)
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -1268,7 +1270,10 @@ def test_replace_with_empty_needle_is_a_noop(tmp_path: Path):
 # 全子命令共同契约
 # ===========================================================================
 def test_every_subcommand_reports_json_with_ok_true(tmp_path: Path):
-    """八个子命令都必须：退出 0 + stdout 是纯 JSON + `ok: true` + `output` 指向产物。
+    """本表覆盖的九个子命令：退出 0 + stdout 纯 JSON + `ok: true` + 产物存在。
+
+    `char-format` 不在这张表里（它的 `--find` 需要一个真锚点，另有专组覆盖），
+    十个子命令里这一条守的是「输出契约一致」那一半。
 
     `SKILL.md` 把 `docx_edit` 归到 "JSON on stdout"，任何一行 `print` 调试残留都会
     把这条打红——这正是要守的。
@@ -1292,8 +1297,9 @@ def test_every_subcommand_reports_json_with_ok_true(tmp_path: Path):
         "normalize": ("normalize",),
         "toc": ("toc", "--index", 0),
         "page-numbers": ("page-numbers",),
+        "meta": ("meta", "--title", "T"),
     }
-    assert len(cases) == 8
+    assert len(cases) == 9
 
     for name, argv in cases.items():
         out = tmp_path / f"all_{name}.docx"
@@ -1480,7 +1486,7 @@ def test_insert_empty_body_accepts_index_zero_only(tmp_path: Path):
 # ===========================================================================
 # 背景（2026-11-11 实测）：`main()` 在
 # `ap.parse_args()` 之后、任何子命令校验之前就 `Document(args.path)`，于是输入
-# 文件本身坏掉时**八个子命令一起**裸抛异常，exit 1 + 十几行 traceback：
+# 文件本身坏掉时**子命令一起**裸抛异常，exit 1 + 十几行 traceback：
 #
 #   missing    → PackageNotFoundError      （19 行）
 #   directory  → FileNotFoundError         （23 行）
@@ -1602,11 +1608,12 @@ def test_input_check_runs_before_subcommand_argument_validation(tmp_path: Path):
 
 
 def test_every_subcommand_refuses_a_missing_input(tmp_path: Path):
-    """八个子命令**全部**在坏输入上退 2 —— 一条不落。
+    """九个（含 `meta`）子命令**全部**在坏输入上退 2 —— 一条不落。
 
-    上一条按「四档 × 3 子命令」取样，这条把其余五个补上（`set-cell` / `insert`
-    / `delete` / `style` / `toc`），保证没有哪个子命令因为自己的参数解析成功
-    就绕过入口校验。
+    上一条按「四档 × 3 子命令」取样，这条把其余六个补上（`set-cell` / `insert`
+    / `delete` / `style` / `toc` / `meta`），保证没有哪个子命令因为自己的参数
+    解析成功就绕过入口校验。`meta` 尤其要在这里：它走的是**自有**入口
+    （`_meta_main` 在共享 guard 之前分支），校验写漏了也不会被别处挡住。
     """
     missing = _bad_input_fixtures(tmp_path)["missing"]
     cases = {
@@ -1616,6 +1623,7 @@ def test_every_subcommand_refuses_a_missing_input(tmp_path: Path):
         "delete": ("delete", missing, "--index", "0"),
         "style": ("style", missing, "--index", "0", "--style", "Normal"),
         "toc": ("toc", missing, "--index", "0"),
+        "meta": ("meta", missing, "--check"),
     }
     for name, argv in cases.items():
         cp = run_edit(*argv)
@@ -1684,3 +1692,321 @@ def test_edit_in_place_rerun_stays_byte_identical_and_scrubbed(tmp_path: Path):
     assert sha256(src) == first_sha
     assert src.stat().st_mtime_ns == first_mtime
     assert metadata_fingerprints(src)["markers"] == []
+
+
+# ===========================================================================
+# meta：指纹自查 + 作者/标题写入（P38-B）
+# ===========================================================================
+# 这一组钉的是 **CLI 层**的契约：`docx_utils` 里的 `metadata_fingerprints` /
+# `scrub_metadata` / `detemplate_structure` 在 P37 已各自有用例，这里只问
+# 「命令行能不能把一个普通用户真正要问的两个问题问出来」——
+#   ① 这份稿子干不干净（`meta --check`，只读，退出码即判据）；
+#   ② 不干净就擦，并写回真名（`meta --author/--title`）。
+# 退出码沿用 D-024 三档：0 = 干净、3 = 有产物但有问题、2 = 用法/输入错。
+def _meta_fixture(tmp_path: Path, name: str = "meta_src.docx") -> Path:
+    """python-docx 新造的包：8 个 metadata marker + 4 个 structure marker 全中。"""
+    return save(tmp_path, name, ["hello world"])
+
+
+def _human_report(cp) -> dict:
+    """把 `--check` 的人话摘要按 `key: value` 解析成 dict（每行一个字段）。"""
+    out = {}
+    for line in cp.stdout.splitlines():
+        if not line.strip():
+            continue
+        key, _, value = line.partition(": ")
+        out[key.strip()] = value.strip()
+    return out
+
+
+def test_meta_check_lists_every_marker_and_exits_3(tmp_path: Path):
+    """`--check` 在 python-docx 新造的包上退 3，并把 8+4 个 marker 全列出来。
+
+    退出码 3（不是 1、不是 0）是这条用例的重点：这份文件**能被打开、能被交付**，
+    只是会告诉收件人「这是 python-docx 生成的」。D-024 把这种「有产物但有问题」
+    钉在 3 上，所以 `meta --check && ship` 只会在真干净时放行。
+    """
+    src = _meta_fixture(tmp_path)
+    cp = run_edit("meta", src, "--check")
+
+    assert cp.returncode == 3, cp.stderr
+    lines = _human_report(cp)
+    assert lines["clean"] == "no"
+    assert len(metadata_fingerprints(src)["markers"]) == 8
+    assert len(structure_fingerprints(src)["markers"]) == 4
+    for marker in metadata_fingerprints(src)["markers"]:
+        assert marker in lines["metadata markers"], marker
+    for marker in structure_fingerprints(src)["markers"]:
+        assert marker in lines["structure markers"], marker
+    # 具体字段也要能看见，否则「干净」与否只能靠 marker 名字猜
+    assert lines["creator"] == "python-docx"
+    assert lines["application"] == "Microsoft Macintosh Word"
+
+
+def test_meta_check_writes_nothing_at_all(tmp_path: Path):
+    """`--check` 是只读的：SHA256、mtime、`-o` 三处都不许有动静。
+
+    只读子命令最容易在两个地方破功：顺手调了 scrub（改了字节），或者把 `-o`
+    当成必填（凭空造文件）。这里三处一起断。
+    """
+    src = _meta_fixture(tmp_path)
+    out = tmp_path / "never_written.docx"
+    before, mtime = sha256(src), src.stat().st_mtime_ns
+
+    cp = run_edit("meta", src, "--check")
+
+    assert cp.returncode == 3
+    assert sha256(src) == before
+    assert src.stat().st_mtime_ns == mtime
+    assert not out.exists()
+
+
+def test_meta_plain_scrub_clears_metadata_but_leaves_structure(tmp_path: Path):
+    """默认（不带 `--detemplate`）：只清 metadata 一类，结构那一类原地留着。
+
+    这是两个**分开的决定**，测试必须把它们分开钉：结构部件（`stylesWithEffects`、
+    customXml、template rsid、bestFit zoom）属于「重构别人的包」，`finalize_output`
+    的注释里写明只有 `docx_create` 会要求它。把两类混成一条断言的话，一个「顺手
+    把 detemplate 塞进默认路径」的改动就能悄悄通过。
+    """
+    src = _meta_fixture(tmp_path)
+    res = payload(run_edit("meta", src))
+
+    assert res["detemplated"] is False
+    assert res["removed_parts"] == []
+    assert metadata_fingerprints(src)["markers"] == []
+    assert structure_fingerprints(src)["markers"] != []
+    # 自查照实报：metadata 干净、structure 不干净 ⇒ 仍然 exit 3
+    cp = run_edit("meta", src, "--check")
+    assert cp.returncode == 3
+    assert _human_report(cp)["metadata markers"] == "none"
+
+
+def test_meta_scrub_plus_detemplate_closes_the_loop_exit_0(tmp_path: Path):
+    """`--detemplate` 两步走完：两类 marker 全空、`--check` 从 3 变成 0。
+
+    这条把「自查」和「清洗」串成闭环——只看 `removed` 列表是不够的，那个列表是
+    清洗函数自己算的；只有重新读一遍文件（`--check` 就是这一次重读）才证明
+    最终产物真的干净。
+    """
+    src = _meta_fixture(tmp_path)
+    payload(run_edit("meta", src, "--detemplate"))
+
+    assert metadata_fingerprints(src)["markers"] == []
+    assert structure_fingerprints(src)["markers"] == []
+    cp = run_edit("meta", src, "--check")
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    assert _human_report(cp)["clean"] == "yes"
+
+
+def test_meta_author_lands_in_both_creator_and_last_modified_by(tmp_path: Path):
+    """`--author 张三` 同时写 creator 与 lastModifiedBy（scrub_metadata 的口径）。
+
+    两个字段分开断：只写 dc:creator 是很自然的漏改（lastModifiedBy 在 core.xml
+    的另一个命名空间里），而它恰恰是 Word 属性面板上「最后修改者」显示的那一格。
+    """
+    src = _meta_fixture(tmp_path)
+    res = payload(run_edit("meta", src, "--author", "张三", "--title", "测试"))
+
+    assert res["scrubbed"] is True
+    fp = metadata_fingerprints(src)
+    assert fp["creator"] == "张三"
+    assert fp["last_modified_by"] == "张三"
+    assert fp["title"] == "测试"
+
+
+def test_meta_without_author_empties_creator_instead_of_inventing_one(
+        tmp_path: Path):
+    """不给 `--author` 时 creator / lastModifiedBy 置空——不是留 python-docx。
+
+    这是 P37 定下的口径，也是本子命令帮助文本要解释的那一条：Word 自己新建的
+    文档 creator 是空的，而 lastModifiedBy 写的是本机登录名。编一个名字比留空
+    更假——它看起来像一次真人签署，反而更难被收件人发现。
+    """
+    src = _meta_fixture(tmp_path)
+    payload(run_edit("meta", src))
+
+    fp = metadata_fingerprints(src)
+    assert fp["creator"] == ""
+    assert fp["last_modified_by"] == ""
+    assert fp["title"] is None  # 空 <dc:title/> 被删掉，不是留着空元素
+
+
+def test_meta_output_leaves_the_source_byte_identical(tmp_path: Path):
+    """`-o` 另存：原文件一个字节都不动，产物是干净的那一份。
+
+    `-o` 缺省 = 原地改，所以「给了 -o 却顺手把输入也洗了」是这条子命令最容易
+    引入的副作用；SHA256 是唯一能把这种副作用抓住的判据。
+    """
+    src = _meta_fixture(tmp_path)
+    out = tmp_path / "meta_out.docx"
+    before = sha256(src)
+
+    res = payload(run_edit("meta", src, "-o", out))
+
+    assert res["output"] == str(out)
+    assert sha256(src) == before
+    assert metadata_fingerprints(src)["markers"] != []  # 输入保持原样
+    assert metadata_fingerprints(out)["markers"] == []
+    Document(str(out))  # 产物还能被 python-docx 打开
+
+
+def test_meta_detemplate_removes_styles_with_effects_and_clears_markers(
+        tmp_path: Path):
+    """`--detemplate`：结构 marker 清零，`word/stylesWithEffects.xml` 真消失。
+
+    只看 marker 是不够的（它是函数自己报告的），所以这里额外拆开 zip 看部件名：
+    marker 说清了、部件还在，就是报告在撒谎。
+    """
+    src = _meta_fixture(tmp_path)
+    out = tmp_path / "meta_det.docx"
+
+    res = payload(run_edit("meta", src, "--detemplate", "-o", out))
+
+    assert res["detemplated"] is True
+    assert "word/stylesWithEffects.xml" in res["removed_parts"]
+    assert structure_fingerprints(out)["markers"] == []
+    assert metadata_fingerprints(out)["markers"] == []
+    with zipfile.ZipFile(out) as zf:
+        names = zf.namelist()
+    assert "word/stylesWithEffects.xml" not in names
+    assert not [n for n in names if n.startswith("customXml/")]
+    assert run_edit("meta", out, "--check").returncode == 0
+
+
+def test_meta_without_detemplate_keeps_the_structural_leftovers(tmp_path: Path):
+    """反向保护：不带 `--detemplate` 时那个部件必须还在。
+
+    没有这条，把 detemplate 写进默认路径也能让上一条变绿——而默认删掉别人
+    文档里的部件是另一个决定（`finalize_output` 的注释里写明只有 `docx_create`
+    会要求它）。
+    """
+    src = _meta_fixture(tmp_path)
+    payload(run_edit("meta", src))
+
+    with zipfile.ZipFile(src) as zf:
+        names = zf.namelist()
+    assert "word/stylesWithEffects.xml" in names
+    assert [n for n in names if n.startswith("customXml/")]
+    assert structure_fingerprints(src)["markers"] != []
+
+
+def test_meta_non_zip_input_is_a_usage_error_with_one_line(tmp_path: Path):
+    """非 zip 输入：exit 2 + stdout 空 + stderr 恰好一行 `error: `。
+
+    和其余子命令同一档（`_check_input` 的 `not a ZIP package`），但 `meta` 走
+    的是**自己的**入口：它在共享 guard 之前分支，所以这条要单独钉——顺序改错
+    就会变成裸 traceback 或 exit 1。
+    """
+    bad = tmp_path / "not_a_zip.docx"
+    bad.write_bytes(b"plain text, not a zip\n")
+    before = sha256(bad)
+
+    cp = run_edit("meta", bad, "--check")
+
+    assert cp.returncode == 2, f"rc={cp.returncode} stderr={cp.stderr}"
+    assert cp.stdout == ""
+    line = one_error_line(cp.stderr)
+    assert line.startswith("error: "), line
+    assert "not a ZIP package" in line
+    assert sha256(bad) == before
+
+
+def test_meta_check_on_a_package_python_docx_cannot_open_still_reports(
+        tmp_path: Path):
+    """裸 zip（没有 `[Content_Types].xml`）：python-docx 打不开，`--check` 照报。
+
+    这正是 `meta` 要跑在共享 guard 之前的理由。两个指纹读取器都是「永不抛」的
+    健康报告，所以这里拿到的是空字段 + 空 marker（= 干净），而不是 traceback。
+    """
+    bare = tmp_path / "bare.docx"
+    with zipfile.ZipFile(bare, "w") as z:
+        z.writestr("hello.txt", "no content types here")
+        z.writestr("word/document.xml", "<w:document/>")
+
+    cp = run_edit("meta", bare, "--check")
+
+    assert cp.returncode in (0, 3), cp.stderr
+    assert "Traceback" not in cp.stderr
+    lines = _human_report(cp)
+    assert lines["creator"] == ""
+    assert lines["metadata markers"] == "none"
+
+
+def test_meta_json_and_human_report_carry_the_same_information(
+        tmp_path: Path):
+    """`--json` 可 `json.loads`，且每个字段都与不带 `--json` 时一致。
+
+    两种输出必须同源：分开算一遍是「摘要看着干净、JSON 里还留着 marker」这类
+    事故的标准成因。这里逐字段比对，不是只验 `ok: true`。
+    """
+    src = _meta_fixture(tmp_path)
+    human = run_edit("meta", src, "--check")
+    js = run_edit("meta", src, "--check", "--json")
+
+    assert js.returncode == human.returncode == 3
+    doc = json.loads(js.stdout)
+    assert doc["ok"] is True
+    assert doc["clean"] is False
+    assert doc["markers"] == (metadata_fingerprints(src)["markers"]
+                              + structure_fingerprints(src)["markers"])
+
+    lines = _human_report(human)
+    for name in metadata_fingerprints(src):
+        if name in ("markers", "thumbnail"):
+            continue
+        assert (doc["metadata"][name] or "") == lines[name], name
+    assert str(doc["structure"]["styles_with_effects"]) \
+        == lines["styles_with_effects"]
+    assert ", ".join(doc["structure"]["markers"]) == lines["structure markers"]
+
+
+def test_meta_check_refuses_flags_that_would_write(tmp_path: Path):
+    """`--check` 撞上写盘参数时退 2，而不是「静默忽略」或「照写」。
+
+    静默忽略会让调用方以为 `--author` 落了盘；照写则违反 --check 的只读承诺。
+    两样都比报错糟，所以这里把组合本身判成用法错。
+    """
+    src = _meta_fixture(tmp_path)
+    before = sha256(src)
+
+    cp = run_edit("meta", src, "--check", "--author", "张三")
+
+    assert cp.returncode == 2
+    assert cp.stdout == ""
+    assert "--check writes nothing" in one_error_line(cp.stderr)
+    assert sha256(src) == before
+    assert metadata_fingerprints(src)["creator"] == "python-docx"
+
+
+def test_meta_does_not_disturb_the_other_subcommands(tmp_path: Path):
+    """加子命令不改旧契约：跑完 meta，`replace` 仍 exit 0 且照旧命中。
+
+    `meta` 在共享 guard 之前分支，最容易顺手把 `return` 写成顶层分支，导致其余
+    子命令拿到的是一个已 parse 但未执行的 args。这条就是那个回归的哨兵。
+    """
+    src = _meta_fixture(tmp_path)
+    payload(run_edit("meta", src, "--author", "张三"))
+    out = tmp_path / "after_meta.docx"
+
+    res = payload(run_edit("replace", src, "--find", "hello",
+                           "--replace", "HI", "-o", out))
+
+    assert res["replacements"] == 1
+    assert [p.text for p in Document(str(out)).paragraphs] == ["HI world"]
+    assert metadata_fingerprints(out)["markers"] == []
+
+
+def test_meta_help_explains_why_creator_is_emptied_by_default():
+    """帮助里必须写清「creator 默认清空」的理由（不是一句 'default: empty'）。
+
+    这条口径最容易被下一个人当成「忘写了作者」而顺手补一个默认值，所以它不是
+    注释而是**用户可见的契约**——写成帮助文本才拦得住。
+    """
+    cp = run_edit("meta", "--help")
+
+    assert cp.returncode == 0
+    text = " ".join(cp.stdout.split())
+    assert "lastModifiedBy" in text
+    assert "login name" in text
+    assert "Inventing a name" in text

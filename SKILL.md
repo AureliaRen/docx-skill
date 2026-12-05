@@ -2415,7 +2415,7 @@ because it decides whether a mistake costs you the original.
 
 **`-o` defaults to overwriting the input.** Every editing CLI takes `-o` /
 `--output`, and leaving it off means "write back over the file you gave me":
-`docx_edit` (all nine subcommands), `docx_section`, `docx_crossref`,
+`docx_edit` (all ten subcommands), `docx_section`, `docx_crossref`,
 `docx_toc`, `docx_comments`, `docx_revisions`. The help text says so — `output
 path (default: overwrite input)` or `(default: overwrite)` — and it is the
 reason to pass `-o` explicitly whenever a human may have the file open in Word
@@ -2491,6 +2491,30 @@ identical, and Word 16 agreeing on paragraph / table / word / page counts before
 after. `docx_validate` still returns `{"ok": true}` on both — fingerprints are a
 delivery concern, not a well-formedness one — and adds one
 `metadata-fingerprint` **warning** that lists the markers it found.
+
+To check one by hand, or to write your own name into an inherited file, use the
+CLI rather than a Python session:
+
+```bash
+# read-only: does this file carry either fingerprint family?  exit 3 if it does
+python scripts/docx_edit.py meta inherited.docx --check
+
+# write author + title, leaving the structural parts alone
+python scripts/docx_edit.py meta inherited.docx --author "Zhang San" --title "Report"
+
+# deliverable: drop the structural leftovers too, into a second file
+python scripts/docx_edit.py meta inherited.docx --detemplate -o out.docx
+```
+
+`--check` writes nothing and answers as one line per field, or as JSON with
+`--json`; it exits `0` when both marker lists are empty and `3` when any marker is
+left — the same "it produced a report, and the report found something" code the
+rest of this toolkit uses. Without `--check` the subcommand scrubs, and
+`--author` is worth using on a deliverable: Word's own `creator` is empty and its
+`lastModifiedBy` is whichever account was logged in, so leaving both unfilled
+produces a file that looks more anonymous than a real Word document, not less.
+Inventing a name is worse — it reads like a person signed it, which is exactly
+what a reviewer is checking for.
 
 Three environment variables, all optional:
 
