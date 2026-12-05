@@ -32,7 +32,7 @@
 - **`minidom_compat` + `_bootstrap`**——`defusedxml` 能加固 XML 解析，但多数随包解释器里没有它，于是每个脚本都死在 **import 阶段**。`minidom_compat` 提供 stdlib 兜底，`_bootstrap` 则是把 `sys.path`、这个兜底和 UTF-8 stdio 串起来的那一行。
 - **`encoding`**——Windows 下把 stdout/stderr 切到 UTF-8：默认控制台代码页会把中文输出揉成谁也读不了的字节。
 
-还有一项属于**附加能力**而非核心操作。`pdf_export.ps1` 给本工具链产出的文档提供一条不掉公式的 PDF 导出路径：Word 自己的导出器会把 OMML 文本层完整保留，公式仍可搜索、不会退化成图片。**它不是通用的 docx→PDF 转换器**，两个前提必须成立——**文档里真有 OMML 公式**，且**跑在装了 Microsoft Word 的 Windows 上**，因为它驱动的是 Word COM。详见 [Exporting to PDF](SKILL.md#exporting-to-pdf-additional-capability)。
+还有一项属于**附加能力**而非核心操作。`pdf_export.ps1` 给本工具链产出的文档提供一条不掉公式的 PDF 导出路径：Word 自己的导出器会把 OMML 文本层完整保留，公式仍可搜索、不会退化成图片。**它不是通用的 docx→PDF 转换器**，两个前提必须成立——**文档里真有 OMML 公式**，且**跑在装了 Microsoft Word 的 Windows 上**，因为它驱动的是 Word COM。这条导出会给 PDF 留下出处（`/Creator` 与 `/Producer` 指向 Word，日期带着机器的 UTC 偏移，每次导出一个新 `/ID`）；[`pdf_scrub.py`](SKILL.zh-CN.md#清洗导出的-pdf) 能洗掉它，但只在命令行点名时才动。详见 [Exporting to PDF](SKILL.md#exporting-to-pdf-additional-capability)。
 
 ## 不依赖 Word 也能读对的静态目录
 
@@ -139,7 +139,7 @@ $env:MML2OMML_XSL = 'D:\Office\root\Office16\MML2OMML.XSL'
 
 ## 典型用法
 
-20 个带 argparse 表面的 CLI，先看 `--help` 再动手；另有 7 个模块没有 argparse 表面（只能 `import`，或裸跑看一行自述 / 跑自检），`_bootstrap.py` 是唯一的纯库——逐文件清单见下一节「脚本清单」的末列：
+21 个带 argparse 表面的 CLI，先看 `--help` 再动手；另有 7 个模块没有 argparse 表面（只能 `import`，或裸跑看一行自述 / 跑自检），`_bootstrap.py` 是唯一的纯库——逐文件清单见下一节「脚本清单」的末列：
 
 ```bash
 python scripts/docx_create.py --help
@@ -233,18 +233,18 @@ python scripts/docx_create.py spec.json report.docx
 
 用法错误只往 stderr 写一行、stdout 留空、什么都不碰——输入文件逐字节不变。这条在 `docx_read` 上最要紧：它每一种成功模式都出 JSON，所以缺文件、给的是目录、不是 ZIP、是 ZIP 但不是 Word 包，一律 exit `2` 且 stdout **一个字节都没有**，而不是回一份会被每个 `json.loads(stdout)` 调用方读成成功的失败 JSON。
 
-## 脚本清单（`scripts/`，29 个文件）
+## 脚本清单（`scripts/`，30 个文件）
 
-`scripts/` 下 **28 个 `.py` + 1 个 `.ps1`，共 29 个文件**，全部平铺、无子包、无 `__init__.py`。分类只用一条判据，且 `ci.yml` 是机械推导的、不靠这段文字自觉——两条规则取并集（`_*` 前缀 **或** 没有 `if __name__ == "__main__"` 守卫）即判为**纯库**：
+`scripts/` 下 **29 个 `.py` + 1 个 `.ps1`，共 30 个文件**，全部平铺、无子包、无 `__init__.py`。分类只用一条判据，且 `ci.yml` 是机械推导的、不靠这段文字自觉——两条规则取并集（`_*` 前缀 **或** 没有 `if __name__ == "__main__"` 守卫）即判为**纯库**：
 
 | 桶 | 数量 | 判据 |
 |---|---|---|
-| **CLI** | **27** | 带 `__main__` 守卫，能直接从命令行跑 |
+| **CLI** | **28** | 带 `__main__` 守卫，能直接从命令行跑 |
 | **纯库** | **1** | `_bootstrap.py` —— 私有模块，在解析参数之前就被 import，永远不单独运行 |
 
-这 27 个 CLI 里，**20 个有 argparse 表面**（`--help` 打印 `usage: …`）。另外 7 个有 `__main__` 但没有 argparse：6 个只打印一行「是库模块，import 它」自述（`docx_pack` / `docx_utils` / `encoding` / `linear_to_latex` / `math_omml` / `minidom_compat`），`fix_phasor_dot` 跑的是自检。它们与 `_bootstrap` 一样按裸模块名 import。每个命令的完整参数见 [SKILL.zh-CN.md](SKILL.zh-CN.md)。
+这 28 个 CLI 里，**21 个有 argparse 表面**（`--help` 打印 `usage: …`）。另外 7 个有 `__main__` 但没有 argparse：6 个只打印一行「是库模块，import 它」自述（`docx_pack` / `docx_utils` / `encoding` / `linear_to_latex` / `math_omml` / `minidom_compat`），`fix_phasor_dot` 跑的是自检。它们与 `_bootstrap` 一样按裸模块名 import。每个命令的完整参数见 [SKILL.zh-CN.md](SKILL.zh-CN.md)。
 
-**CLI 工具（20 个带 argparse 的 `.py`）**
+**CLI 工具（21 个带 argparse 的 `.py`）**
 
 | 文件 | 作用 |
 |---|---|
@@ -268,8 +268,9 @@ python scripts/docx_create.py spec.json report.docx
 | `merge_docs.py` | 合并两份 docx（样式/编号/图片关系/sectPr，`base src out`） |
 | `docx_preview.py` | 渲染并自检版面：`--pdf` / `--pages DIR`（每页 PNG，`--dpi`）/ `--lint`（填充率、半空页与空白页、超宽图、跨页表、孤字末行）/ `--gaps`（页尾留白毫米数，`--max-tail-gap` / `--skip-last-page-gap` / `--no-header-band`）/ `--json` |
 | `docx_footer.py` | 只读页脚体检，stdout 出 JSON：`check` / `--section` —— 页脚形状、文本框宽度、页码到底放不放得下 |
+| `pdf_scrub.py` | 洗掉导出 PDF 上的出处（Info 键、XMP 包、时间戳）：`--check` 只报不写（配 `--json`）、`-o` 写到别处、裸跑原地清洗。`--check` 的 exit `3` 表示指纹还在。**不被任何其它文件调用**，见 [清洗导出的 PDF](SKILL.zh-CN.md#清洗导出的-pdf) |
 
-第 29 个文件不是 `.py`：`pdf_export.ps1` 是 PowerShell 导出通道——Word COM、`ExportAsFixedFormat(17)`、以 `ReadOnly` 打开（`-DocxPath` / `-PdfPath`）。详见 [导出 PDF](SKILL.zh-CN.md#pdf-导出附加能力)。
+第 30 个文件不是 `.py`：`pdf_export.ps1` 是 PowerShell 导出通道——Word COM、`ExportAsFixedFormat(17)`、以 `ReadOnly` 打开（`-DocxPath` / `-PdfPath`）。详见 [导出 PDF](SKILL.zh-CN.md#pdf-导出附加能力)。
 
 **库与自述模块（7 个）**——按裸模块名 import；前六个带一行 `__main__` 自述，`fix_phasor_dot` 跑的是自检。`_bootstrap.py` 是唯一的纯库，单独列在最后。
 
@@ -292,7 +293,7 @@ python scripts/docx_create.py spec.json report.docx
 ## 仓内目录与 import 纪律（Layout）
 
 ```
-scripts/    所有 CLI，平铺，按裸模块名 import —— 29 个文件（27 个 CLI + 1 个纯库 + 1 个 .ps1）
+scripts/    所有 CLI，平铺，按裸模块名 import —— 30 个文件（28 个 CLI + 1 个纯库 + 1 个 .ps1）
 tools/      word_accept.py 等验收工具；**`--page-probe` 只在这里**
 references/ 长文档笔记，按需阅读，不进 import 路径
 tests/      pytest 套件
@@ -335,7 +336,7 @@ python -X utf8 -m pytest tests -q
 
 开发机那一行与两条 runner 行**不是同一次跑**：runner 那两行是上表标注日期下的历史读数，开发机那行每轮都在动，两者相减没有意义。差别确实来自那一批「需要 `latex2mathml` **加** `MML2OMML.XSL`」以及「要读 `_smoke/` 基线」的用例，但只有同一次运行的两个数才谈得上条数。任何一行都不是拿来改常数追平的——`ci.yml` 的门禁是 `passed >= 2233`（取两条 runner 腿里低的那个）与 `skipped <= collected / 4`。门禁数是实测量，只有新用例真的在 runner 上**跑起来**才会抬；在 runner 上 skip 的用例不改变它。
 
-`tests/` 里是 83 个 `test_*.py` 模块加一个共享助手 `_omml.py`。`pypdfium2` 用于导出 PDF 后断言文本层，`pytest` 是测试运行器，两者都不是运行期依赖。没有 Word 的机器上，涉及 COM 的用例同样自动 skip。
+`tests/` 里是 107 个 `test_*.py` 模块加两个共享助手 `_helpers.py` 与 `_omml.py`。`pypdfium2` 用于导出 PDF 后断言文本层，`pytest` 是测试运行器，两者都不是运行期依赖。没有 Word 的机器上，涉及 COM 的用例同样自动 skip。
 
 ## 授权
 

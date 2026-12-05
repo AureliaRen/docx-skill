@@ -6,10 +6,10 @@ license: MIT
 
 # Word documents (.docx)
 
-Scripts live flat in `scripts/` — **28 `.py` + 1 `.ps1` = 29 files**, no
-sub-package, no `__init__.py`. **27 are CLIs** (each carries an
+Scripts live flat in `scripts/` — **29 `.py` + 1 `.ps1` = 30 files**, no
+sub-package, no `__init__.py`. **28 are CLIs** (each carries an
 `if __name__ == "__main__"` guard); **`_bootstrap.py` is the one pure library**.
-Of the 27, **20 expose an argparse surface** with `--help` and the other 7 print a
+Of the 28, **21 expose an argparse surface** with `--help` and the other 7 print a
 one-line self-description or run a self-check. Run them with any Python 3.10+ that
 has `python-docx` and `lxml` installed.
 
@@ -19,6 +19,7 @@ Output convention differs by script and is deliberate:
   `docx_comments`, `docx_revisions`, `docx_section`, `docx_numbering`,
   `docx_crossref`, `docx_toc`. Parse these.
 - **Human-readable text** — `docx_mathify`, `table_width`, `insert_formula`,
+  `pdf_scrub` (human lines by default, one JSON object with `--check --json`),
   `docx_template` (except `fill`, which emits JSON on stdout), `fix_fonts`,
   `fix_zoom`, `merge_docs`, `pdf_export.ps1` (**PowerShell, not Python** — run it
   with `pwsh`; there is no `pdf_export.py`), `docx_pack` (a bare run prints how
@@ -206,6 +207,7 @@ omitting it tries auto-detection (`table_width.py:499–504`).
 | Add the missing `w:percent` to `<w:zoom>` | `python scripts/fix_zoom.py in.docx [-o out.docx] [--percent 120]` |
 | Export to PDF with the text layer intact | `pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf]` |
 | Render + lint the layout (PDF, page PNGs, page-fill report) | `python scripts/docx_preview.py in.docx --pdf out.pdf --pages png/ --lint --json` |
+| Check / strip the provenance an exported PDF carries | `python scripts/pdf_scrub.py out.pdf --check` (exit 3 if dirty), then `python scripts/pdf_scrub.py out.pdf -o clean.pdf` |
 
 Common commands (each one checked against `--help` on this machine, exit `0`):
 
@@ -2024,6 +2026,52 @@ the shell's.
 
 Do not route a document with OMML through WPS.
 
+### Scrubbing an exported PDF
+
+The export above keeps the text layer, but it still stamps *provenance* on the
+file. `ExportAsFixedFormat($pdf, 17)` is the two-argument form, which behaves as
+`IncludeDocProps=false`: `/Author` `/Title` `/Subject` `/Keywords` are **not**
+written, so nothing `python-docx` put in `docProps/core.xml` reaches the PDF. What
+*is* written, every time:
+
+- **`/Creator` and `/Producer`** — both `Microsoft® Word 适用于 Microsoft 365`,
+  and the same two strings again inside the XMP packet as `pdf:Producer` and
+  `xmp:CreatorTool`. This names the application, not you.
+- **`/CreationDate` and `/ModDate`** — local time with the offset spelled out
+  (`+08'00'`), which narrows down the machine's time zone.
+- **`/ID` plus `xmpMM:DocumentID` / `InstanceID`** — a fresh uuid per export, so
+  two PDFs can be recognised as coming from the same export run. It also means
+  an export is never byte-reproducible.
+
+None of that affects the body text, and for an audit or a legal record you may
+*want* it. So the toolkit never removes it by itself. `pdf_scrub.py` exists for
+the case where the PDF leaves your hands and the provenance does not need to go
+with it — and it is reachable only from the command line:
+
+```bash
+python scripts/pdf_scrub.py out.pdf --check          # report only, exit 3 if dirty
+python scripts/pdf_scrub.py out.pdf --check --json   # same, machine-readable
+python scripts/pdf_scrub.py out.pdf -o clean.pdf     # write elsewhere
+python scripts/pdf_scrub.py out.pdf                  # scrub in place
+```
+
+It clears the Info dictionary, deletes the XMP packet, and saves with
+`garbage=3, deflate=True`. Two details are not obvious and both are load-bearing:
+MuPDF writes `/Info<</Producer(MuPDF x.y.z)>>` into the catalog on `save()`, so
+the catalog key is nulled *before* saving and the `% Written by MuPDF` comment is
+blanked in the output bytes afterwards — otherwise you trade one producer stamp
+for another. And the fingerprint search runs over three encodings (raw UTF-8,
+raw UTF-16BE, and the decoded hex-string form), because Word writes `/Creator`
+and `/Producer` as `<FEFF…>` hex strings that a plain UTF-8 scan never matches.
+
+Scrubbing rewrites the whole file: cross-reference table rebuilt, streams
+recompressed, timestamps gone. It is not reversible, so keep the export until you
+have looked at the result. It also needs PyMuPDF, which is not in
+`requirements.txt` (only `pypdfium2` is) — a missing `fitz` is exit `1` with one
+`error:` line, not a traceback. Nothing else in the toolkit imports this module,
+no environment variable switches it on, and neither `pdf_export.ps1` nor
+`docx_preview.py` calls it.
+
 ## Workflow: the checks after every save
 
 Four rules, each earned by a real delivery that went wrong. A reading-annotation
@@ -2402,10 +2450,10 @@ lists, schema quotes — lives in `references/`, loaded only when you need it.
 ## Layout
 
 ```
-scripts/     flat, imported by bare module name — 28 .py + 1 .ps1 = 29 files (27 CLIs, 1 pure library)
+scripts/     flat, imported by bare module name — 29 .py + 1 .ps1 = 30 files (28 CLIs, 1 pure library)
 references/  longer how-to notes, loaded on demand — 7 files
 tools/       Word COM acceptance helper; --page-probe lives here, in word_accept.py
-tests/       pytest suite — 84 .py (83 test_*.py + _omml.py helper)
+tests/       pytest suite — 109 .py (107 test_*.py + _helpers.py and _omml.py helpers)
 ```
 
 ## Where a write lands, and what protects it

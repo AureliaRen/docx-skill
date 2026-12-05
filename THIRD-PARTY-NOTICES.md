@@ -6,7 +6,7 @@ provenance of everything in the repository that is not original work, so that
 upstream attribution travels with the source.
 
 Scope of this file: **every file in the repository** is accounted for below —
-`scripts/` (28 `.py` + 1 `.ps1` — 29 files), `tools/` (2), `tests/` (84),
+`scripts/` (29 `.py` + 1 `.ps1` — 30 files), `tools/` (2), `tests/` (109),
 `references/` (7), `examples/` (2), `.github/` (1), plus the top-level
 documents. Nothing is
 redistributed from a third party: there is no vendored library, no `.xsd` /
@@ -67,12 +67,12 @@ Everything else is original work for this project:
 - **Formula chain** — `linear_to_latex.py`, `math_omml.py`, `docx_mathify.py`,
   `insert_formula.py`, `fix_phasor_dot.py`
 - **Local capabilities** — `table_width.py`, `fix_zoom.py`, `fix_fonts.py`,
-  `merge_docs.py`, `pdf_export.ps1`
+  `merge_docs.py`, `pdf_export.ps1`, `pdf_scrub.py`
 - **Runtime plumbing** — `_bootstrap.py`, `encoding.py`, `minidom_compat.py`,
   `docx_utils.py`, `docx_pack.py`
 - **Acceptance tooling** — `tools/word_accept.py`, `tools/README.md`
-- **Tests** — `tests/` (84 files: 83 `test_*.py` modules plus the `_omml.py`
-  helper)
+- **Tests** — `tests/` (109 files: 107 `test_*.py` modules plus the
+  `_helpers.py` and `_omml.py` helpers)
 - **Reference documentation** — `references/` (7 documents: `font-scheme`,
   `formula-guide`, `merge-and-export`, `revisions-and-comments`,
   `table-geometry`, `toc`, `editing-traps`)

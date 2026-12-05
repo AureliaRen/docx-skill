@@ -73,7 +73,11 @@ so the equations stay searchable and nothing degrades into an image. It is not a
 general docx→PDF converter. Two prerequisites have to hold — **the document
 contains OMML equations**, and **it runs on Windows with Microsoft Word
 installed** — because it drives Word COM. See
-[Exporting to PDF](SKILL.md#exporting-to-pdf-additional-capability).
+[Exporting to PDF](SKILL.md#exporting-to-pdf-additional-capability). The export
+leaves provenance on the file (`/Creator` and `/Producer` name Word, the dates
+carry the machine's UTC offset, each export gets a fresh `/ID`);
+[`pdf_scrub.py`](SKILL.md#scrubbing-an-exported-pdf) removes it, but only when you
+name it on the command line.
 
 ## A table of contents that reads correctly without Word
 
@@ -331,24 +335,24 @@ success.
 
 ## Scripts
 
-`scripts/` holds **28 `.py` + 1 `.ps1` = 29 files**, all flat, no sub-package and
+`scripts/` holds **29 `.py` + 1 `.ps1` = 30 files**, all flat, no sub-package and
 no `__init__.py`. The split below follows one definition, and `ci.yml` derives it
 mechanically rather than trusting this prose — two unioned rules,
 `_*`-prefixed **or** no `if __name__ == "__main__"` guard, mean *pure library*:
 
 | Bucket | Count | Test |
 |---|---|---|
-| **CLI** | **27** | carries a `__main__` guard, so it can be run from a shell |
+| **CLI** | **28** | carries a `__main__` guard, so it can be run from a shell |
 | **pure library** | **1** | `_bootstrap.py` — private, imported before argument parsing, never run on its own |
 
-Of those 27 CLIs, **20 expose an argparse surface** (`--help` prints `usage: …`)
+Of those 28 CLIs, **21 expose an argparse surface** (`--help` prints `usage: …`)
 and are tabulated first. The other 7 have a `__main__` but no argparse: six print
 a one-line `… is a library module, import it:` self-description (`docx_pack`,
 `docx_utils`, `encoding`, `linear_to_latex`, `math_omml`, `minidom_compat`) and
 `fix_phasor_dot` runs its self-check. They are imported by bare name, exactly
 like `_bootstrap`. Full flags per command are in [SKILL.md](SKILL.md).
 
-**CLI tools (20 `.py` with argparse)**
+**CLI tools (21 `.py` with argparse)**
 
 | File | What it does |
 |---|---|
@@ -372,6 +376,7 @@ like `_bootstrap`. Full flags per command are in [SKILL.md](SKILL.md).
 | `merge_docs.py` | Appends one document to another, keeping styles / numbering / media (`base src out`) |
 | `docx_preview.py` | Renders and lints the layout: `--pdf` / `--pages DIR` (per-page PNG, `--dpi`) / `--lint` (fill ratio, half-empty and blank pages, oversized images, split tables, orphan last lines) / `--gaps` (page-tail white in mm, `--max-tail-gap`, `--skip-last-page-gap`, `--no-header-band`) / `--json` |
 | `docx_footer.py` | Read-only footer health check, JSON on stdout: `check` / `--section` — footer shape, box width, and whether the page number actually fits |
+| `pdf_scrub.py` | Strips the author / producer fingerprints an exported PDF carries (Info keys, the XMP packet, the timestamps): `--check` reports only (`--json`), `-o` writes elsewhere, a bare run scrubs in place. Exit `3` from `--check` means fingerprints are still there. Never called by anything else — see [Scrubbing an exported PDF](SKILL.md#scrubbing-an-exported-pdf) |
 
 The one file in `scripts/` that is not a `.py`: `pdf_export.ps1` is the PowerShell export path —
 Word COM, `ExportAsFixedFormat(17)`, opened `ReadOnly` (`-DocxPath` /
@@ -425,7 +430,7 @@ input.
 ## Layout
 
 ```
-scripts/     flat CLI modules, imported by bare name — 29 files (28 .py + 1 .ps1)
+scripts/     flat CLI modules, imported by bare name — 30 files (29 .py + 1 .ps1)
 tools/       Word COM acceptance helper — word_accept.py, which owns --page-probe
 references/  longer notes loaded on demand
 tests/       pytest suite
@@ -490,9 +495,10 @@ both numbers come from one run. No row is a number to chase by editing a constan
 `skipped <= collected / 4`. The floor is a measured value, so it moves only when a
 new test actually *runs* on a runner — a test that skips there changes nothing.
 
-`tests/` holds 83 `test_*.py` modules plus one shared helper, `_omml.py`. `pypdfium2`
-backs the PDF text-layer assertions and `pytest` is the runner; neither is a runtime
-dependency. Word COM tests skip exactly the same way when Word is absent.
+`tests/` holds 107 `test_*.py` modules plus two shared helpers, `_helpers.py` and
+`_omml.py`. `pypdfium2` backs the PDF text-layer assertions and `pytest` is the
+runner; neither is a runtime dependency. Word COM tests skip exactly the same way
+when Word is absent.
 
 ## License
 

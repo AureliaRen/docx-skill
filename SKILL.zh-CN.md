@@ -6,13 +6,13 @@ license: MIT
 
 # docx — 离线 docx 处理
 
-`scripts/` 全平铺，**28 个 `.py` + 1 个 `.ps1` = 29 个文件**。**27 个是 CLI**（各自带 `if __name__ == "__main__"`
-守卫，能直接从命令行跑），**`_bootstrap.py` 是唯一的纯库**；这 27 个里 **20 个有 argparse 表面**（`--help` 打印 `usage: …`），另 7 个有 `__main__` 但没有 argparse——6 个只打印一行「是库模块，import 它」自述（`docx_pack` / `docx_utils` / `encoding` / `linear_to_latex` / `math_omml` / `minidom_compat`），`fix_phasor_dot.py` 跑的是自检。另有 `tools/word_accept.py` 做文档级外挂验收（Word COM 实测页码，`--page-probe` 只属于它）。一律 `python -X utf8 scripts/<名>.py ...`，参数以各文件 `main()` 为准。
+`scripts/` 全平铺，**29 个 `.py` + 1 个 `.ps1` = 30 个文件**。**28 个是 CLI**（各自带 `if __name__ == "__main__"`
+守卫，能直接从命令行跑），**`_bootstrap.py` 是唯一的纯库**；这 28 个里 **21 个有 argparse 表面**（`--help` 打印 `usage: …`），另 7 个有 `__main__` 但没有 argparse——6 个只打印一行「是库模块，import 它」自述（`docx_pack` / `docx_utils` / `encoding` / `linear_to_latex` / `math_omml` / `minidom_compat`），`fix_phasor_dot.py` 跑的是自检。另有 `tools/word_accept.py` 做文档级外挂验收（Word COM 实测页码，`--page-probe` 只属于它）。一律 `python -X utf8 scripts/<名>.py ...`，参数以各文件 `main()` 为准。
 
 输出约定按脚本而异，这是刻意的：
 
 - **stdout 给 JSON** —— `docx_create`、`docx_read`、`docx_edit`、`docx_validate`、`docx_comments`、`docx_revisions`、`docx_section`、`docx_numbering`、`docx_crossref`、`docx_toc`。这些拿去解析。
-- **人类可读文本** —— `docx_mathify`、`table_width`、`insert_formula`、`docx_template`（`fill` 除外，它往 stdout 写 JSON）、`fix_fonts`、`fix_zoom`、`merge_docs`、`pdf_export.ps1`（**是 PowerShell，不是 Python**，用 `pwsh` 调；没有 `pdf_export.py`）、`docx_pack`（裸跑会告诉你该怎么 import）、以及 `docx_common --api`（函数名 + 签名清单）。这些是给你看的进度。
+- **人类可读文本** —— `docx_mathify`、`table_width`、`insert_formula`、`pdf_scrub`（默认人类可读，`--check --json` 打一个 JSON 对象）、`docx_template`（`fill` 除外，它往 stdout 写 JSON）、`fix_fonts`、`fix_zoom`、`merge_docs`、`pdf_export.ps1`（**是 PowerShell，不是 Python**，用 `pwsh` 调；没有 `pdf_export.py`）、`docx_pack`（裸跑会告诉你该怎么 import）、以及 `docx_common --api`（函数名 + 签名清单）。这些是给你看的进度。
 - **两者按需给** —— `docx_preview` 默认打人类可读的行，加 `--json` 打一个 JSON 对象；同一次运行两种格式不会混。
 
 退出码是可依赖的：`0` 成功、`1` 预期内的失败、`2` 用法错误。完整表与唯一的「部分成功」码 `3` 见[退出码](#退出码)。
@@ -157,6 +157,7 @@ pack("unpacked/", "out.docx", original="in.docx")
 | `<w:zoom>` 缺 `w:percent` | `python scripts/fix_zoom.py in.docx [-o out.docx] [--percent 120]` |
 | docx → PDF（文本层不掉） | `pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf]` |
 | 渲染 + 版面自检（PDF、每页 PNG、半空页报告） | `python scripts/docx_preview.py in.docx --pdf out.pdf --pages png/ --lint --json` |
+| 查 / 洗导出 PDF 上的出处 | `python scripts/pdf_scrub.py out.pdf --check`（有指纹 exit 3）→ `python scripts/pdf_scrub.py out.pdf -o clean.pdf` |
 
 常用命令（均已对本机 `--help` 验过 exit=0）：
 
@@ -1309,6 +1310,27 @@ pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf]
 
 带 OMML 的文档别走 WPS。
 
+### 清洗导出的 PDF
+
+上面那条导出能把文本层留住，但它同时会给文件盖上**出处**。`ExportAsFixedFormat($pdf, 17)` 是两参形式，行为等价 `IncludeDocProps=false`：`/Author` `/Title` `/Subject` `/Keywords` **不写**，所以 `python-docx` 写进 `docProps/core.xml` 的东西一样都到不了 PDF。真正每次都写的是这三类：
+
+- **`/Creator` 与 `/Producer`** —— 都是 `Microsoft® Word 适用于 Microsoft 365`，同样的两个串还会在 XMP 包里以 `pdf:Producer`、`xmp:CreatorTool` 再出现一次。这说的是软件，不是你。
+- **`/CreationDate` 与 `/ModDate`** —— 本地时间且把时区写全（`+08'00'`），等于把机器的时区范围缩小到一档。
+- **`/ID` 以及 `xmpMM:DocumentID` / `InstanceID`** —— 每次导出都是新的 uuid，于是两份 PDF 能被认出「同一次导出」。这也意味着导出永远不可字节复现。
+
+这些都不影响正文；审计或法务留证时你反而**想要**它。所以工具链自己从不清洗。`pdf_scrub.py` 只服务一种场景：PDF 要交出去、而出处不必跟着走 —— 且它只能从命令行点名调用：
+
+```bash
+python scripts/pdf_scrub.py out.pdf --check          # 只报不写，有指纹 exit 3
+python scripts/pdf_scrub.py out.pdf --check --json   # 同上，机器可读
+python scripts/pdf_scrub.py out.pdf -o clean.pdf     # 写到别处
+python scripts/pdf_scrub.py out.pdf                  # 原地清洗
+```
+
+它清 Info 字典、删 XMP 包，再以 `garbage=3, deflate=True` 存盘。两个细节不显眼但都是承重的：MuPDF 自己在 `save()` 时往 catalog 写 `/Info<</Producer(MuPDF x.y.z)>>`，所以存盘前要把这个键置空，存盘后再把输出字节里的 `% Written by MuPDF` 注释等长抹掉 —— 否则只是把 Word 的出处换成 MuPDF 的。另外指纹搜索走三种编码（原始 UTF-8、原始 UTF-16BE、以及把 `<FEFF…>` 十六进制串解码后再搜），因为 Word 的 `/Creator` 和 `/Producer` 正是以十六进制串形式写的，只扫 UTF-8 一条都命不中。
+
+清洗会重写整个文件：交叉引用表重建、流重压缩、时间戳消失。不可逆，所以出结果之前先留着原导出。它还要 PyMuPDF，而 `requirements.txt` 里只有 `pypdfium2` —— 缺 `fitz` 是 exit `1` 加一行 `error:`，不是 traceback。工具链里没有别的文件 import 这个模块、没有环境变量能打开它，`pdf_export.ps1` 与 `docx_preview.py` 都不调用它。
+
 ## 工作流程：每次存盘之后的那几项检查
 
 四条规矩，每一条都是真实交付事故换来的。有人给一份「阅读批注作业」做 Word 排版，成品要交。工具链就在手边，他一个检测器都没用，改走「转 PDF → 转 PNG → 肉眼看图 → 手动量 y 坐标」这一套，前后返工了**十几轮**。事后对成品跑一次 `--lint`，它当场说出了他肉眼追了十几轮的同一批问题：
@@ -1515,10 +1537,10 @@ top_margin_mm + head_gap_mm == 正文首行的 y（mm）
 ## 目录结构
 
 ```
-scripts/     平铺，按裸模块名 import —— 28 个 .py + 1 个 .ps1 = 29 个文件（27 个 CLI，1 个纯库）
+scripts/     平铺，按裸模块名 import —— 29 个 .py + 1 个 .ps1 = 30 个文件（28 个 CLI，1 个纯库）
 references/  较长的做法笔记，按需加载 —— 7 篇
 tools/       Word COM 验收辅助；--page-probe 在这里，即 word_accept.py
-tests/       pytest 套件 —— 84 个 .py（83 个 test_*.py + _omml.py 辅助）
+tests/       pytest 套件 —— 109 个 .py（107 个 test_*.py + _helpers.py 与 _omml.py 两个辅助）
 ```
 
 ## 写到哪儿去，以及有什么保护
