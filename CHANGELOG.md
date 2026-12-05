@@ -5,7 +5,7 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.8] - 2026-12-05
 
 ### Added
 
@@ -1288,7 +1288,8 @@ closed and the sample data in the tests was replaced with neutral fixtures.
 - An existing `X.bak` is overwritten on the next in-place apply. The command
   says so on stdout; it does not rotate backups.
 
-[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.7...HEAD
+[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.8...HEAD
+[1.3.8]: https://github.com/AureliaRen/docx-skill/compare/v1.3.7...v1.3.8
 [1.3.7]: https://github.com/AureliaRen/docx-skill/compare/v1.3.6...v1.3.7
 [1.3.6]: https://github.com/AureliaRen/docx-skill/compare/v1.3.5...v1.3.6
 [1.3.5]: https://github.com/AureliaRen/docx-skill/compare/v1.3.4...v1.3.5
