@@ -225,7 +225,7 @@ features need it — every other script runs on a machine with no Office at all.
 
 ## Use
 
-Every script runs from a shell on its own, and **20 of the 27 CLIs expose an
+Every script runs from a shell on its own, and **21 of the 28 CLIs expose an
 argparse surface** — start with `--help`:
 
 ```bash

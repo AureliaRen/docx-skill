@@ -50,6 +50,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   partial success). Scrubbing rewrites the whole file and is not reversible; the
   export is never modified in place unless no `-o` is given.
 
+### Fixed
+
+- **`README.md` still said "20 of the 27 CLIs expose an argparse surface" in the
+  Use section while the same file's own table, eighty lines later, said 28 CLIs
+  and 21 with argparse.** The sentence was written at `d20df81` (2026-11-23,
+  P17-P22), when the tree held 27 CLIs of which 20 carried an argparse surface,
+  so it was right then and went stale as the counts moved. The P39 recount
+  corrected the table but not this sentence, so the two halves of one page
+  disagreed. It now reads **21 of the 28 CLIs** and matches the tree (28 CLIs,
+  21 argparse surfaces). A scan of every tracked `.md` for the same seven
+  quantities returns no other stale value.
+- **The three older count blocks in this file were checked against the tree at
+  their own tags and left alone**, because they are historically right and only
+  look wrong from today. The `1.3.1` entry says "28 `.py` + 1 `.ps1` = 29
+  files" and "84 `.py` (83 `test_*.py`)" — both match `v1.3.1`; the `1.3.0`
+  entry says "83 `.py` (82 `test_*.py`)" — that matches `v1.3.0`; and the P12
+  entry says "`scripts/` 27 -> 28 (27 `.py` + 1 `.ps1`, 26
+  CLIs of which 19 carry an argparse surface)" matches `ce4fb64` exactly: 26
+  `.py` + 1 `.ps1` = 27 files before, 27 `.py` + 1 `.ps1` = 28 after, 26 CLIs and
+  19 argparse surfaces on the new side. The "27 -> 28" is the file total and the
+  "27 `.py`" is the post-change `.py` count; the two 27s are a coincidence, not a
+  contradiction. Do not "fix" these to today's numbers - a changelog that
+  rewrites its own history stops being a record.
+
 ## [1.3.8] - 2026-12-05
 
 ### Added
