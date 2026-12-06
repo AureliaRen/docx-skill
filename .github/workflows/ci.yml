@@ -399,15 +399,24 @@ jobs:
           python - "$log" "$collect_log" <<'PY'
           import pathlib, re, sys
 
-          MIN_PASSED = 2659                        # monotone floor, measured on a clean clone
-                                                   # 2026-12-05 PR#14 four legs: ubuntu 2659/943
-                                                   # (both pythons), windows 2676/926 (both);
-                                                   # accounted == collected == 3602 on every leg.
+          MIN_PASSED = 2702                        # monotone floor, measured on a clean clone
+                                                   # 2026-12-06 PR#15 four legs: ubuntu 2702/953
+                                                   # (both pythons), windows 2719/936 (both);
+                                                   # accounted == collected == 3655 on every leg.
                                                    # The floor is the WEAKEST leg (ubuntu).
-                                                   # +92 on the weakest leg = 123 newly collected
-                                                   # minus 31 that skip without Office (the P37/P38
-                                                   # metadata and detemplate tests need python-docx
-                                                   # and, for the Word-level checks, Office).
+                                                   # +43 on the weakest leg = 53 newly collected
+                                                   # minus 10 that skip without PyMuPDF (the P39
+                                                   # pdf_scrub tests import fitz, which is not in
+                                                   # requirements.txt). The local tree moved by +53
+                                                   # as well, so never read a local delta as a floor.
+                                                   # Previous floor 2659 was the ubuntu reading of
+                                                   # PR#14: 2026-12-05, ubuntu 2659/943 (both
+                                                   # pythons), windows 2676/926 (both), with
+                                                   # accounted == collected == 3602 on every leg.
+                                                   # +92 there = 123 newly collected minus 31 that
+                                                   # skip without Office (the P37/P38 metadata and
+                                                   # detemplate tests need python-docx and, for the
+                                                   # Word-level checks, Office).
                                                    # Previous floor 2567 was PR#13's ubuntu reading:
                                                    # +93 = 117 collected minus 24 skipped (the P36
                                                    # spacing aliases and the P35 hmtx probes).
