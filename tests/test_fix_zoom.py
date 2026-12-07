@@ -232,12 +232,12 @@ def test_docx_create_output_carries_no_structure_fingerprints(tmp_path):
     assert rep["markers"] == []
     assert rep["styles_with_effects"] is False
     assert rep["custom_xml_parts"] == []
-    # fix_zoom 补过 w:percent 之后，归一化必须做到 Word 16 的写法：
-    # 只剩 percent，没有 w:val="bestFit"（那个组合没有任何 Word 会写）
+    # fix_zoom 只补 w:percent、保留 w:val；detemplate 不再归一混合态，因为那是
+    # Word 在「按页最佳」视图下亲笔写的写法（docs/reports/P40-A-ZOOM-PROBE.md）。
+    # 所以这里要断的是「混合态原样留下」，不是「只剩 percent」。
     with zipfile.ZipFile(str(out)) as zf:
         settings = zf.read("word/settings.xml").decode("utf-8")
-    assert '<w:zoom w:percent="100"/>' in settings
-    assert "bestFit" not in settings
+    assert '<w:zoom w:val="bestFit" w:percent="100"/>' in settings
 
 
 def test_docx_create_keeps_the_structure_when_detemplate_is_off(tmp_path):
@@ -250,6 +250,10 @@ def test_docx_create_keeps_the_structure_when_detemplate_is_off(tmp_path):
                    extra_env={"DOCX_DETEMPLATE": "off"})
     assert proc.returncode == 0, proc.stderr
 
+    # 只剩 3 个，不是漏测：docx_create 链路跑过 fix_docx，settings.xml 里是
+    # `<w:zoom w:val="bestFit" w:percent="100"/>`。新口径下「缺 w:percent」才算
+    # zoom 指纹，而这个混合态是 Word 在「按页最佳」视图下亲笔写的合法形式
+    # （docs/reports/P40-A-ZOOM-PROBE.md），所以 zoom-bestfit 这一项不该再报。
     assert structure_fingerprints(out)["markers"] == [
-        "styles-with-effects", "custom-xml", "template-rsid", "zoom-bestfit"]
+        "styles-with-effects", "custom-xml", "template-rsid"]
     assert metadata_fingerprints(out)["markers"] == []

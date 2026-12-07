@@ -5,6 +5,34 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.10] - 2026-12-07
+
+### Fixed
+
+- **The `zoom-bestfit` marker now means "`bestFit` without `w:percent`", not
+  "`bestFit`" (P40-C).** 1.3.9 claimed `<w:zoom w:val="bestFit" w:percent="N"/>`
+  is "a spelling no Word ever writes". That is wrong. A Word 16 probe
+  (`docs/reports/P40-A-ZOOM-PROBE.md`, 116 Word round-trips) shows Word itself
+  saving that hybrid whenever the view is "fit to page" — `wdPageFitBestFit` +
+  save gives `<w:zoom w:val="bestFit" w:percent="138"/>`, `fullPage` /
+  `textFit` the same, and with a 650x487 window bestFit lands on 100 and Word
+  writes `<w:zoom w:val="bestFit" w:percent="100"/>`, byte-identical
+  (SHA256) to what `fix_settings_xml` produces. Of 180 samples Word really
+  wrote, **0** lacked `w:percent`; only `PageFit=None` writes the bare
+  `<w:zoom w:percent="N"/>`. Consequences:
+  * `docx_utils._zoom_is_best_fit` reports True only for a `<w:zoom
+    w:val="bestFit"/>` that carries no `w:percent` — so a `docx_create`
+    package, which runs through `fix_zoom` and therefore holds the hybrid, no
+    longer carries a `zoom-bestfit` marker;
+  * `docx_utils._detemplate_zoom` returns an already-percented element
+    byte-identical instead of normalising it to `<w:zoom w:percent="N"/>`;
+    only the percent-less form is rewritten (to `<w:zoom w:percent="100"/>`);
+  * the `detemplate_structure` docstring, `SKILL.md`, `SKILL.zh-CN.md` and
+    `references/editing-traps.md` say "the percent-less `bestFit` zoom"
+    instead of "a spelling Word never writes".
+  **`fix_zoom` itself is unchanged**: `fix_settings_xml` always kept `w:val`, and
+  that was right all along — its hybrid output is a legal Word spelling.
+
 ## [1.3.9] - 2026-12-06
 
 ### Added
@@ -1357,7 +1385,8 @@ closed and the sample data in the tests was replaced with neutral fixtures.
 - An existing `X.bak` is overwritten on the next in-place apply. The command
   says so on stdout; it does not rotate backups.
 
-[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.9...HEAD
+[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.10...HEAD
+[1.3.10]: https://github.com/AureliaRen/docx-skill/compare/v1.3.9...v1.3.10
 [1.3.9]: https://github.com/AureliaRen/docx-skill/compare/v1.3.8...v1.3.9
 [1.3.8]: https://github.com/AureliaRen/docx-skill/compare/v1.3.7...v1.3.8
 [1.3.7]: https://github.com/AureliaRen/docx-skill/compare/v1.3.6...v1.3.7

@@ -270,8 +270,13 @@ _WT_TEXT_RE = re.compile(r"<w:t(?:\s[^>]*)?>(.*?)</w:t>", re.S)
 #   customXml/item1.xml + itemProps1.xml + _rels/item1.xml.rels - a new Word
 #                                package has none of them, and a Word re-save
 #                                will *not* clean them up for you;
-#   the template rsid constants and `<w:zoom w:val="bestFit"/>` (no w:percent),
-#                                a spelling Word never writes.
+#   the template rsid constants and a <w:zoom w:val="bestFit"/> that carries no
+#                                w:percent.  The missing attribute is the
+#                                fingerprint, not bestFit: Word writes bestFit
+#                                together with a percent of its own whenever the
+#                                view is "fit to page" (P40-A Word probe,
+#                                docs/reports/P40-A-ZOOM-PROBE.md - 180 Word-saved
+#                                samples, none of them without w:percent).
 #
 # structure_fingerprints reports them; detemplate_structure removes them.  Both
 # are content-blind by design: nothing here reads the text a reader sees.
@@ -717,12 +722,23 @@ def _rsid_values(text: str) -> list:
 
 
 def _zoom_is_best_fit(settings_text) -> bool:
+    """True when a <w:zoom> says bestFit but omits the required w:percent.
+
+    Only the missing attribute is the python-docx fingerprint.  A
+    ``<w:zoom w:val="bestFit" w:percent="N"/>`` element is what Word 16 itself
+    writes while the view is "fit to page" (P40-A Word probe,
+    docs/reports/P40-A-ZOOM-PROBE.md), so that combination is not reported.
+    """
     if not settings_text:
         return False
-    return any(
-        re.search(r'\bw:val\s*=\s*["\']bestFit["\']', m.group(1))
-        for m in _ZOOM_RE.finditer(settings_text)
-    )
+    for m in _ZOOM_RE.finditer(settings_text):
+        attrs = m.group(1)
+        if not re.search(r'\bw:val\s*=\s*["\']bestFit["\']', attrs):
+            continue
+        if re.search(r'\bw:percent\s*=\s*["\']\d+["\']', attrs):
+            continue  # Word writes bestFit + percent itself: not a fingerprint
+        return True
+    return False
 
 
 def _meta_read_package(path: Path):
@@ -1048,14 +1064,18 @@ def _detemplate_zoom(blobs: dict, changed: list, do_it: bool) -> None:
         attrs = m.group(1)
         if not re.search(r'\bw:val\s*=\s*["\']bestFit["\']', attrs):
             return m.group(0)  # w:val="120" or a bare <w:zoom/>: not ours
-        # Word 16 writes exactly <w:zoom w:percent="100"/> - no w:val at all.
-        # Keeping w:val="bestFit" next to a percent (which is what fix_zoom
-        # leaves behind, since it only adds the missing attribute) is a spelling
-        # Word never produces, so it is normalised here as well: a percent
-        # already present is preserved, otherwise 100 is written.
+        # A percent already present means Word wrote this element itself while
+        # the view was "fit to page": <w:zoom w:val="bestFit" w:percent="N"/>
+        # is a legal Word 16 spelling (P40-A Word probe,
+        # docs/reports/P40-A-ZOOM-PROBE.md), not a python-docx fingerprint, so
+        # the element is returned byte-identical.  Only the percent-less form -
+        # what python-docx emits, and what fix_zoom would then top up - gets
+        # rewritten, to the spelling Word writes when PageFit is None.
         percent = re.search(r'\bw:percent\s*=\s*["\'](\d+)["\']', attrs)
+        if percent:
+            return m.group(0)   # Word writes bestFit + percent; leave it alone
         touched += 1
-        return '<w:zoom w:percent="%s"/>' % (percent.group(1) if percent else 100)
+        return '<w:zoom w:percent="100"/>'
 
     after = _ZOOM_RE.sub(repl, before)
     if touched and after != before:
@@ -1090,11 +1110,13 @@ def detemplate_structure(path: str | Path, out: str | Path | None = None, *,
     * remaps the template rsid constants to pseudo-random values, consistently
       across document.xml / settings.xml / headers and footers, keeping the
       number of attributes and elements the same;
-    * rewrites <w:zoom w:val="bestFit"/> (which lacks the schema-required
-      w:percent) as <w:zoom w:percent="100"/>, the spelling Word 16 writes; an
-      element that already carries a percent keeps that value, but its
-      w:val="bestFit" goes too - "bestFit plus percent" is a spelling no Word
-      ever writes, it is what fix_zoom leaves when it only adds the attribute.
+    * rewrites a <w:zoom w:val="bestFit"/> that lacks the schema-required
+      w:percent as <w:zoom w:percent="100"/>.  An element that already carries a
+      percent is left byte-identical, w:val included: Word 16 writes
+      <w:zoom w:val="bestFit" w:percent="N"/> itself whenever the view is
+      "fit to page" (P40-A Word probe, docs/reports/P40-A-ZOOM-PROBE.md), so
+      the mix is a legitimate Word spelling and only the missing attribute is
+      python-docx's.
 
     Everything it does not edit comes out byte-identical, and zip entry order /
     compression method are preserved (the original ZipInfo is reused).  seed
@@ -1175,12 +1197,13 @@ def finalize_output(path: str | Path, *, created: str | None = None,
 
     detemplate=True additionally calls detemplate_structure, which removes the
     *structural* fingerprints (word/stylesWithEffects.xml, the customXml store,
-    the template rsid constants, <w:zoom w:val="bestFit"/>).  Only docx_create
-    asks for it: the editing CLIs must not restructure a document a human is
-    already working on, and removing a part from someone else's file is a
-    different decision from building a fresh one.  Order is detemplate, then
-    scrub - the two touch disjoint parts, but the scrub must be last so the
-    fingerprints it reports on describe the file as it will ship.
+    the template rsid constants, a <w:zoom w:val="bestFit"/> without
+    w:percent).  Only docx_create asks for it: the editing CLIs must not
+    restructure a document a human is already working on, and removing a part
+    from someone else's file is a different decision from building a fresh one.
+    Order is detemplate, then scrub - the two touch disjoint parts, but the
+    scrub must be last so the fingerprints it reports on describe the file as
+    it will ship.
 
     Environment variables:
 
