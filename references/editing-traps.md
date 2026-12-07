@@ -304,7 +304,9 @@ signature is in `docProps/` and in one structural part: `creator` =
 `python-docx`, `Application` = `Microsoft Macintosh Word`, both timestamps
 `2013-12-23T23:15:00Z`, `Words` / `Characters` / `Paragraphs` = `0`
 next to a full page of text, a 438 KB `word/stylesWithEffects.xml` that Word 16
-never writes, and `<w:zoom w:val="bestFit"/>`.
+never writes, and a `<w:zoom w:val="bestFit"/>` that carries no `w:percent`
+(Word writes `bestFit` too, but always with a percent of its own — the missing
+attribute is the fingerprint, not the value).
 
 Why it matters beyond tidiness: the file is supposed to say who wrote it and
 when. A `0` under `Words` is not "unknown", it is a claim that the document
