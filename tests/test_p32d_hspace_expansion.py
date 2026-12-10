@@ -192,6 +192,38 @@ class TestNegativeWidthRejected:
             math_omml.latex_to_omml_lxml(latex)
 
 
+@needs_l2m
+class TestZeroWidthRejected:
+    r"""A zero width is refused for the same reason as a negative one.
+
+    One NBSP is the narrowest unit this chain can emit (measured 3.000pt at
+    Times New Roman 12pt), so a zero-width request cannot be honoured: it used
+    to reach ``_width_to_nbsp_twips`` and come out as one NBSP with
+    ``w:spacing="0"``, i.e. a 3pt gap where the author asked for none.  The
+    caller now refuses zero **before** reaching the floor, which is the part
+    that matters - the floor alone still renders an NBSP minus its spacing.
+    """
+
+    @pytest.mark.parametrize("latex", [
+        r"x\hspace{0pt}y",
+        r"x\kern0pt y",
+        r"x\hskip 0pt y",
+    ])
+    def test_zero_width_is_rejected(self, latex):
+        with pytest.raises(math_omml.LatexGuardError):
+            math_omml.latex_to_omml_lxml(latex)
+
+    def test_the_floor_still_returns_a_usable_unit(self):
+        """The floor is a floor, not a crash.
+
+        A caller that bypasses the guard gets one NBSP with negative spacing
+        rather than ``(1, 0)``, which would draw the NBSP at full width.
+        """
+        k, twips = math_omml._width_to_nbsp_twips(0.0, 3.00)
+        assert k == 1
+        assert twips == -60, "the floor must shrink the NBSP it is forced to emit"
+
+
 # -- Fix A: negative twips behavior -----------------------------------------
 
 class TestNegativeTwipsBehavior:

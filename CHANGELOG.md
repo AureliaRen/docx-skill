@@ -5,6 +5,158 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.11] - 2026-12-10
+
+### Added
+
+- **`docx_validate` reports a header, footer, footnote or endnote that draws
+  Chinese text in a different CJK face from the body**, as a
+  `font-eastern-asia-mismatch` **warning**. `fix_fonts` writes one face into
+  every part it scans, so a difference is a reliable sign that one of them was
+  written by something else — or before that coverage existed. The baseline is
+  the **modal** `w:rFonts/@w:eastAsia` among body `w:r` elements; a part is
+  reported only when **every** run in it disagrees with that baseline, so the
+  ordinary heading-雅黑-over-body-宋体 dispatch inside one part never fires.
+  `w:r` elements nested inside `m:oMath` are excluded from the count: Word's
+  `mc:AlternateContent` fallback writes the pre-OMML form as ordinary `w:r`,
+  and an equation run's face is the math font, not a body face — letting those
+  into the mode drags the baseline to Times New Roman. Severity is warning and
+  `ok` / the exit code do not move, on the same reasoning as
+  `omml_empty_slot`: every glyph renders, only the look is wrong.
+- **`docx_validate` reports a bare `_` or `^` left in body text** as a
+  `bare-script-marker` **warning**. `docx_create`'s `text` field is copied into
+  the run verbatim and never goes through `docx_mathify`, whose plain-script
+  tier would have produced `w:vertAlign`; so a paragraph whose source said
+  `(m0-qt)^(-f/q)` keeps a literal caret and `I_xi_z` keeps a literal
+  underscore — Word draws two ordinary characters where a superscript and a
+  subscript were meant, and no other check in that file noticed. Three
+  questions must all answer yes before a marker counts: it has a base in front
+  of it (not whitespace, not an opening `( [ {`, not another underscore — which
+  keeps a regex `^abc` and a dunder `__init__` out), the token is not a URL,
+  and an underscore is not inside an identifier (two or more ASCII
+  alphanumerics on each side). `U_0`, `R_1` and `x_1` stay in the report,
+  because a one-character side is exactly what a real subscript looks like;
+  runs that were skipped as identifiers are counted and named at the end of
+  `detail` rather than dropped silently. Severity is **warning**: the package
+  opens and every glyph renders, so `ok` and the exit code do not move. The
+  repair is deliberately not here — turning `_` into a subscript automatically
+  would mangle `snake_case` and every code fragment — so the message points at
+  a `latex` block or a `runs` entry with `superscript` / `subscript`. Measured
+  over 1807 documents: 228 carry a finding, 241 body runs, 71 identifier-shaped
+  runs exempted, no false positive.
+- **A `runs[]` entry in a `docx_create` spec takes `color` and `highlight`.**
+  `{"text": "红字", "color": "C4483C", "highlight": "yellow"}` writes
+  `w:color` and `w:highlight` on the run. Both values are validated through
+  `docx_edit.normalize_color` / `normalize_highlight` — the single source for
+  what a colour or a marker name is — so a spec and `docx_edit char-format`
+  accept and refuse exactly the same spellings (`"color": "F00"` is refused
+  here as it is there; a three-digit shorthand is not expanded). The elements
+  reach `w:rPr` at their schema position through `RPR_ORDER`, since
+  `CT_RPr` is a sequence and an out-of-order run property is silently dropped
+  by Word.
+
+### Fixed
+
+- **A table cell or a header/footer value that is not plain text is refused
+  instead of written as its Python repr.** `{"rows": [[{"text": "x",
+  "bold": true}]]}` used to build a document whose cell contained the literal
+  `{'text': 'x', 'bold': True}`, with exit `0` and nothing on stderr; so did
+  `{"header": {"image": "x.png"}}` in a page header. Cells and headers take a
+  string or a number, and any other shape now exits `2` with one `error:`
+  line naming the position — the same failure mode as the `{"hyperlink":
+  false}` silent no-op, where the spec validator checked the *key* and never the
+  *value*. Rich text belongs in a `paragraph` block's `runs`; a formula inside
+  a table cell is still unsupported and the message says so.
+  `docx_section.set_hdrftr_text` keeps its `str(text)` behaviour unchanged —
+  the refusal lives in the spec validator, which is the layer that promises
+  plain text.
+- **`fix_fonts.py` now actually rewrites equation fonts, and reports how many
+  equations it saw.** The counter printed `公式 N` and the number was wrong in
+  two independent ways. First, it walked `p.findall(w:r)`, so it only ever saw
+  `w:r` children of a paragraph — but the runs inside `m:oMath` are `m:r` in the
+  math namespace, and a document has **zero** `w:r` inside `m:oMath` (measured:
+  2 `oMath`, 11 `m:r`, 0 `w:r`). The maths branch therefore never ran: a
+  document whose equation runs were `Cambria Math` came out unchanged while the
+  tool claimed it had unified the fonts. Second, membership was decided by an
+  `id()` set built over every descendant of every `m:oMath`; CPython reuses
+  addresses after a proxy is collected, so ordinary `w:r` elements collided with
+  stale ids and were counted as equation runs — which is why the number drifted
+  between 0, 1 and 2 across runs of the same file. The mechanism is now gone:
+  equation runs are a separate pass over `m:r`, and the element is its own
+  ownership test. `w:rPr` is inserted **before `m:t`** (not at index 0 — `m:r`
+  follows `m:rPr? → w:rPr? → m:t`, a different sequence from `w:r`), the
+  `eastAsia` rule is unchanged (only filled in when missing), and the closing
+  line reads `公式 N 处（M 个 run）` so the equation count and the run count are
+  both visible. `w:rPr` nested inside `m:rPr` — Word for Mac writes a second
+  `w:rFonts` there, present in 145 of 1812 documents scanned — is rewritten by
+  the same rule; Word does not render from it, but leaving `Cambria Math` there
+  makes "the equation fonts are unified" false at the string level forever.
+- **`fix_fonts` now unifies the fonts in headers, footers, footnotes and
+  endnotes, not just the body.** It read `word/document.xml` and
+  `word/styles.xml` and nothing else, so a document whose header drew 楷体 over
+  a 宋体 body came back reporting `正文 4 标题 1` with the header **byte for
+  byte untouched**, exit `0`, and a clean stderr — the tool promised to unify
+  the document's fonts and silently did half the job. Formulas inside a header
+  were missed the same way, since the equation pass hung off the same single
+  part. All four layers (styles, runs, manual headings, equation runs) now run
+  over `document.xml`, `header*.xml`, `footer*.xml`, `footnotes.xml` and
+  `endnotes.xml`, picked by member-name regex — the same rule
+  `docx_validate._OMML_PARTS` already uses, so the repository keeps one answer
+  to "which parts do I look at". Counts are accumulated **across** parts, so
+  `公式 N 处（M 个 run）` is the document's total rather than the body's, and
+  the closing line gains `页眉页脚 N 处（header1, footer1）` only when such a
+  part was scanned — a body-only document prints exactly what it printed
+  before. The failure semantics split on purpose: an unreadable body still
+  raises, while an unreadable header is skipped with one stderr line and a
+  `跳过 N 个部件` note, because an editing tool must not fail a document every
+  other check passed. Every part the regex does not match is written back byte
+  for byte.
+- **A zero-width `\hspace` / `\hskip` / `\kern` is refused instead of being
+  drawn 3pt wide.** One NBSP is the narrowest unit this chain can emit, so
+  `\hspace{0pt}` used to go through `_width_to_nbsp_twips`'s
+  `target_pt <= 0` branch and come out as one NBSP with `w:spacing="0"` —
+  measured **3.000pt** at Times New Roman 12pt, a 3pt gap where the author
+  asked for none. A zero or negative width now falls through the same
+  `invalid_count` path as an unknown unit and is refused by the layer-1
+  guard. The message for the spacing family now names the width as the
+  reason rather than saying the command has no OMML counterpart, because a
+  positive simple dimension does convert.
+
+### Documentation
+
+- `references/editing-traps.md` gained a section on `bottom_border`: adjacent
+  bordered paragraphs merge into one rule (measured: four consecutive bordered
+  paragraphs draw **one** line; bordered/borderless alternation draws one per
+  row at a stable pitch), `sides` with all four edges gives a boxed note that
+  merges across neighbouring paragraphs, and a wrapped paragraph puts its rule
+  under the **last** line. Measured on LibreOffice at 110 dpi; Word was not
+  opened, and the section says so.
+- The four `editing-traps.md` summaries (`README`, `README.zh-CN`, `SKILL`,
+  `SKILL.zh-CN`) listed six traps and had never been updated when the seventh
+  was added; they now name it.
+- `docx_edit meta --detemplate`'s help named the zoom fingerprint as
+  `<w:zoom w:val="bestFit"/>`, which reads as "any bestFit zoom". What the
+  code actually matches is a bestFit zoom **without** `w:percent` — a bestFit
+  that already carries one is Word's own writing and is left byte-identical
+  (v1.3.10). The help now says that, and names the attribute.
+- `references/font-scheme.md` described the equation-run pass by the mechanism
+  that never worked — "the math runs are collected by `id()` into `math_ids`
+  before the rewrite loop", with a code block showing the `id()` set. The
+  conclusion it drew was right (rewrite `ascii`/`hAnsi`/`cs`, leave `eastAsia`
+  alone) but the mechanism was not, and its closing-line sample quoted the old
+  single-number format. Both are rewritten, and a boxed note records why the
+  `id()` approach cannot work so nobody copies it back.
+  `references/formula-guide.md` carried the same stale half-sentence and now
+  anchors on `grep -n 'def fix_math_run'`. `SKILL.md` / `SKILL.zh-CN.md` said
+  the tool "unifies three layers"; equation runs are a fourth, separate pass,
+  which both now say — alongside a section on `bare-script-marker`.
+- The `tests/` file counts in `README`, `README.zh-CN`, `SKILL`,
+  `SKILL.zh-CN` and `THIRD-PARTY-NOTICES` said 110 `test_*.py` modules / 112
+  files; this release adds `test_validate_font_mismatch.py`, so they now say
+  111 / 113. Counted with `git ls-tree -r HEAD --name-only` rather than by
+  eye — the previous figure was already correct at the time it was written and
+  went stale only because a new module landed.
+
 ## [1.3.10] - 2026-12-07
 
 ### Fixed

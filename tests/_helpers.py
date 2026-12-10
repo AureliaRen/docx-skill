@@ -27,6 +27,10 @@ __all__ = [
     "rewrite_part",
     "make_png",
     "one_error_line",
+    "clean_issues",
+    "METADATA_FINGERPRINT",
+    "BARE_SCRIPT_MARKER",
+    "KNOWN_FIXTURE_WARNINGS",
 ]
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -132,10 +136,20 @@ def one_error_line(stderr: str | bytes) -> str:
 
 
 METADATA_FINGERPRINT = "metadata-fingerprint"
+BARE_SCRIPT_MARKER = "bare-script-marker"
+
+
+#: Warnings that are **true findings** on the read-only ``_smoke`` fixtures.
+#:
+#: Both are produced by documents this chain wrote itself, so both are correct
+#: observations about those files rather than false positives.  Tests that pin
+#: "no *other* finding on this document" filter exactly these two and nothing
+#: else; every other code still turns a test red on sight.
+KNOWN_FIXTURE_WARNINGS = frozenset({METADATA_FINGERPRINT, BARE_SCRIPT_MARKER})
 
 
 def clean_issues(rep: dict) -> list:
-    """``rep["issues"]`` minus the P37-D ``metadata-fingerprint`` warning.
+    """``rep["issues"]`` minus the warnings that are true of *every* fixture.
 
     The suite's fixtures are written by python-docx, and the ``_smoke`` corpus
     is this chain's own output, so every one of them carries the template
@@ -144,5 +158,20 @@ def clean_issues(rep: dict) -> list:
     fixture: scrubbing would change the starting point those tests were built
     on, and the warning has its own tests - ``test_docx_validate.py`` section 5
     and ``test_renderer_of.py`` section 4.
+
+    ``bare-script-marker`` (P43-B) joins it for the same reason, and the filter
+    is deliberately the *same* one rather than a per-file allowance:
+    ``_smoke/in.docx`` really does hold ``i_{L}(0^{+}) = i_{L}(0^{-})`` as body
+    text, so the warning is a correct finding about a read-only fixture that
+    cannot be repaired here.  Its own tests are
+    ``tests/test_validate_bare_scripts.py``, which builds fresh documents and
+    never calls this helper - so a regression in the check still fails loudly
+    there, while these long-standing "this document is otherwise clean" tests
+    keep pinning what they were written to pin.
+
+    Do not add a code here because it is inconvenient: a code belongs in this
+    set only when the finding is **true** of the fixture and the fixture is
+    read-only.
     """
-    return [i for i in rep["issues"] if i["code"] != METADATA_FINGERPRINT]
+    return [i for i in rep["issues"]
+            if i["code"] not in KNOWN_FIXTURE_WARNINGS]

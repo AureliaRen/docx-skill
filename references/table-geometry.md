@@ -8,24 +8,24 @@
 
 `table_width.py` 管的是**既有文档的列宽**；`docx_create.py` 管的是**生成时就把版面钉住**。两套键各管一件事，别混：
 
-### `keep_together`：表格不跨页（`docx_create.py:1457`，实现 `_keep_rows_together` `:1254-1280`）
+### `keep_together`：表格不跨页（`docx_create.py:1555`，实现 `_keep_rows_together` `:1352-1372`）
 
 `{"type": "table", …, "keep_together": true}`。Word **没有**表级「keep together」属性，所以这个请求必须分两层写：
 
 | 层 | 落点 | 语义 | 代码 |
 |---|---|---|---|
-| 行 | `w:trPr/w:cantSplit` | 这一行不许被分页切成两半 | `_cant_split()`（`:1242-1257`），走 `docx_utils.TRPR_ORDER` 用 `insert_ordered` 落位 |
-| 段 | 单元格内每个段落 `w:pPr/w:keepNext` | 本行把下一行拽住 | `_keep_rows_together()`（`:1254-1280`），除**末行**外每行每段都写 |
+| 行 | `w:trPr/w:cantSplit` | 这一行不许被分页切成两半 | `_cant_split()`（`:1340-1349`），走 `docx_utils.TRPR_ORDER` 用 `insert_ordered` 落位 |
+| 段 | 单元格内每个段落 `w:pPr/w:keepNext` | 本行把下一行拽住 | `_keep_rows_together()`（`:1352-1372`），除**末行**外每行每段都写 |
 
 **红线：`keepNext` 不是 `trPr` 的子元素。** `TRPR_ORDER`（`scripts/docx_utils.py:1390`）里没有它，写进 `trPr` 会被 Word **静默忽略**，而 `docx_validate` 照样返回 `{"ok": true}` —— 典型的假绿灯。所以这两层必须分开放：`cantSplit` 在 `trPr`，`keepNext` 在 `pPr`。
 
 **`cantSplit` 只禁「拆行」，不禁「表跨页」。** 一张高过一整页的表开了 `keep_together` 仍然会跨页——Word 的行为如此，不是本实现的缺口。它救的是「本来只差两行」的中等表：实测 12 行 + 表头，不开时拆成 6+6 且第 2 页丢表头，开时整表落在一页（LibreOffice 渲染实测）。
 
-**`table_caption` 与紧随的 `table` 默认联动**（`_caption_glues_to_next_table`，`scripts/docx_create.py:1277-1300`），无需 spec 声明：caption 段拿 `keep_with_next`、表首行拿 `cantSplit`。「紧随」是在 **block 列表**上判的（`add_block(doc, block, blocks=blocks, index=i)` 传入 `blocks` 与 `index`），中间插任何一个别的 block 就断开。这属**行为变更**：旧 spec 重跑可能得到不同的分页结果。
+**`table_caption` 与紧随的 `table` 默认联动**（`_caption_glues_to_next_table`，`scripts/docx_create.py:1375-1392`），无需 spec 声明：caption 段拿 `keep_with_next`、表首行拿 `cantSplit`。「紧随」是在 **block 列表**上判的（`add_block(doc, block, blocks=blocks, index=i)` 传入 `blocks` 与 `index`），中间插任何一个别的 block 就断开。这属**行为变更**：旧 spec 重跑可能得到不同的分页结果。
 
 **默认 `False`**：不写这个键时 `trPr` 根本不会生成，产物在表格 XML 层与旧版完全一致。
 
-### `width_frac`：按版心比例给图片定宽（`docx_create.py:1468-1479`）
+### `width_frac`：按版心比例给图片定宽（`docx_create.py:1566-1577`）
 
 `image` block 的 `width_frac` 是**当前节正文宽的比例**，`0 < f ≤ 1`，与 `width_mm` **互斥**（同给 exit `2`、零写盘）：
 
@@ -39,9 +39,9 @@
 - 给了 `width_frac` 就不看 `width_mm`：互斥是校验层先拒绝，不是谁优先。
 - 版心宽度只来自纸张与页边距（`content_width_mm(doc.sections[-1])`），跟字形无关；本仓唯一按**字形宽度**估算的是 `docx_footer` 的页脚检查 —— 它读 `hmtx`，P35-C 起覆盖字体**全 `cmap`**（不再是固定字符集；TNR 3678 / SimHei 28522 / SimSun 28849 / 微软雅黑 29905 个码位），并支持 `.ttc` 字体集合（`simsun.ttc` / `msyh.ttc` 按 `w:rFonts` 族名选 face，选不到退 face 0）。
 
-### `page_break_before`：段前分页（`docx_create.py:984-986`）
+### `page_break_before`：段前分页（`docx_create.py:1082-1084`）
 
-`<w:pageBreakBefore/>` 写在段落的 `<w:pPr>` 里，是 Word 自己在*段落 → 换行和分页*里写的元素。`heading` / `paragraph` 等 block 都吃这个键（`PARA_FORMAT_KEYS`，`:199`），实测 XML 顺序合法、`docx_validate` `ok:true`。
+`<w:pageBreakBefore/>` 写在段落的 `<w:pPr>` 里，是 Word 自己在*段落 → 换行和分页*里写的元素。`heading` / `paragraph` 等 block 都吃这个键（`PARA_FORMAT_KEYS`，`:219`），实测 XML 顺序合法、`docx_validate` `ok:true`。
 
 **用它，别用 `{"type": "page_break"}` 空段。** 分页 block 是「空段落 + 分页 run」，位置由 block 顺序决定：多一个、或连着两个，就多出空白页或把内容顶过一页。段前分页跟着段落走，段落挪到哪分页跟到哪。
 

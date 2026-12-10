@@ -4,6 +4,10 @@ description: "纯离线 Word .docx 工具集：创建/编辑/读取/校验/批�
 license: MIT
 ---
 
+> **安装到本地的副本是快照，可能更新不及时。** 权威且始终最新的版本在 GitHub 仓库：
+> <https://github.com/AureliaRen/docx-skill>。若你手上这份缺少某处文档提到的修复或
+> 功能，先去看仓库（以及它的 Releases），再判断工具做不到。
+
 # docx — 离线 docx 处理
 
 `scripts/` 全平铺，**29 个 `.py` + 1 个 `.ps1` = 30 个文件**。**28 个是 CLI**（各自带 `if __name__ == "__main__"`
@@ -416,7 +420,8 @@ report = toc.build_static_toc(doc, levels=(1, 2, 3), pages=["1", "3", "7"],
     {"type": "paragraph", "runs": [
         {"text": "bold ", "bold": true},
         {"text": "italic", "italic": true},
-        {"text": ", underlined", "underline": true}
+        {"text": ", underlined", "underline": true},
+        {"text": "、红字黄底", "color": "C4483C", "highlight": "yellow"}
     ]},
     {"type": "bullet_list", "items": ["first", "second"]},
     {"type": "numbered_list", "items": ["甲", "乙"], "num_text": "[%1]"},
@@ -430,6 +435,10 @@ report = toc.build_static_toc(doc, levels=(1, 2, 3), pages=["1", "3", "7"],
 ```
 
 `crossref` 把它的域追加到**上一段**，所以上面两个 block 能把一句话拆开写，读起来是 `系统架构如1所示。`。要它自己起一段就设 `"own_paragraph": true`。
+
+`runs[]` 除了 `bold` / `italic` / `underline` / `vert_align`，还收 `color`（字色）与 `highlight`（荧光笔底色）。两者都按 `docx_edit char-format` 的同一套规则校验——`docx_edit.normalize_color` 与 `normalize_highlight` 是唯一来源，所以这里拒 `"color": "F00"` 的方式和那边拒 `--color F00` 一模一样（三位简写不展开）。`color` 是六位十六进制（`#` 可选）或 `auto`；`highlight` 是 `ST_HighlightColor` 名（`yellow`、`darkMagenta`、`none`…），大小写与下划线写法都认。它们经 `RPR_ORDER` 落到 `w:rPr` 的 schema 位置；顺序写错的 run 属性是合法 XML，但会被 Word **静默丢弃**。
+
+**表格单元格与页眉/页脚行都是纯文本。** `header` / `rows` 收字符串或数字，其他形态一律 exit `2`，不再把它的 Python repr 写进单元格——那正是「把 `{"text": "x", "bold": true}` 粘进单元格，产物里出现字面量 `{'text': 'x', 'bold': True}` 且 exit `0`」这个失效模式。富文本请放 `paragraph` 的 `runs`，单元格里的公式不支持（用 `latex` 块）。顶层与 `section_break` 里的 `header` / `footer` 同理。
 
 ## 编号与交叉引用
 
@@ -560,7 +569,7 @@ P36-A 起这一族又扩了五条字母形别名和一个裸 `~`。`\negthinspac
 `raw_spacing=True` 保留 `\qquad`、`\quad`、`\,`、`\;`、`\:`、`\!` 的 LaTeX 原文（XSLT 会丢掉它们）；P36-A 起 `\medspace`、`\thickspace` 与三条 `\neg*` 同样保留原文 —— 这个开关整条跳过 `keep_spacing()`，别名在这条路径上不改写。
 **例外：**`\hspace{W}`、`\hspace*{W}`、`\enspace`、`\hskip W`、`\kern W` **始终**被展开为
 NBSP + `w:spacing`，不受此标志影响——`expand_explicit_spaces()` 在 `raw_spacing`
-分支之前无条件运行（`expand_explicit_spaces` `math_omml.py:720`；`keep_spacing` `:942`）。
+分支之前无条件运行（`expand_explicit_spaces` `math_omml.py:726`；`keep_spacing` `math_omml.py:955`）。
 这套换算的 ≤0.1pt 是 **Word 口径**：`w:spacing` 只有 Word 认——LibreOffice 完全不生效
 （−60 与 −120 twips 的间隙同为 3.434pt），WPS 12.1.0.29161 也只认 NBSP 底宽（2.977pt，
 Word 是 2.976pt）。跨渲染器不可外推。
@@ -805,8 +814,8 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 
 | 层 | 跑在哪 | 覆盖什么 | 做什么 |
 |---|---|---|---|
-| 1. 事前硬拒 | `scripts/math_omml.py:1272`（`assert_no_unsupported_commands`），在 `keep_spacing` 之前 | 54 个已知 LaTeX 排版专属命令名，再加 5 个位置相关的 | 抛错，逐条点名并给出该改成什么 |
-| 2. 事后残留扫描 | `scripts/math_omml.py:1377`（`assert_no_latex_residue`），在 `split_runs_for_upright` 之后 | **任意**命令，包括没听说过的 | 抛错，把在产物里查到的命令照原样报出来 |
+| 1. 事前硬拒 | `scripts/math_omml.py:1294`（`assert_no_unsupported_commands`），在 `keep_spacing` 之前 | 54 个已知 LaTeX 排版专属命令名，再加 5 个位置相关的 | 抛错，逐条点名并给出该改成什么 |
+| 2. 事后残留扫描 | `scripts/math_omml.py:1399`（`assert_no_latex_residue`），在 `split_runs_for_upright` 之后 | **任意**命令，包括没听说过的 | 抛错，把在产物里查到的命令照原样报出来 |
 | 3. 事后体检 | `scripts/docx_validate.py`，code `omml_latex_residue` | 已经落盘的文档 | 加一条 warning；`ok` 与退出码都不动 |
 
 层 1 是唯一能解释**为什么**的一层，因为它在源文本上工作、命令名那时还是名字 —— 但它需要一张清单，
@@ -883,7 +892,7 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 | 命令 | 替代写法 |
 |---|---|
 | `\rule` | 去掉 `\rule`：公式里不画横线 —— 横线用段落边框或表格边框；分数用 `\frac`；要上划线用 `\overline{…}` |
-| `\hspace` | 合法简单尺寸形态（`\hspace{W}`、`\hspace*{W}`）会在进 `latex2mathml` **之前**自动换算成 NBSP + `w:spacing`（精度 ≤0.1pt **是 Word 口径**——`w:spacing` 只有 Word 认，LibreOffice / WPS 复现不出来，别外推）；非法形态（mu 单位、带 `plus`/`minus` 伸缩量、宽度写错）仍被层 1 拒收。`\!` 与 `\,` 同产物，计入 `stats["negspace_as_thin_space"]`：OMML 没有负间距原语 |
+| `\hspace` | 合法简单尺寸形态（`\hspace{W}`、`\hspace*{W}`）会在进 `latex2mathml` **之前**自动换算成 NBSP + `w:spacing`（精度 ≤0.1pt **是 Word 口径**——`w:spacing` 只有 Word 认，LibreOffice / WPS 复现不出来，别外推）；非法形态（mu 单位、带 `plus`/`minus` 伸缩量、宽度写错、**宽度为 0 或负数**）仍被层 1 拒收。`\!` 与 `\,` 同产物，计入 `stats["negspace_as_thin_space"]`：OMML 没有负间距原语 |
 | `\hskip` | 合法简单尺寸形态（`\hskip W`）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt）；非法形态（带伸缩量、宽度写错）仍被层 1 拒收（`\!` 与 `\,` 同产物，P35-A） |
 | `\kern` | 合法简单尺寸形态（`\kern W`）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt）；非法形态（带伸缩量、宽度写错）仍被层 1 拒收（`\!` 与 `\,` 同产物，P35-A） |
 | `\mspace` | 去掉 `\mspace`：它是 MathML 风格的间距写法（`\mspace{1mu}`），本链路只认 LaTeX 那一族；改用 `\qquad`（2em）/ `\quad` / `\,` / `\;` / `\:` / `\` 控制空格（`\!` 与 `\,` 同产物，P35-A） |
@@ -896,6 +905,10 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 | `~` | 不是命令，是 LaTeX 的不换行空格：两条链都落 1 个 NBSP。数学态先改写成控制空格，否则字面 NBSP 被 `latex2mathml` 丢掉；`\text{}` / `\textrm{}` 组内落字面 NBSP，否则控制空格的反斜杠会印进 `mtext`。`\~{n}` 是波浪号重音，原样放过（P36-A） |
 
 `\hspace*{1em}` 不单列：`_CMD_RE` 的 `(\*?)` 把星号吃掉、命令名仍是 `hspace`，一样命中上表那一行（实测，不是读正则推的）。
+
+**宽度写 0 会被拒收，不会被近似。** 本链路最窄的单位是一个 NBSP，`\hspace{0pt}` 若放行会得到「1 个 NBSP + `w:spacing="0"`」——
+实测 **3.000pt**（Times New Roman 12pt），也就是用户要 0 却拿到 3pt 的间隙。所以 `0` 与负宽度走同一条拒收路径（与单位写错同级），
+层 1 的文案会把「宽度不是正数」说成原因（命令本身是支持的）。不需要间隙就把命令删掉。
 
 盒子 —— OMML 无对应结构：
 
@@ -940,7 +953,7 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 
 合法的一侧也实测了：大算符后接带下标的 `\sum` 再写 `\nolimits`，零命中；真的放在定界组里 `\middle` 形式零命中；
 `\def`+`\foo{1}` 后接 `\foo` 转出 `['1']`，`\newcommand`+`{`+`\x`+`}{1}` 后接 `\x` 同样转出 `['1']`。这条规则认的大算符
-就是 `BIG_OPERATORS` 里那 25 个（`scripts/math_omml.py:1009`）。
+就是 `BIG_OPERATORS` 里那 25 个（`scripts/math_omml.py:1022`）。
 
 动手改公式前值得知道的两个细节：
 
@@ -1036,6 +1049,14 @@ error: 2 formula(s) failed to convert
 三条候选规则里，只有它能抓到文本模式残留（5/5）且一条合法路径公式都不误报（0/3）—— 用一个认下的盲点换掉
 三条误报。代价是多一类误报：单独成词的路径片段，`\text{见 \Users 目录}` 的 token 是 `\Users`，实测会被报。
 那是 warning 不是失败，比整片漏掉文本模式便宜。
+
+### 正文里裸着的 `_` / `^`
+
+`docx_create` 的 `text` 字段是**原样灌进 run** 的，不走 `docx_mathify`——那条链的纯上下标阶本来能把 `^` / `_` 落成 `w:vertAlign`。所以源文本写了 `(m0-qt)^(-f/q)` 的段落就留着一个字面脱字符，`I_xi_z` 留着一个字面下划线：Word 画出来是两个普通字符，不是上标和下标。包本身合法、引用全解析得上，这份文件里没有别的检查会注意到。
+
+`docx_validate` 把它报成 `bare-script-marker`，**warning** 级，`ok` 与退出码都不动。这是**检查缺口，不是能力缺口**——修法**故意**不放在这里：自动把 `_` 转成下标，会把 `snake_case`、`BEFORE_MARKER`、每一段代码片段一起改坏。正确做法是把源文本改写成 `latex` 块，或者拆成两个 run、分别打上 `superscript` / `subscript`。
+
+每个 `_` 都报等于狼来了，所以一条标记要**同时**过三关才算数：前面**有基底**（不是空白、不是开括号 `( [ {`、不是另一个下划线——`正则 ^abc` 与 dunder 名 `__init__` 就是这样挡掉的）、这个 token **不是 URL**、且下划线**不在标识符里**（两侧各 ≥2 个 ASCII 字母数字）。`U_0`、`R_1`、`x_1` 会留在报告里，因为单字符一侧正是真下标的样子；被判成标识符而跳过的 run 不会被静默丢掉，而是在 `detail` 末尾单独计数点名。正文里一个这类字符都没有时，它一个键都不长。
 
 要交付之前跑一次：
 
@@ -1249,7 +1270,7 @@ error: table 1: --widths has 5 values but the table has 3 columns; refusing to d
 
 ## 字体：Word 强制的两条铁律
 
-`fix_fonts.py` 一次统一三层——样式层、run 层、手动大标题层——并把中文字体绑到 `eastAsia` 槽，`ascii` / `hAnsi` / `cs` 保持 `Times New Roman`。之所以必须手改 XML，就是因为下面两条规矩。破哪一条，Word 都弹「文件可能已损坏」，不警告、也不静默重排。
+`fix_fonts.py` 一次统一三层——样式层、run 层、手动大标题层——并把中文字体绑到 `eastAsia` 槽，`ascii` / `hAnsi` / `cs` 保持 `Times New Roman`。公式 run（`m:oMath` 内的 `m:r`）另走独立一遍，只改 `ascii`/`hAnsi`/`cs`、`eastAsia` 仅缺失才补。之所以必须手改 XML，就是因为下面两条规矩。破哪一条，Word 都弹「文件可能已损坏」，不警告、也不静默重排。
 
 1. **`w:rPr` 内同名子元素重复就是非法。** `w:rPr` 是 `xsd:sequence`、多数子元素声明 `maxOccurs="1"`，所以第二个 `w:rFonts` 就是 schema 违规——尽管解析器照样读得出来。真 Word 与 WPS 打开带重复的文件都会弹修复提示。`dedupe_rpr(rpr)` 在任何事之前先把同名子元素压到**最后一个**，于是后写的属性胜出——与宽容的读取器采用的优先级一致。
 2. **`w:rFonts` 必须是 `w:rPr` 的第一个子元素。** 它开的是 `CT_RPr` 序列。删掉旧 `rFonts` 之后，新元素必须用 `rpr.insert(0, rf)` 塞回去；用 `append` 会把它停在末尾——那是一棵合法 XML 树、一个非法 `w:rPr`，Word 直接拒。那一行就是 `set_fonts(rpr, ea)`。
@@ -1259,6 +1280,12 @@ python scripts/fix_fonts.py in.docx [more.docx ...] [--heading-threshold 14]
 ```
 
 run 按所在段落是不是标题分派；一个没有 `w:pStyle`、字号又达到 `--heading-threshold`（默认 14 pt）的 run 会被当成**手动大标题**——这是唯一能兜住「作者靠手调字号冒充标题、没套 `Heading 1`」的办法。`m:oMath` 里的公式 run 是例外：只改 `ascii` / `hAnsi` / `cs`，`eastAsia` 不动，因为 OMML 自己管字形选择，覆盖 `eastAsia` 会让公式观感肉眼可见地变差。
+
+**上面四层都对五类部件各跑一遍，不止正文**：`word/document.xml`、`word/header*.xml`、`word/footer*.xml`、`word/footnotes.xml`、`word/endnotes.xml`。部件按**成员名正则**选（与 `docx_validate._OMML_PARTS` 同一条规则），不硬编码 `header1.xml`——有几份是这个文档的属性。正则没命中的部件**逐字节原样写回**，这是「就地改写敢不敢用」的边界。
+
+正文解析失败照旧抛；页眉解析失败则跳过该部件、stderr 一行、收尾行记一笔。这个不对称是刻意的：正文读不出来说明文件坏了，而这是个编辑工具，一个坏页眉不该让整份文档失败。
+
+> v1.3.11 之前**只读正文**。一份页眉楷体、正文宋体的文档跑完只报「正文 4 标题 1」，页眉一个字节没动，`exit 0`、stderr 空。页眉里的公式同样被漏掉。语料里 21 份文档有页眉页脚文字、其中 1 份页眉里还有公式——不是边角情况。
 
 文件经临时文件 + `shutil.move` 就地改写，中断不会毁原文件。**但它不留额外副本**：与 `docx_mathify --inplace`、`docx_template apply --to` 不同，`fix_fonts` 不产 `.bak`，原件重要就自己先复制。
 
@@ -1531,7 +1558,7 @@ top_margin_mm + head_gap_mm == 正文首行的 y（mm）
 | `references/font-scheme.md` | 中英文混排字体规范、`w:rPr` 顺序与去重、`--heading-threshold` 语义、标题为什么默认是黑的以及怎么有意给它上色 |
 | `references/merge-and-export.md` | 合并后版心/编号/图片出问题、Word COM 导出细节、PIL 多页 PDF 写法、手工驱 `soffice` 的 `-Wait` 与 `docx_preview.py` |
 | `references/revisions-and-comments.md` | 批注与修订的 OOXML 表示与命令行语义 |
-| `references/editing-traps.md` | 改既有文档结果悄悄错了：`cell.text =` 把多 run 单元格压平、野 `vertAlign` 让整行变下标、`inline_shapes` 索引漂移、空 `drawing` 让 Word 拒开、WPS/Word 占用报 `PermissionError`、控制台 cp936 乱码 |
+| `references/editing-traps.md` | 改既有文档结果悄悄错了：`cell.text =` 把多 run 单元格压平、野 `vertAlign` 让整行变下标、`inline_shapes` 索引漂移、空 `drawing` 让 Word 拒开、WPS/Word 占用报 `PermissionError`、控制台 cp936 乱码，以及包元数据还带着生成器的指纹 |
 | `references/toc.md` | 写静态目录：两遍法（先 `page-probe` 量页码、再写条目）、制表位与点引线、全套坑表、五种页码页脚模板（`zh` / `custom` 占位符） |
 
 ## 目录结构
@@ -1540,7 +1567,7 @@ top_margin_mm + head_gap_mm == 正文首行的 y（mm）
 scripts/     平铺，按裸模块名 import —— 29 个 .py + 1 个 .ps1 = 30 个文件（28 个 CLI，1 个纯库）
 references/  较长的做法笔记，按需加载 —— 7 篇
 tools/       Word COM 验收辅助；--page-probe 在这里，即 word_accept.py
-tests/       pytest 套件 —— 109 个 .py（107 个 test_*.py + _helpers.py 与 _omml.py 两个辅助）
+tests/       pytest 套件 —— 113 个 .py（111 个 test_*.py + _helpers.py 与 _omml.py 两个辅助）
 ```
 
 ## 写到哪儿去，以及有什么保护

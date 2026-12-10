@@ -71,7 +71,7 @@ Everything else is original work for this project:
 - **Runtime plumbing** — `_bootstrap.py`, `encoding.py`, `minidom_compat.py`,
   `docx_utils.py`, `docx_pack.py`
 - **Acceptance tooling** — `tools/word_accept.py`, `tools/README.md`
-- **Tests** — `tests/` (109 files: 107 `test_*.py` modules plus the
+- **Tests** — `tests/` (113 files: 111 `test_*.py` modules plus the
   `_helpers.py` and `_omml.py` helpers)
 - **Reference documentation** — `references/` (7 documents: `font-scheme`,
   `formula-guide`, `merge-and-export`, `revisions-and-comments`,

@@ -1,5 +1,9 @@
 # docx skill
 
+> **权威仓库（始终最新）：** <https://github.com/AureliaRen/docx-skill>。
+> 磁盘上别处的副本都是快照，可能更新不及时；判断某个功能是否存在之前，
+> 先看仓库与它的 Releases。
+
 基于 `python-docx` + `lxml` 的**纯离线** Word 工具集：创建/编辑/读取/校验/批注/修订/模板套用之外，带两项自研能力——**LaTeX → OMML 原生公式链**（不进 Word、不依赖 pandoc/LaTeX 发行版）与**表格几何三处一致**（`tblW` / `gridCol` / `tcW`）。
 
 > 本文是 [README.md](README.md) 的中文镜像：同一批 H2/H3 章节、同一顺序、同一信息量（`### 不止于此` ↔ `### Beyond the basics`，`### 长文档笔记` ↔ `### Reference notes`）。英文版为发布主版，两份如有措辞差异以英文版为准。命令、脚本名、参数名、XML 元素名一律保留原文，不做翻译。
@@ -316,7 +320,7 @@ examples/   示例 spec（basic.json / formulas.json）
 | [references/revisions-and-comments.md](references/revisions-and-comments.md) | 批注锚点与修订接受/拒绝的边界 |
 | [references/font-scheme.md](references/font-scheme.md) | 样式层 + run 层字体统一、标题放大阈值的判定 |
 | [references/merge-and-export.md](references/merge-and-export.md) | 两份 docx 合并与 PDF 导出的注意事项 |
-| [references/editing-traps.md](references/editing-traps.md) | 改动跑绿了但文档悄悄错了：`cell.text =` 压平多 run 单元格、野 `vertAlign` 让整行变下标、`inline_shapes` 索引漂移、空 `<w:drawing/>` 让 Word 拒开、WPS/Word 占用报 `PermissionError`、cp936 乱码 |
+| [references/editing-traps.md](references/editing-traps.md) | 改动跑绿了但文档悄悄错了：`cell.text =` 压平多 run 单元格、野 `vertAlign` 让整行变下标、`inline_shapes` 索引漂移、空 `<w:drawing/>` 让 Word 拒开、WPS/Word 占用报 `PermissionError`、cp936 乱码，以及包元数据还带着生成器的指纹 |
 
 ## 测试
 
@@ -336,7 +340,7 @@ python -X utf8 -m pytest tests -q
 
 开发机那一行与两条 runner 行**不是同一次跑**：runner 那两行是上表标注日期下的历史读数，开发机那行每轮都在动，两者相减没有意义。差别确实来自那一批「需要 `latex2mathml` **加** `MML2OMML.XSL`」以及「要读 `_smoke/` 基线」的用例，但只有同一次运行的两个数才谈得上条数。任何一行都不是拿来改常数追平的——`ci.yml` 的门禁是 `passed >= 2233`（取两条 runner 腿里低的那个）与 `skipped <= collected / 4`。门禁数是实测量，只有新用例真的在 runner 上**跑起来**才会抬；在 runner 上 skip 的用例不改变它。
 
-`tests/` 里是 107 个 `test_*.py` 模块加两个共享助手 `_helpers.py` 与 `_omml.py`。`pypdfium2` 用于导出 PDF 后断言文本层，`pytest` 是测试运行器，两者都不是运行期依赖。没有 Word 的机器上，涉及 COM 的用例同样自动 skip。
+`tests/` 里是 111 个 `test_*.py` 模块加两个共享助手 `_helpers.py` 与 `_omml.py`。`pypdfium2` 用于导出 PDF 后断言文本层，`pytest` 是测试运行器，两者都不是运行期依赖。没有 Word 的机器上，涉及 COM 的用例同样自动 skip。
 
 ## 授权
 

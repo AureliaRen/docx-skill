@@ -4,6 +4,12 @@ description: "Create, read, edit, validate, comment on, and rewrite Word documen
 license: MIT
 ---
 
+> **A copy installed locally is a snapshot and may lag behind.** The
+> authoritative, always-current source is the GitHub repository:
+> <https://github.com/AureliaRen/docx-skill>. If a fix or a feature described
+> elsewhere is missing from the copy you have, check the repository (and its
+> releases) before concluding the toolkit cannot do it.
+
 # Word documents (.docx)
 
 Scripts live flat in `scripts/` — **29 `.py` + 1 `.ps1` = 30 files**, no
@@ -675,7 +681,8 @@ no numbers at all; it now defines an `abstractNum` + `num` and attaches a real
     {"type": "paragraph", "runs": [
         {"text": "bold ", "bold": true},
         {"text": "italic", "italic": true},
-        {"text": ", underlined", "underline": true}
+        {"text": ", underlined", "underline": true},
+        {"text": ", red marker", "color": "C4483C", "highlight": "yellow"}
     ]},
     {"type": "bullet_list", "items": ["first", "second"]},
     {"type": "numbered_list", "items": ["甲", "乙"], "num_text": "[%1]"},
@@ -691,6 +698,25 @@ no numbers at all; it now defines an `abstractNum` + `num` and attaches a real
 `crossref` appends its field to the *previous* paragraph, so a sentence can be
 split across the two blocks above and read as `系统架构如1所示。`. Set
 `"own_paragraph": true` to give it a fresh paragraph instead.
+
+A `runs[]` entry takes `color` (type colour) and `highlight` (marker background)
+besides `bold` / `italic` / `underline` / `vert_align`. Both are checked against
+the same rules `docx_edit char-format` applies — `docx_edit.normalize_color` and
+`normalize_highlight` are the single source, so `"color": "F00"` is refused here
+exactly as `--color F00` is refused there (a three-digit shorthand is not
+expanded). `color` is six hex digits with an optional `#`, or `auto`;
+`highlight` is an `ST_HighlightColor` name (`yellow`, `darkMagenta`, `none`, …)
+in any spelling. They reach `w:rPr` at their schema position through
+`RPR_ORDER`; a run property written out of order is well-formed XML that Word
+silently drops.
+
+**A table cell and a header/footer line are plain text.** `header` / `rows`
+take strings or numbers, and anything else exits `2` instead of being written
+into the cell as its Python repr — the failure mode where `{"text": "x",
+"bold": true}` pasted into a cell produced the literal `{'text': 'x', 'bold':
+True}` with exit `0`. Rich text belongs in a `paragraph` block's `runs`, and a
+formula inside a table cell is not supported (use a `latex` block). The same
+applies to `header` / `footer` at the top level and inside `section_break`.
 
 ## Numbering and cross-references
 
@@ -938,8 +964,8 @@ entirely, so none of the aliases is rewritten on this path.
 **Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W`
 are always expanded to NBSP + `w:spacing` regardless of this flag —
 `expand_explicit_spaces()` runs unconditionally before the `raw_spacing`
-branch (`expand_explicit_spaces` at `math_omml.py:720`;
-`keep_spacing` at `:942`). That spacing is measured **in Word**: `w:spacing` is a
+branch (`expand_explicit_spaces` at `math_omml.py:726`;
+`keep_spacing` at `math_omml.py:955`). That spacing is measured **in Word**: `w:spacing` is a
 Word-only property, so LibreOffice ignores it outright (the −60 and −120 twip
 cases produce the same 3.434pt gap) and WPS 12.1.0.29161 keeps only the NBSP
 base width (2.977pt against Word's 2.976pt). The ≤0.1pt figure is therefore a
@@ -1367,8 +1393,8 @@ this round is about: a silent delivery defect, not a missing feature.
 
 | Layer | Where it runs | What it covers | What it does |
 |---|---|---|---|
-| 1. Pre-emptive rejection | `scripts/math_omml.py:1272` (`assert_no_unsupported_commands`), before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
-| 2. Post-conversion residue | `scripts/math_omml.py:1377` (`assert_no_latex_residue`), after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
+| 1. Pre-emptive rejection | `scripts/math_omml.py:1294` (`assert_no_unsupported_commands`), before `keep_spacing` | the 54 known LaTeX-only names, plus 5 position-dependent ones | raises, naming each command with the replacement to write |
+| 2. Post-conversion residue | `scripts/math_omml.py:1399` (`assert_no_latex_residue`), after `split_runs_for_upright` | **any** command, including ones it has never heard of | raises, quoting the command it found in the output |
 | 3. After-the-fact health check | `scripts/docx_validate.py`, code `omml_latex_residue` | documents already on disk | adds a warning; `ok` and the exit code stay put |
 
 Layer 1 is the only one that can explain *why*, because it works on the source
@@ -1449,7 +1475,7 @@ Spacing and rules — `MML2OMML.XSL` has no `mspace` template, so this family sw
 | Command | Write instead |
 |---|---|
 | `\rule` | Drop it; a horizontal rule is a paragraph or table border, a fraction is `\frac`, an overline is `\overline{…}` |
-| `\hspace` | Legal simple-size forms (`\hspace{W}`, `\hspace*{W}`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (accuracy ≤0.1pt **in Word** — `w:spacing` is a Word-only property, so LibreOffice and WPS do not reproduce it and the figure must not be extrapolated); unsupported forms (mu units, `plus`/`minus` stretch, malformed widths) are still refused at layer 1. `\!` now produces exactly what `\,` produces and counts in `stats["negspace_as_thin_space"]`: OMML has no negative-spacing primitive |
+| `\hspace` | Legal simple-size forms (`\hspace{W}`, `\hspace*{W}`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (accuracy ≤0.1pt **in Word** — `w:spacing` is a Word-only property, so LibreOffice and WPS do not reproduce it and the figure must not be extrapolated); unsupported forms (mu units, `plus`/`minus` stretch, malformed widths, **a zero or negative width**) are still refused at layer 1. `\!` now produces exactly what `\,` produces and counts in `stats["negspace_as_thin_space"]`: OMML has no negative-spacing primitive |
 | `\hskip` | Legal simple-size forms (`\hskip W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are still refused at layer 1 (`\!` yields the same as `\,`, P35-A) |
 | `\kern` | Legal simple-size forms (`\kern W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are still refused at layer 1 (`\!` yields the same as `\,`, P35-A) |
 | `\mspace` | Drop it; that is the MathML spelling (`\mspace{1mu}`) and this chain only knows the LaTeX family — use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space (`\!` yields the same as `\,`, P35-A) |
@@ -1462,6 +1488,14 @@ Spacing and rules — `MML2OMML.XSL` has no `mspace` template, so this family sw
 | `~` | The LaTeX non-breaking space, not a command: one NBSP on both chains. In math mode it is rewritten to a control space first, because `latex2mathml` drops a literal NBSP there; inside `\text{}` / `\textrm{}` it stays a literal NBSP, because a control space would print its own backslash into `mtext`. `\~{n}` is the tilde accent and is left alone (P36-A) |
 
 `\hspace*{1em}` needs no row of its own: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`, so it hits the same row (measured, not read off the regex).
+
+**A zero width is refused, not approximated.** One NBSP is the narrowest unit
+this chain can emit, so `\hspace{0pt}` would come out as one NBSP with
+`w:spacing="0"` — measured 3.000pt at Times New Roman 12pt, a 3pt gap where
+the author asked for none. A width of `0` or a negative one therefore takes the
+same refusal path as an unknown unit, and the layer-1 message names the width
+as the reason (the command itself is supported). To remove a gap, delete the
+command.
 
 Boxes — no OMML structure exists:
 
@@ -1509,7 +1543,7 @@ The allowed side, measured on the same build: after a big operator, a subscripte
 `\sum` with `\nolimits` converts with no report at all; inside a real delimited group
 the `\middle` form converts with no report; `\def`+`\foo{1}` followed by `\foo` converts to
 `['1']`, and so does `\newcommand`+`{`+`\x`+`}{1}` followed by `\x`. The big operators the rule
-knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:1009`).
+knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:1022`).
 
 Two details worth knowing before you edit a formula:
 
@@ -1646,6 +1680,32 @@ formula (0 of 3) — one accepted blind spot instead of three false positives. O
 new false-positive class comes with it: a path fragment that stands alone as its
 own word, `\text{见 \Users 目录}` → token `\Users`, measured as reported. It is a
 warning, not a failure, and cheaper than missing text mode altogether.
+
+### A bare `_` or `^` left in body text
+
+`docx_create`'s `text` field is copied into the run verbatim and never goes
+through `docx_mathify`, whose plain-script tier would have produced
+`w:vertAlign`. So a paragraph whose source said `(m0-qt)^(-f/q)` keeps a
+literal caret and `I_xi_z` keeps a literal underscore: Word draws two ordinary
+characters where a superscript and a subscript were meant. The package is
+legal, every reference resolves, and no other check here notices.
+
+`docx_validate` reports it as `bare-script-marker` — a **warning**, so `ok` and
+the exit code do not move. It is a check gap, not a capability gap: the repair
+deliberately never happens here, because turning `_` into a subscript
+automatically would mangle `snake_case`, `BEFORE_MARKER` and every code
+fragment. The fix is to rewrite the source as a `latex` block, or to split the
+run and set `superscript` / `subscript` on it.
+
+Reporting every `_` would cry wolf, so three questions must all answer "yes"
+before a marker counts: it has a **base** in front of it (not whitespace, not an
+opening `( [ {`, not another underscore — this keeps a regex `^abc` and a dunder
+`__init__` out), the token is **not a URL**, and an underscore is **not inside
+an identifier** (two or more ASCII alphanumerics on each side). `U_0`, `R_1`
+and `x_1` stay in the report because a one-character side is exactly what a real
+subscript looks like; identifier-shaped runs that were skipped are counted and
+named at the end of `detail` rather than dropped silently. A body with none of
+these characters grows no key at all.
 
 Run it on anything you are about to deliver:
 
@@ -1903,10 +1963,32 @@ error: table 1: --widths has 5 values but the table has 3 columns; refusing to d
 
 `fix_fonts.py` unifies fonts across three layers at once — styles, runs, and
 manual headings — and binds the CJK face to the `eastAsia` slot while
-`ascii` / `hAnsi` / `cs` stay `Times New Roman`. The reason it has to touch the
-XML by hand is the two rules below. Break either one and Word opens the file
+`ascii` / `hAnsi` / `cs` stay `Times New Roman`. Equation runs (`m:r` inside
+`m:oMath`) get a fourth, separate pass: it rewrites `ascii` / `hAnsi` / `cs`
+only, and fills `eastAsia` in solely when that attribute is missing. The reason
+it has to touch the XML by hand is the two rules below. Break either one and Word opens the file
 with "the file may be corrupted", not with a warning and not with a silent
 reformat.
+
+**All four layers run over five kinds of part, not just the body**:
+`word/document.xml`, `word/header*.xml`, `word/footer*.xml`,
+`word/footnotes.xml`, `word/endnotes.xml`. Parts are picked by member name
+through one regex (the same rule `docx_validate._OMML_PARTS` uses), never by a
+hard-coded `header1.xml` — how many exist is a property of the document. Every
+part the regex does not match is written back **byte for byte**, which is what
+makes in-place rewriting safe to reason about.
+
+A body that will not parse still raises; a header that will not parse is
+skipped with one line on stderr and a note in the closing line. The asymmetry
+is deliberate: an unreadable body means the file is broken, while an unreadable
+header must not make this editing tool fail on a document every other check
+passed.
+
+> Before v1.3.11 only the body was read. A document whose header was 楷体 and
+> whose body was 宋体 came back reporting "正文 4 标题 1" with the header
+> untouched, exit `0`, and nothing on stderr. Formulas inside headers were
+> missed the same way. In the corpus, 21 documents carry header or footer text
+> and one of them carries an equation in its header — not a corner case.
 
 1. **Duplicate children inside `w:rPr` are illegal.** `w:rPr` is an
    `xsd:sequence` and most of its children declare `maxOccurs="1"`, so a second
@@ -2444,7 +2526,7 @@ lists, schema quotes — lives in `references/`, loaded only when you need it.
 | `references/font-scheme.md` | mixed CJK/Latin font conventions, `w:rPr` ordering and dedupe, what `--heading-threshold` means, why Heading/Title/Subtitle come out black and how to colour one deliberately |
 | `references/merge-and-export.md` | after merging: page area / numbering / images wrong; Word COM export details; multi-page PDF via PIL; driving `soffice` by hand (`-Wait`, `docx_preview.py`) |
 | `references/revisions-and-comments.md` | OOXML representation of comments and tracked changes, and the CLI semantics |
-| `references/editing-traps.md` | editing an existing document and the result came out silently wrong: `cell.text =` flattening a multi-run cell, a stray `vertAlign` subscripts a whole line, `inline_shapes` index drift, `empty-drawing` that Word refuses to open, `PermissionError` from an open WPS/Word file, cp936 mojibake in console output |
+| `references/editing-traps.md` | editing an existing document and the result came out silently wrong: `cell.text =` flattening a multi-run cell, a stray `vertAlign` subscripts a whole line, `inline_shapes` index drift, `empty-drawing` that Word refuses to open, `PermissionError` from an open WPS/Word file, cp936 mojibake in console output, and a package that still names the writer that made it |
 | `references/toc.md` | building a static TOC: the two-pass recipe (`--page-probe` first, then write entries), tab stops and dot leaders, the full trap list, the five page-number footer templates (`zh` / `custom` placeholders) |
 
 ## Layout
@@ -2453,7 +2535,7 @@ lists, schema quotes — lives in `references/`, loaded only when you need it.
 scripts/     flat, imported by bare module name — 29 .py + 1 .ps1 = 30 files (28 CLIs, 1 pure library)
 references/  longer how-to notes, loaded on demand — 7 files
 tools/       Word COM acceptance helper; --page-probe lives here, in word_accept.py
-tests/       pytest suite — 109 .py (107 test_*.py + _helpers.py and _omml.py helpers)
+tests/       pytest suite — 113 .py (111 test_*.py + _helpers.py and _omml.py helpers)
 ```
 
 ## Where a write lands, and what protects it

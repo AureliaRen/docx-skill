@@ -20,7 +20,8 @@ Spec (JSON object):
     {"type": "paragraph", "style": "MyStyle", "runs": [
         {"text": "plain "}, {"text": "bold", "bold": true},
         {"text": " italic", "italic": true},
-        {"text": " under", "underline": true}]},
+        {"text": " under", "underline": true},
+        {"text": " red", "color": "FF0000", "highlight": "yellow"}]},
     {"type": "paragraph", "text": "shortcut: single plain run"},
     {"type": "bullet_list", "items": ["a", "b"]},
     {"type": "numbered_list", "items": ["one", "two"],
@@ -64,6 +65,25 @@ Paragraph format keys — accepted by every block that produces paragraphs
 
 ``numbered_list`` additionally takes ``bookmark_prefix`` — item *k* gets the
 bookmark ``<prefix><k>``, which is what a body reference points at.
+
+``runs[]`` entries take ``bold`` / ``italic`` / ``underline`` / ``color`` /
+``highlight`` / ``vert_align`` besides ``text``.  ``color`` is the type colour
+(6 hex digits, ``#`` optional, or ``auto``) and ``highlight`` is the marker
+background (``ST_HighlightColor``: ``yellow``, ``darkMagenta``, ...).  Both are
+written into ``w:rPr`` at their schema position — ``color`` after ``sz``,
+``highlight`` before ``u`` — because ``CT_RPr`` is a sequence and Word drops an
+out-of-order run property with no warning at all.  The accepted values are the
+ones ``docx_edit`` accepts (``normalize_color`` / ``normalize_highlight``, the
+single source for both rules), so ``"color": "F00"`` is refused exactly like
+``--color F00`` would be.
+
+``table`` cells are **plain text**: ``header`` and ``rows`` take strings or
+numbers (rendered with ``str``), and any other shape — a run object pasted into
+a cell, a nested list, ``null`` — is refused with exit 2 instead of being written
+into the cell as its Python repr.  Rich text belongs in a ``paragraph`` block's
+``runs`` and an equation in a ``latex`` block; a formula *inside* a table cell is
+not supported.  ``header`` / ``footer`` — at the top level and inside
+``section_break`` — are plain text too: one line, or several split on ``\\n``.
 
 ``styles[]`` entries take ``outline_level`` (1-based, ``1``..``9``) — it writes
 ``<w:pPr><w:outlineLvl w:val="level-1"/>`` on the *style*, which is what makes a
@@ -844,6 +864,71 @@ def _set_run_vert_align(run, vert: str) -> None:
     insert_ordered(rpr, va, RPR_ORDER)
 
 
+def _normalize_color(value) -> str:
+    """``color`` spec value → the ``RRGGBB`` written into ``w:color/@w:val``.
+
+    Delegated, not re-implemented: :func:`docx_edit.normalize_color` is the
+    repository's single rule for "what is a colour", so a spec and
+    ``docx_edit char-format --color`` must accept exactly the same spellings
+    (six hex digits, ``#`` optional, or ``auto``) and refuse the same ones (a
+    three-digit shorthand is *not* expanded).  The import is local because
+    ``docx_create`` deliberately does not depend on ``docx_edit`` at module
+    level — the same late-import shape ``docx_validate._legal_highlight`` uses.
+    """
+    from docx_edit import normalize_color
+    return normalize_color(value)
+
+
+def _normalize_highlight(value) -> str:
+    """``highlight`` spec value → the canonical ``ST_HighlightColor``.
+
+    Same delegation as :func:`_normalize_color`: ``docx_edit`` owns the legal
+    set (``HIGHLIGHT_VALUES``) *and* the accepted spellings
+    (``darkMagenta`` / ``DARK_MAGENTA`` / ``dark_magenta``), and a second copy
+    here would drift the day either side gains a value.
+    """
+    from docx_edit import normalize_highlight
+    return normalize_highlight(value)
+
+
+def _set_run_colour_highlight(run, colour: str | None,
+                              highlight: str | None) -> None:
+    """Write ``w:color`` / ``w:highlight`` on *run* at their schema positions.
+
+    ``CT_RPr`` is an ``xsd:sequence``: ``color`` sits after ``sz``/``szCs``
+    and ``highlight`` before ``u``.  A property written anywhere else is
+    still well-formed XML, still passes ``docx_validate``, and is then
+    **silently dropped by Word** — the page shows black text and no marker
+    with nothing to explain why.  ``RPR_ORDER`` (shared with the
+    cross-reference fields, which Word itself validated) supplies both
+    positions through ``insert_ordered``, which also replaces an existing
+    element instead of adding a duplicate.
+    """
+    if colour is None and highlight is None:
+        return
+    from docx_crossref import RPR_ORDER
+    rpr = run._r.find(qn("w:rPr"))
+    if rpr is None:
+        rpr = OxmlElement("w:rPr")
+        run._r.insert(0, rpr)
+    if colour is not None:
+        # The existing element is removed and rebuilt rather than patched:
+        # ``themeColor`` / ``themeShade`` / ``themeTint`` win over the RGB
+        # twin at render time, so a theme-attributed ``w:color`` that keeps
+        # them would show the theme colour while the XML reads the value the
+        # spec asked for (same reasoning as ``_blacken_run_colour``).
+        old = rpr.find(qn("w:color"))
+        if old is not None:
+            rpr.remove(old)
+        el = OxmlElement("w:color")
+        el.set(qn("w:val"), colour)
+        insert_ordered(rpr, el, RPR_ORDER)
+    if highlight is not None:
+        el = OxmlElement("w:highlight")
+        el.set(qn("w:val"), highlight)
+        insert_ordered(rpr, el, RPR_ORDER)
+
+
 def add_runs(para, block: dict) -> None:
     runs = block.get("runs")
     if runs is None:
@@ -881,6 +966,19 @@ def add_runs(para, block: dict) -> None:
         if vert:
             for one in made:
                 _set_run_vert_align(one, vert)
+        # Type colour and marker background, per run.  Validated through
+        # ``docx_edit``'s normalisers, so a bad value raises ``ValueError`` —
+        # which ``main`` reports as exit 2 with one line, exactly like a bad
+        # ``alignment`` — instead of reaching Word as an attribute Word
+        # ignores without a word.
+        colour = r.get("color")
+        highlight = r.get("highlight")
+        if colour is not None or highlight is not None:
+            colour = None if colour is None else _normalize_color(colour)
+            if highlight is not None:
+                highlight = _normalize_highlight(highlight)
+            for one in made:
+                _set_run_colour_highlight(one, colour, highlight)
 
 
 # ---- paragraph-level formatting ---------------------------------------------
@@ -1600,8 +1698,12 @@ PAGE_KEYS = ("height_mm", "margins_mm", "orient", "width_mm")
 MARGIN_KEYS = ("bottom", "footer", "gutter", "header", "left", "right", "top")
 STYLE_KEYS = ("base", "bold", "color", "font", "font_east_asia", "italic",
               "name", "outline_level", "size_pt")
-RUN_KEYS = ("bold", "italic", "subscript", "superscript", "text", "underline",
-            "vert_align")
+# ``color`` is the type colour and ``highlight`` the marker background; both
+# are validated against ``docx_edit``'s own rules (``normalize_color`` /
+# ``normalize_highlight``) so a spec and ``docx_edit char-format`` accept
+# exactly the same spellings for the same attribute.
+RUN_KEYS = ("bold", "color", "highlight", "italic", "subscript",
+            "superscript", "text", "underline", "vert_align")
 TAB_STOP_KEYS = ("align", "leader", "pos_cm", "pos_mm")
 BOTTOM_BORDER_KEYS = ("color", "sides", "size", "space", "style")
 # ``add_page_number_field``'s keyword arguments — a spec may set them at the top
@@ -1753,6 +1855,57 @@ def _check_page_numbers(where: str, fpn, problems: list) -> None:
     _check_keys(where, fpn, PAGE_NUMBER_KEYS, problems)
 
 
+def _legal_highlights() -> tuple:
+    """``ST_HighlightColor``, taken from ``docx_edit``, never re-typed here.
+
+    Same late import as ``docx_validate._legal_highlight``: ``docx_create``
+    does not depend on ``docx_edit`` at module level, and ``docx_edit`` holds
+    the single list of legal values.
+    """
+    from docx_edit import HIGHLIGHT_VALUES
+    return tuple(HIGHLIGHT_VALUES)
+
+
+def _check_run_colour(where: str, run: dict, problems: list) -> None:
+    """``runs[]``'s ``color`` / ``highlight``: reported here, not at build time.
+
+    The rule itself is ``docx_edit``'s (``normalize_color`` /
+    ``normalize_highlight``) and is *called*, not copied — a spec therefore
+    accepts exactly the spellings ``docx_edit char-format`` accepts.  What is
+    written here is only the wording: at build time the refusal would read
+    ``--color 'F00' is not a colour``, which is the other command's flag
+    name and does not say which run in which block was wrong.
+    """
+    colour = run.get("color")
+    if colour is not None:
+        note = None
+        if not isinstance(colour, str):
+            note = 'must be a string of 6 hex digits (FF0000 or #00a0ff) or "auto"'
+        else:
+            from docx_edit import normalize_color
+            try:
+                normalize_color(colour)
+            except ValueError:
+                note = ('must be 6 hex digits (FF0000 or #00a0ff) or "auto"; '
+                        "a three-digit shorthand is not expanded")
+        if note is not None:
+            problems.append('%s: "color" %s, got %r' % (where, note, colour))
+    highlight = run.get("highlight")
+    if highlight is None:
+        return
+    bad = not isinstance(highlight, str)
+    if not bad:
+        from docx_edit import normalize_highlight
+        try:
+            normalize_highlight(highlight)
+        except ValueError:
+            bad = True
+    if bad:
+        problems.append('%s: "highlight" must be one of: %s, got %r'
+                        % (where, ", ".join(_legal_highlights()),
+                           highlight))
+
+
 def _check_runs(where: str, runs, problems: list) -> None:
     if runs is None:
         return
@@ -1760,7 +1913,9 @@ def _check_runs(where: str, runs, problems: list) -> None:
         problems.append('%s: "runs" must be a list of run objects' % where)
         return
     for k, run in enumerate(runs):
-        _check_keys("%s.runs[%d]" % (where, k), run, RUN_KEYS, problems)
+        spot = "%s.runs[%d]" % (where, k)
+        if _check_keys(spot, run, RUN_KEYS, problems):
+            _check_run_colour(spot, run, problems)
 
 
 def _check_items(where: str, items, problems: list) -> None:
@@ -1791,6 +1946,57 @@ def _check_level(where: str, block: dict, problems: list) -> None:
                         "value is not clamped" % (where, level))
 
 
+# A table cell and a header/footer line are *plain text* in this format: the
+# builder writes them with ``str()``, so anything that is not a scalar lands in
+# the document as its Python repr (``{'text': 'cu', 'bold': True}`` in the
+# cell, ``{'image': 'x.png'}`` in the header).  That is the RT-001 failure mode
+# exactly — the spec looked valid because the *key* was spelled right, and the
+# mistake became content.  These checks turn it into the exit-2 refusal it
+# always should have been.  They live here and not in
+# ``docx_section.set_hdrftr_text`` because that is a library entry point where
+# ``str(text)`` is a legitimate behaviour for a caller; the *spec format* is
+# what promises plain text.
+def _is_plain_text(value) -> bool:
+    """``str`` / ``int`` / ``float``, with ``bool`` and ``None`` excluded.
+
+    ``bool`` is excluded for the same reason ``_check_level`` excludes it:
+    ``str(True)`` puts ``True`` in the cell, which nobody writes on purpose.
+    ``None`` is excluded because it is the JSON spelling of "no value" and
+    ``str(None)`` is the literal ``None``.
+    """
+    if isinstance(value, str):
+        return True
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _check_cell(where: str, value, problems: list) -> None:
+    """One table cell: plain text, or a refusal that names the position.
+
+    The message quotes the repr it *would* have written, because that is the
+    part the author never sees: the build succeeds, the cell holds
+    ``{'text': 'cu', 'bold': True}``, and the document reads as broken for no
+    visible reason.
+    """
+    if _is_plain_text(value):
+        return
+    problems.append(
+        "%s: a table cell must be plain text (a string or a number), got %s; "
+        "it would have been written into the cell as %r. Rich text belongs in "
+        "a \"paragraph\" block's \"runs\" and an equation in a \"latex\" "
+        "block — a formula inside a table cell is not supported"
+        % (where, type(value).__name__, value))
+
+
+def _check_hdrftr_text(where: str, value, problems: list) -> None:
+    """A header/footer value: plain text, one line, or several split on a newline."""
+    if value is None or _is_plain_text(value):
+        return
+    problems.append(
+        "%s: must be plain text (a string or a number, several lines split "
+        "on \\n), got %s; it would have been written as the literal %r"
+        % (where, type(value).__name__, value))
+
+
 def _check_table(where: str, block: dict, problems: list) -> None:
     """A row longer than the table is wide loses cells — silently, before."""
     header = block.get("header") or []
@@ -1807,15 +2013,24 @@ def _check_table(where: str, block: dict, problems: list) -> None:
         ncols = len(rows[0])
     else:
         ncols = 1
+    for i, cell in enumerate(header):
+        _check_cell("%s.header[%d]" % (where, i), cell, problems)
     for k, row in enumerate(rows):
         if not isinstance(row, list):
             problems.append("%s: rows[%d] must be a list of cell values"
                             % (where, k))
-        elif len(row) > ncols:
+            continue
+        if len(row) > ncols:
             problems.append("%s: rows[%d] has %d cells but the table has %d "
                             "column(s)%s; the extra cells would be dropped"
                             % (where, k, len(row), ncols,
                                ' (from "header")' if header else ""))
+        # Every cell, including the ones past the column count: those are
+        # reported twice on purpose — once as "would be dropped", once as
+        # "not plain text" — because they are two different mistakes and
+        # fixing one does not fix the other.
+        for j, cell in enumerate(row):
+            _check_cell("%s.rows[%d][%d]" % (where, k, j), cell, problems)
 
 
 def _check_keep_together(where: str, block: dict, problems: list) -> None:
@@ -1947,6 +2162,10 @@ def _check_block(index: int, block, problems: list) -> None:
         _check_page(where + ".page", block.get("page"), problems)
         _check_page_numbers(where + ".footer_page_numbers",
                             block.get("footer_page_numbers"), problems)
+        # Same two keys as the top level, and the same builder entry point
+        # (``set_hdrftr_text``), so they answer to the same check.
+        _check_hdrftr_text(where + ".header", block.get("header"), problems)
+        _check_hdrftr_text(where + ".footer", block.get("footer"), problems)
 
     _check_runs(where, block.get("runs"), problems)
     _check_items(where, block.get("items"), problems)
@@ -1976,6 +2195,11 @@ def validate_spec(spec: dict) -> None:
     _check_page("spec.page", spec.get("page"), problems)
     _check_page_numbers("spec.footer_page_numbers",
                         spec.get("footer_page_numbers"), problems)
+    # ``header`` / ``footer`` are in ``TOP_LEVEL_KEYS``, which until now only
+    # checked the *spelling*: ``{"header": {"image": "x.png"}}`` passed
+    # validation and put the dict's repr on every page's header line.
+    _check_hdrftr_text("spec.header", spec.get("header"), problems)
+    _check_hdrftr_text("spec.footer", spec.get("footer"), problems)
 
     styles = spec.get("styles")
     if styles is not None:

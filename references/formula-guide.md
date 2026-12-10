@@ -230,10 +230,11 @@ MATH_FONT="楷体"   python scripts/docx_mathify.py in.docx -o out.docx
 
 `fix_fonts.py` already obeys this split: for a run inside `m:oMath` it rewrites
 `ascii`/`hAnsi`/`cs` to Times New Roman and deliberately leaves `eastAsia` alone
-(see module docstring: grep `公式 run.*m:oMath.*只改 ascii` in `scripts/fix_fonts.py`;
-implemented at the `# 公式 run：只管 ascii/hAnsi/cs=TNR，eastAsia 不动` comment block,
-where the math runs are collected by `id()` into `math_ids` before the rewrite loop). Do not "finish the
-job" by adding `insert(0, rFonts)` for every run — see
+(it only fills `eastAsia` in when the attribute is missing). The rewrite is a
+separate pass over `m:r` elements — the element itself is the ownership test, so
+there is no `id()` index to look up (grep `def fix_math_run` in
+`scripts/fix_fonts.py`). Do not "finish the job" by adding `insert(0, rFonts)` to
+the `m:r` element itself — see
 [font-scheme](font-scheme.md#和公式链的交界) for why that breaks `m:r` child order.
 
 The count is the cheap way to check a document after conversion. On the smoke
@@ -510,7 +511,7 @@ italic in Word.
 
 Since this round the converter repairs it in `split_runs_for_upright()`
 (`split_runs_for_upright` at `scripts/math_omml.py:237`, called from `latex_to_omml_lxml` at
-`scripts/math_omml.py:1510` calls `split_runs_for_upright`; per-run classification lives in `classify_run_text`, `:179`): it classifies each run's characters and rebuilds the
+`scripts/math_omml.py:1532` (`split_runs_for_upright(out, stats)`); per-run classification lives in `classify_run_text`, `:179`): it classifies each run's characters and rebuilds the
 run as segments, giving every digit run, operator, and whitelisted function name
 its own `m:rPr/m:sty val="p"`.
 
@@ -878,8 +879,8 @@ and may only warn.
 
 | Layer | Function | Criterion | Failure mode it can have |
 |---|---|---|---|
-| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:1272`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
-| residue | `assert_no_latex_residue` (`scripts/math_omml.py:1283`) | whitespace token that *is* a command | a command glued to its neighbour |
+| pre-emptive | `assert_no_unsupported_commands` (`scripts/math_omml.py:1294`) | closed list of 54 names + 5 position rules | a name nobody has met yet |
+| residue | `assert_no_latex_residue` (`scripts/math_omml.py:1399`) | whitespace token that *is* a command | a command glued to its neighbour |
 | health check | `docx_validate`, code `omml_latex_residue` | same token shape, warning only | same as residue |
 
 The pre-emptive layer is the only one that can say **why** a command is
@@ -924,14 +925,14 @@ Unicode space character as a separator. `a`+NBSP+`\zzz`+NBSP+`b` therefore yield
 `['a', '\zzz', 'b']` and the command stands alone, while `C:\Users\me` yields one
 token that starts with `C:` and never matches.
 
-The same shape test is used in `docx_validate.py` (`LATEX_RESIDUE_RE`,
-`scripts/docx_validate.py:1030` — `omml_latex_residue`) and in `math_omml.find_latex_residue`
-(`find_latex_residue`, `scripts/math_omml.py:1320`), so a document is judged by the same rule before and
+The same shape test is used in `docx_validate.py` (`LATEX_RESIDUE_RE` — defined in
+`docx_utils`, imported at `scripts/docx_validate.py:184`; applied at `:1232-1242` for `omml_latex_residue`) and in `math_omml.find_latex_residue`
+(`find_latex_residue`, `scripts/math_omml.py:1342`), so a document is judged by the same rule before and
 after it is written. What differs is the consequence, not the test.
 
 ### The commands layer 1 refuses by name
 
-All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:1026`) groups
+All 54, grouped the way `LATEX_ONLY_COMMANDS` (`scripts/math_omml.py:1039`) groups
 them. The right-hand column is the replacement that ships in the error message.
 
 | Command | Write instead |
@@ -1028,7 +1029,7 @@ them. The right-hand column is the replacement that ships in the error message.
 
 ### The five context-dependent names
 
-`CONTEXT_RULES` (`scripts/math_omml.py:1024`) holds the names a blacklist cannot
+`CONTEXT_RULES` (`scripts/math_omml.py:1137`) holds the names a blacklist cannot
 handle: each converts cleanly in one position and leaks in another, measured in
 both directions on the same build.
 
@@ -1040,9 +1041,9 @@ both directions on the same build.
 | `\def` | `macro_use` | `\def\foo{1}\foo` → `['1']` | `\def\foo{1}` alone → reported, empty formula |
 | `\newcommand` | `macro_use` | `\newcommand{\x}{1}\x` → `['1']` | `\newcommand{\x}{1}` alone → reported, empty formula |
 
-The rule bodies are in `_rule_bigop_prefix` (`scripts/math_omml.py:1158`),
-`_rule_left_right` (`:1169`) and `_rule_macro_use` (`:1181`); `BIG_OPERATORS`
-(`BIG_OPERATORS`, `:1009`) is the 25-name set the first two consult. `\limits` is **not** a no-op:
+The rule bodies are in `_rule_bigop_prefix` (`scripts/math_omml.py:1180`),
+`_rule_left_right` (`math_omml.py:1191`) and `_rule_macro_use` (`math_omml.py:1203`); `BIG_OPERATORS`
+(`BIG_OPERATORS`, `math_omml.py:1022`) is the 25-name set the first two consult. `\limits` is **not** a no-op:
 on a big operator it flips `m:limLoc` from `subSup` to `undOvr`, stacking the
 limits above and below, and on a function name (`\max`, `\lim`, `\sup`, `\inf`,
 `\det`, `\gcd`, `\Pr`) it swaps `m:sSub` for `m:limLow`. `\nolimits` is the one
@@ -1120,7 +1121,7 @@ numbering segment or `\tag`; cross-references belong to `docx_crossref`.
 
 `docx_validate` reports the same shape as a `warning` issue and never changes `ok`
 or the exit code, because "this document already shipped residue" is not "this
-run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:1001`), across document,
+run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:1234`), across document,
 headers, footers, footnotes and endnotes — a backslash in `<w:t>` is legitimate body
 text — and a clean document does not grow the key at all. Measured issue:
 
@@ -1542,7 +1543,7 @@ The second is the LaTeX.
 | `--after MARKER` | place the equation after the paragraph containing that text |
 | `--before MARKER` | place it before that paragraph |
 | `--display` | emit `m:oMathPara` — a centred display equation rather than inline |
-| `--raw-spacing` | keep `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as written (the XSLT then drops them; `\!` is also kept literal under this flag, not rewritten by `keep_spacing`). Since P36-A `\medspace`, `\thickspace` and the three `\neg*` names are literal under this flag as well — it bypasses `keep_spacing()` entirely. **Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W` are **always** expanded to NBSP + `w:spacing` before this flag takes effect — they are handled by `expand_explicit_spaces()` which runs unconditionally before the `raw_spacing` branch (`math_omml.py:1459` vs `:1466`) |
+| `--raw-spacing` | keep `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as written (the XSLT then drops them; `\!` is also kept literal under this flag, not rewritten by `keep_spacing`, `math_omml.py:955`). Since P36-A `\medspace`, `\thickspace` and the three `\neg*` names are literal under this flag as well — it bypasses `keep_spacing()` entirely. **Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W` are **always** expanded to NBSP + `w:spacing` before this flag takes effect — they are handled by `expand_explicit_spaces()` which runs unconditionally before the `raw_spacing` branch (`expand_explicit_spaces` is called at `math_omml.py:1481`, before the `raw_spacing` branch) |
 | `--dump` | print the generated OMML and write nothing |
 
 `--after` and `--before` are mutually exclusive, and a marker that is not found is

@@ -1275,7 +1275,10 @@ def main() -> int:
     p.add_argument("--detemplate", action="store_true",
                    help="also drop the structural leftovers: "
                         "word/stylesWithEffects.xml, the customXml store, the "
-                        "template rsid constants, <w:zoom w:val=\"bestFit\"/>. "
+                        "template rsid constants, and a <w:zoom> that says "
+                        "bestFit without the w:percent the schema requires. "
+                        "A bestFit zoom that already carries w:percent is Word's "
+                        "own writing and is left byte-identical. "
                         "Runs first; the metadata scrub then measures what is "
                         "left")
 
