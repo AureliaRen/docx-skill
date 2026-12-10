@@ -351,6 +351,199 @@ somebody still needs: it remaps the first and keeps the second, reporting
 
 ---
 
+## `bottom_border`: ruled paper and boxed notes
+
+Not one of the seven, and the count at the top of this file is left alone. It
+belongs to the second family described there — a caller mistake with no fix in
+the library — but it is a usage rule rather than a defect, so it is not
+numbered. It is here because it clears every check the toolkit has: the spec
+validates, the build exits `0`, and neither `docx_validate` nor
+`docx_preview --lint` has anything to say about it. What the page shows is
+decided by the renderer.
+
+`docx_create` writes `bottom_border` into `w:pPr/w:pBdr`, one element per
+paragraph, carrying exactly the sides you named. It has no logic for how
+adjacent borders combine and no warning about it — the checks above look at
+page geometry and package structure, never at `w:pBdr`. Three behaviours
+follow, and all three are the renderer's, not the writer's — the XML is one
+`w:pBdr` per paragraph either way.
+
+### What happens: adjacent bordered paragraphs merge into one rule
+
+Four paragraphs, each carrying the same rule:
+
+```json
+{"blocks": [
+  {"type": "paragraph", "text": "", "bottom_border":
+   {"style": "single", "size": 6, "space": 2, "color": "7FA6D9"}},
+  {"type": "paragraph", "text": "", "bottom_border":
+   {"style": "single", "size": 6, "space": 2, "color": "7FA6D9"}},
+  {"type": "paragraph", "text": "", "bottom_border":
+   {"style": "single", "size": 6, "space": 2, "color": "7FA6D9"}},
+  {"type": "paragraph", "text": "", "bottom_border":
+   {"style": "single", "size": 6, "space": 2, "color": "7FA6D9"}}
+]}
+```
+
+One rule comes out, under the fourth paragraph. Nothing is drawn between the
+four. Four `w:pBdr` elements were written and the renderer merged them into a
+single border block.
+
+One rule per row needs the rules kept apart, which means a bordered paragraph
+alternating with an unbordered one:
+
+```json
+{"blocks": [
+  {"type": "paragraph", "text": "", "space_after_pt": 0, "bottom_border":
+   {"style": "single", "size": 6, "space": 2, "color": "7FA6D9"}},
+  {"type": "paragraph", "text": "", "space_after_pt": 0},
+  {"type": "paragraph", "text": "", "space_after_pt": 0, "bottom_border":
+   {"style": "single", "size": 6, "space": 2, "color": "7FA6D9"}},
+  {"type": "paragraph", "text": "", "space_after_pt": 0}
+]}
+```
+
+`space_after_pt: 0` on **both** kinds of paragraph is what holds the pitch: the
+borderless paragraph is the gap, so the rule repeats at a fixed distance
+instead of drifting with whatever `space_after_pt` the style carries. Repeat
+the pair downward to fill the page.
+
+| spec | paragraphs | rules drawn | source |
+|---|---|---|---|
+| four consecutive bordered paragraphs | 4 | **1**, below the last one | measured |
+| 4 bordered + 3 borderless, alternating, `space_after_pt: 0` | 7 | **4**, one per bordered paragraph | measured |
+| the 4-paragraph alternating snippet above | 4 | **2**, one per bordered paragraph | by construction, not rendered |
+
+Readings, 110 dpi, LibreOffice:
+
+- Merged group: one rule for four paragraphs, drawn below the fourth. The probe
+  page also carried a table, so rule detection saw five lines across it at
+  spacings `[65, 23, 24, 23, 21]` px; the `23`/`24` px gaps are that table's
+  edges, and there is no line between the four paragraphs.
+- Alternating group, **7 paragraphs = 4 bordered + 3 gaps → 4 rules and 3
+  gaps between them**: pitch `[56, 55, 56]` px — 12.9 / 12.7 / 12.9 mm, stable
+  across the run. Three numbers for four rules is the arithmetic to expect:
+  *n* rules have *n − 1* gaps between them.
+- 46 border rows (46 bordered paragraphs, each followed by a gap) over three
+  pages: **16 / 16 / 14** rules — 46 in total, one per bordered paragraph, none
+  lost at a page break — at pitch `[69, 70, 69, …]` px on all three pages.
+  That pitch belongs to the spec's larger text and spacing, not to the feature —
+  the `56` px run is the same pattern at another size. `docx_preview --lint` on
+  the same file: `0 issue(s)`, `sparse_pages=[]`, `blank_pages=[]`.
+
+### What happens: `sides` draws a box, and neighbouring boxes merge too
+
+The key is named `bottom_border`, but `sides` selects the edges:
+
+```json
+{"type": "paragraph", "text": "note text",
+ "bottom_border": {"style": "single", "size": 8, "space": 4,
+                   "color": "8FA3BD",
+                   "sides": ["top", "left", "bottom", "right"]}}
+```
+
+Two consecutive paragraphs written this way render as **one** box enclosing
+both — not a box inside a box, and not two boxes stacked. That is the merge of
+the previous subsection applied vertically, and it is what a multi-paragraph
+note box wants.
+
+The converse was not rendered: two *separate* boxes presumably need an
+unbordered paragraph between them, by the same mechanism, but only the merge
+was measured. If you need two boxes, put the gap in and look at the page.
+
+`sides` accepts `top`, `left`, `bottom`, `right` (`_BORDER_SIDES` in
+`docx_create.py`). OOXML's `CT_PBdr` also allows `between` and `bar`, and the
+style-neutralising code in the same file knows all six, but the spec vocabulary
+exposes only the four — `"sides": ["between"]` is not a way to draw a
+separator between paragraphs.
+
+Also worth knowing before you debug a spec: keys inside the border object are
+checked strictly against `color`, `sides`, `size`, `space`, `style`. `size` is
+in eighths of a point (`8` = 1 pt, `6` ≈ 0.75 pt) and `space` is in points
+between the text and the rule. A typo inside the object exits `2` with the
+valid key list — the silence in this section starts only once the spec is
+accepted.
+
+### What happens: the rule lands under the last line of a wrapped paragraph
+
+A paragraph that folds into three lines gets its rule under the **third** line,
+not the first. The border belongs to the paragraph, not to a line.
+
+So "one rule per line" has one precondition: **one line per paragraph**. A
+paragraph long enough to wrap produces one rule below a block of text, which
+reads as a paragraph rule, not as ruled paper. Two controls: keep each
+bordered paragraph short enough not to wrap, or narrow the text column with
+`indent_right_mm` so fewer characters fit per line. There is no way to ask for
+a rule under every line of a wrapped paragraph — the vocabulary has no
+line-level border.
+
+### What you have to do instead
+
+A ruled answer area, complete and runnable — the pair repeats as many times as
+you need rows:
+
+```json
+{
+  "page": {"width_mm": 210, "height_mm": 297,
+           "margins_mm": {"top": 20, "bottom": 20,
+                           "left": 20, "right": 20}},
+  "blocks": [
+    {"type": "paragraph", "text": "", "space_after_pt": 0,
+     "bottom_border": {"style": "single", "size": 6, "space": 2,
+                       "color": "7FA6D9"}},
+    {"type": "paragraph", "text": "", "space_after_pt": 0},
+    {"type": "paragraph", "text": "", "space_after_pt": 0,
+     "bottom_border": {"style": "single", "size": 6, "space": 2,
+                       "color": "7FA6D9"}},
+    {"type": "paragraph", "text": "", "space_after_pt": 0}
+  ]
+}
+```
+
+```bash
+python scripts/docx_create.py spec.json ruled.docx
+python scripts/docx_preview.py ruled.docx --pages png --lint
+```
+
+Then count the rules in one PNG. That count is the only check that answers the
+question; `--lint` reports layout fill and page breaks, not borders.
+
+Three rules, in the order that avoids the trap:
+
+1. One line per bordered paragraph. Do not let a ruled paragraph wrap.
+2. Never put two bordered paragraphs next to each other — the second one
+   absorbs the first into one border block.
+3. Put `space_after_pt: 0` on the bordered paragraph *and* on the gap
+   paragraph, or the pitch follows the style instead of your numbers.
+
+For a boxed note, `sides` with all four edges on every paragraph that belongs in
+the box — they merge into one frame, which is the effect a note box wants.
+
+### What was measured, and what was not
+
+Everything above was measured by rendering to PDF through LibreOffice and
+reading the PNGs at 110 dpi (`docx_preview.py --pages`, PyMuPDF). The pixel
+readings are that renderer's output.
+
+**Word was not opened on these files.** The XML written is the same either way
+— one `w:pBdr` per paragraph — so the merge is the renderer's decision, but
+which of these three behaviours Word reproduces, and at what pixel pitch, is
+not established here. Treat the numbers as LibreOffice numbers and re-check on
+Word before a document depends on an exact pitch.
+
+Also unmeasured:
+
+- Whether a pair split across a page break keeps its rhythm. The 46-row run
+  above ended its pages evenly (16 / 16 / 14) and no pair was lost there, but
+  that is one spec at one size; `keep_with_next` on the gap paragraph is the
+  obvious lever and was not tried.
+- A border inherited from a paragraph style meeting a direct `bottom_border`.
+  Only `"bottom_border": false` removing an inherited rule is pinned by a
+  test (`tests/test_borders.py`); the merge behaviour in that combination was
+  not rendered.
+
+---
+
 ## Checklist before you hand a document over
 
 1. `python scripts/docx_read.py out.docx --runs` — did the runs and their

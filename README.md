@@ -1,5 +1,10 @@
 # docx
 
+> **This repository is the authoritative, always-current source:**
+> <https://github.com/AureliaRen/docx-skill>. A copy found elsewhere on disk is
+> a snapshot and may lag behind — check the repository (and its releases) before
+> concluding a feature is missing.
+
 Create, read, edit, validate, and rewrite Word documents from the command line.
 
 A skill for agents and humans alike: small, single-purpose Python CLIs that each
@@ -463,7 +468,7 @@ and is loaded only when you need it:
 | [references/revisions-and-comments.md](references/revisions-and-comments.md) | comment anchoring, and the boundary of accept/reject on tracked changes |
 | [references/font-scheme.md](references/font-scheme.md) | style-layer plus run-layer font normalisation, and how the heading-size threshold is decided |
 | [references/merge-and-export.md](references/merge-and-export.md) | what to watch when merging two documents and exporting to PDF |
-| [references/editing-traps.md](references/editing-traps.md) | an edit finished green but the document came out wrong: `cell.text =` flattening a multi-run cell, a stray `vertAlign`, `inline_shapes` index drift, an empty `<w:drawing/>` Word refuses to open, `PermissionError` from an open WPS/Word file, cp936 mojibake |
+| [references/editing-traps.md](references/editing-traps.md) | an edit finished green but the document came out wrong: `cell.text =` flattening a multi-run cell, a stray `vertAlign`, `inline_shapes` index drift, an empty `<w:drawing/>` Word refuses to open, `PermissionError` from an open WPS/Word file, cp936 mojibake, and a package that still names the writer that made it |
 
 ## Testing
 
@@ -495,7 +500,7 @@ both numbers come from one run. No row is a number to chase by editing a constan
 `skipped <= collected / 4`. The floor is a measured value, so it moves only when a
 new test actually *runs* on a runner — a test that skips there changes nothing.
 
-`tests/` holds 107 `test_*.py` modules plus two shared helpers, `_helpers.py` and
+`tests/` holds 111 `test_*.py` modules plus two shared helpers, `_helpers.py` and
 `_omml.py`. `pypdfium2` backs the PDF text-layer assertions and `pytest` is the
 runner; neither is a runtime dependency. Word COM tests skip exactly the same way
 when Word is absent.

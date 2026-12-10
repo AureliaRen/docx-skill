@@ -80,6 +80,26 @@ Checks (health-check tier, NOT full XSD schema validation):
     note is advice, not a verdict).  A missing or empty ``<Application>``
     answers ``unknown`` and reports nothing at all.
 
+  - **a bare ``_`` / ``^`` left in body text**: a ``<w:t>`` outside every
+    ``<m:oMath>`` whose text holds an underscore or a caret that Word will draw
+    as an ordinary character where a subscript or superscript was meant.
+    Reported as ``bare-script-marker`` (**warning** for the same reason as the
+    OMML scans: Word opens the file and draws every glyph, so this must not
+    move
+    ``ok`` or the exit code).  The cause is the writer, not the converter:
+    ``docx_create``'s ``text`` field is copied into the run verbatim and never
+    goes through ``docx_mathify``, whose plain-script tier would have produced
+    ``w:vertAlign``.  The check is deliberately not a rewrite - turning ``_``
+    into a subscript would mangle ``snake_case`` - so identifier-shaped
+    underscores (``keep_together``, ``user_id``) are excluded and merely
+    counted
+    in the detail; a marker with no base in front of it (``正则 ^abc``, a
+    dunder ``__init__``) and one inside a URL are excluded too.  Beyond that
+    ``^`` always counts, as does ``_`` followed by ``{`` and any underscore
+    with a one-character side (``U_0``).  Scanned over the same five parts as
+    the OMML checks, with ``m:oMath`` subtrees skipped.  A body with no such
+    character gets no issue at all - no key, no ``count: 0`` noise.
+
   - **the writer's metadata fingerprints**: ``docProps/core.xml`` and
     ``docProps/app.xml`` still holding what python-docx's template ships
     (creator ``python-docx``, a ``python-docx`` description, ``Microsoft
@@ -92,6 +112,31 @@ Checks (health-check tier, NOT full XSD schema validation):
     metadata cannot be read (not a zip, missing parts) reports nothing here;
     the errors above already cover it, and two issues for one cause is noise.
 
+  - **a CJK face that jumps between parts**: the body draws its Chinese in one
+    font (``w:rFonts/@w:eastAsia``) and a header, footer, footnote or endnote
+    draws it in another.  Reported as ``font-eastern-asia-mismatch``
+    (**warning** for the same reason as ``omml_empty_slot`` /
+    ``metadata-fingerprint`` / ``bare-script-marker``: Word opens the package
+    and every glyph renders, so what is wrong is the *look*, not the file -
+    this must not move ``ok`` or the exit code).  The measured case: a body at
+    ``宋体`` with a header at ``楷体``, the visible after-effect of a font pass
+    that never visited the auxiliary parts; the two faces have different stroke
+    weights, so the running head reads as a different document at every page
+    break, and the seam shows worst where Chinese and Latin meet.
+
+    The comparison is **per-part dominance, never per-document variety**: a
+    title in ``微软雅黑`` over a body in ``宋体`` is the normal division of
+    labour - that is exactly how ``fix_fonts`` dispatches - so it must stay
+    silent, and so must a part whose face is one the body already uses.  Only
+    runs that *draw a CJK glyph* are counted (``eastAsia`` selects the face for
+    CJK text; a Latin-only run carries it invisibly), and runs inside
+    ``m:oMath`` are excluded by ancestry because ``math_omml`` stamps
+    ``eastAsia=Times New Roman`` onto every formula run and would otherwise
+    outvote the body.  **Run-level ``w:rFonts`` only**: a face that arrives
+    from the paragraph's style (``Header`` -> ``styles.xml``) or from the theme
+    (``w:eastAsiaTheme``) is not resolved, and the detail says so.  A package
+    whose body holds no CJK run with an explicit value has no baseline and
+    reports nothing - no key, no ``count: 0`` noise.
 ``word/document.xml`` (and ``word/styles.xml``) failing to parse is reported as
 one ``bad-document-xml`` / ``bad-styles-xml`` issue instead of a traceback: the
 package is a real .docx, so it is a document problem (exit 1, JSON on stdout),
@@ -579,6 +624,194 @@ def _part_breakdown(hits) -> str:
     return ", ".join(f"{part} ({count})" for part, count in hits)
 
 
+# ---------------------------------------------------------------------------
+# bare script markers left in body text
+# ---------------------------------------------------------------------------
+# ``docx_create``'s ``text`` field does **not** go through ``docx_mathify``:
+# the string is written into the run verbatim.  So a paragraph whose source
+# said ``(m0-qt)^(-f/q)`` keeps a literal caret, and ``I_xi-z`` keeps a
+# literal underscore - Word draws two ordinary characters, not a superscript
+# and a subscript.  Nothing else in this file notices: the package is legal,
+# every reference resolves, and the ``w:vertAlign`` scan further up only
+# inspects ``w:rPr`` values that already exist.
+#
+# This is a **check gap, not a capability gap** - ``docx_mathify``'s
+# plain-script tier can turn ``^`` / ``_`` into ``w:vertAlign``.  The repair
+# therefore never belongs here: rewriting ``_`` into a subscript automatically
+# would mangle ``snake_case``, ``BEFORE_MARKER`` and every code fragment, which
+# is why the conversion side is deliberately not given that job (PLAN 3.2).
+#
+# --- why warning, not error -----------------------------------------------
+# Same tier as ``omml_empty_slot`` / ``metadata-fingerprint`` above: Word opens
+# these files and renders every run; what is wrong is the *typography*, not the
+# package.  This report feeds pass/fail decisions downstream, so a naming
+# problem must not reject a document that opens.
+#
+# --- what counts as a lost script marker ----------------------------------
+# ``_`` and ``^`` are also ordinary characters in ordinary text:
+# ``snake_case``, ``BEFORE_MARKER``, a URL, a regex ``^abc``, an XOR
+# expression.  Reporting every one of them would put a warning on every
+# document that mentions a Python identifier, and a report that cries wolf gets
+# ignored.  Three questions separate a lost marker from ordinary text, and all
+# three have to say "yes":
+#
+# 1. **Does it attach to a base?**  A superscript or subscript is drawn onto
+#    the glyph before it, so a marker needs a preceding character that is not
+#    whitespace, not an opening delimiter ``( [ {`` and not another
+#    underscore.  This is what keeps ``正则 ^abc`` (a caret at token start
+#    anchors a regex) and ``__init__`` (a dunder name) out of the report -
+#    there is nothing to raise.
+# 2. **Is the token a URL?**  ``https://example.com/a_b_c`` holds underscores
+#    that are part of the path.  A token containing ``://`` or opening with
+#    ``www.`` is skipped whole; the test is on the token, not on the marker's
+#    neighbours, because a URL's separators make every "identifier" test fail.
+# 3. **Is the underscore inside an identifier?**  An ASCII alphanumeric word of
+#    at least two characters on *each* side.  ``keep_together``,
+#    ``width_frac`` and ``user_id`` are then left alone, while ``U_0``,
+#    ``R_1`` and ``x_1`` (one character on one side) stay in the report -
+#    a one-character side is exactly what a real subscript looks like.
+#    ``\\sigma_1`` also stays: its left side is ``sigma`` but its right
+#    side is a single digit.
+#
+# ``^`` needs no further test beyond (1) and (2): once a caret has a base,
+# body prose has no other use for it.  The shapes actually observed are
+# ``E=mc^2``, ``e^{-x}``, ``(m0-qt)^(-f/q)`` and ``\\sigma_x^2``
+# (1800-document corpus scan).  ``_`` followed by ``{`` is also taken as a
+# script group (``i_{L}``, ``U_{R}``) without asking (3).
+#
+# Runs that only carry exempt markers are **not** dropped silently: they are
+# counted apart and named in the detail ("N further run(s) carry only
+# identifier-shaped markers ... and were not counted"), so the reader knows the
+# scan saw them and chose to stay quiet instead of wondering whether it did.
+_BARE_MARKER_RE = re.compile(r"[_^]")
+
+#: Characters that cannot carry a superscript: whitespace is tested separately,
+#: the rest are openers.  Underscores are handled on both sides - see
+#: :func:`_marker_has_support`.
+_BASE_EXCLUDED = frozenset("([{")
+
+#: A URL token.  Anchored at the token, because the point is "this whole word
+#: is a link" - a scheme separator is unambiguous and needs no URL parser.
+_URL_TOKEN_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*://|www\.)\S*$")
+
+
+def _marker_has_support(text: str, index: int) -> bool:
+    """Can a superscript or subscript be attached at *index* at all?
+
+    Two ways to fail the test, both about the **characters in contact** rather
+    than about the word:
+
+    * nothing to attach to - the position is at the start of the run, after
+      whitespace, after an opening delimiter, or after another underscore;
+    * a doubled underscore - ``__init__``, ``a__b``.  A pair of underscores is
+      a name separator in every notation that uses it (Python dunder names, a
+      doubled marker), and a real subscript is never written twice.
+
+    Checking the neighbour on the right as well as the left is what makes
+    ``__init__`` come out clean: its *last* underscore has five letters in
+    front of it and would otherwise pass the identifier test below.
+    """
+    if index == 0:
+        return False
+    if text[index - 1] == "_" or text[index + 1:index + 2] == "_":
+        return False
+    prev = text[index - 1]
+    return not prev.isspace() and prev not in _BASE_EXCLUDED
+
+
+def _whitespace_token(text: str, index: int) -> str:
+    """The whitespace-delimited token of *text* that contains *index*."""
+    start = index
+    while start > 0 and not text[start - 1].isspace():
+        start -= 1
+    end = index
+    while end + 1 < len(text) and not text[end + 1].isspace():
+        end += 1
+    return text[start:end + 1]
+
+
+def _is_url_token(text: str, index: int) -> bool:
+    """Does the token around *index* look like a URL (see rule 2 above)?"""
+    token = _whitespace_token(text, index)
+    return bool(_URL_TOKEN_RE.match(token))
+
+
+def _identifier_underscore(text: str, index: int) -> bool:
+    """Is the ``_`` at *index* part of an identifier such as ``snake_case``?
+
+    "Identifier" is decided by **character runs, not by vocabulary**: a word of
+    at least two ASCII alphanumerics on both sides.  ``snake_case``,
+    ``BEFORE_MARKER`` and ``user_id`` qualify; ``U_0`` and ``\\sigma_1`` do
+    not,
+    because a one-character side is exactly what a real subscript looks like
+    (``x_1``, ``R_1``).  No dictionary is consulted, so a CJK or Greek
+    neighbour counts as "not an ASCII identifier word" - which errs towards
+    reporting, the safe direction for a warning.
+    """
+    left = 0
+    while index - left - 1 >= 0:
+        char = text[index - left - 1]
+        if not (char.isascii() and char.isalnum()):
+            break
+        left += 1
+    right = 0
+    while index + 1 + right < len(text):
+        char = text[index + 1 + right]
+        if not (char.isascii() and char.isalnum()):
+            break
+        right += 1
+    return left >= 2 and right >= 2
+
+
+def _bare_script_offsets(text: str) -> list:
+    """Offsets in *text* that are a lost script marker (see above)."""
+    offsets = []
+    for match in _BARE_MARKER_RE.finditer(text):
+        index = match.start()
+        if not _marker_has_support(text, index):
+            continue
+        if _is_url_token(text, index):
+            continue
+        if match.group() == "^" or text[index + 1:index + 2] == "{":
+            offsets.append(index)
+        elif not _identifier_underscore(text, index):
+            offsets.append(index)
+    return offsets
+
+
+def _bare_script_sample(text: str, index: int, width: int = 20) -> str:
+    """A short window of *text* around *index*, for the ``samples`` list.
+
+    A whole paragraph is not a sample, and the marker alone says nothing about
+    what the reader should look at - so the window keeps a little context on
+    each side and collapses whitespace.  That is what the neighbouring
+    ``omml_latex_residue`` samples do in spirit: three short names, not the
+    whole formula.
+    """
+    start = max(0, index - width)
+    end = min(len(text), index + width + 1)
+    snippet = " ".join(text[start:end].split())
+    head = "..." if start else ""
+    tail = "..." if end < len(text) else ""
+    return head + snippet + tail
+
+
+def _inside_math(node) -> bool:
+    """Is *node* inside an ``<m:oMath>`` subtree?
+
+    Asked by **walking the ancestors**, not by collecting ``id()`` values:
+    lxml recreates element proxies on access, so an ``id()`` set built from one
+    iteration does not reliably match nodes found in the next - the same trap
+    that made ``fix_fonts`` count phantom formulas (PLAN 3.1).
+    """
+    parent = node.getparent()
+    while parent is not None:
+        if parent.tag == f"{{{M}}}oMath":
+            return True
+        parent = parent.getparent()
+    return False
+
+
 def _renderer_detail(renderer: dict) -> str:
     """The ``renderer-not-word`` sentence: what was found, what it costs, fix.
 
@@ -1041,6 +1274,176 @@ def validate(path: str) -> dict:
             "parts": [part for part, _ in residue_parts],
         })
 
+    # --- bare script markers in body text ---------------------------------
+    # ``docx_create`` writes its ``text`` field into the run verbatim, so a
+    # source line meant as “(m0-qt)^(-f/q)” keeps a literal caret and Word
+    # draws an ordinary character where a superscript was meant.  The package
+    # is legal, every reference resolves and no ``w:rPr`` is out of range, so
+    # nothing above can see it - this is the only check that reads what the
+    # run *says*.
+    #
+    # Severity is **warning** for the reason spelled out above the OMML scans:
+    # Word opens these files and draws every glyph, so a health check must not
+    # reject them.  ``ok`` and the exit code do not move, and a document whose
+    # body carries no ``_`` / ``^`` at all gets no issue - no key, no
+    # ``count: 0`` noise.
+    #
+    # Scope is ``w:t`` **outside** ``m:oMath``.  Inside a formula ``^`` and
+    # ``_`` are how the source is spelled, not what the reader sees, and the
+    # OMML case is already covered by the three scans above.  The five parts
+    # are the same list those scans walk, for the same reason: a chapter
+    # formula in a running head is ordinary in a thesis, and a stray ``_`` in a
+    # footnote is just as visible as one in the body.
+    #
+    # The conversion is deliberately *not* where this is fixed: turning ``_``
+    # into a subscript automatically would mangle ``snake_case`` /
+    # ``BEFORE_MARKER`` / every code fragment, and this project already decided
+    # that (PLAN 3.2).  So the report names the spot and the repair, and leaves
+    # the author to choose ``latex`` or ``runs`` with ``superscript`` /
+    # ``subscript``.
+    bare_runs = 0
+    bare_markers = 0
+    bare_parts: list[tuple[str, int]] = []
+    bare_samples: list[str] = []
+    bare_identifier_runs = 0
+    for part, part_root in omml_parts:
+        runs_in_part = 0
+        for text_el in part_root.iter(f"{{{W}}}t"):
+            text = text_el.text or ""
+            if "_" not in text and "^" not in text:
+                continue
+            if _inside_math(text_el):
+                continue
+            offsets = _bare_script_offsets(text)
+            if not offsets:
+                # Only identifier-shaped markers (``keep_together``).  Counted
+                # so the report can say it looked and stayed quiet, never
+                # reported as a finding.
+                bare_identifier_runs += 1
+                continue
+            runs_in_part += 1
+            bare_markers += len(offsets)
+            # One sample per **run**, not per marker: a run holding four
+            # markers would otherwise fill all three slots with windows of the
+            # same sentence, and the 2nd and 3rd teach the reader nothing.
+            sample = _bare_script_sample(text, offsets[0])
+            if sample not in bare_samples and len(bare_samples) < 3:
+                bare_samples.append(sample)
+        if runs_in_part:
+            bare_runs += runs_in_part
+            bare_parts.append((part, runs_in_part))
+    if bare_runs:
+        # Same shape as every other issue here (severity / code / detail), plus
+        # ``count`` (how many ``w:t`` runs carry a lost marker - the number a
+        # caller acts on), ``samples`` (at most three windows, so the report
+        # names the spots without dumping the document) and ``parts`` (which
+        # files to open).  One issue for the whole package, not one per run:
+        # a document built from 29 such paragraphs would otherwise bury every
+        # other finding.
+        #
+        # The detail says out loud that this is **not** a conversion failure
+        # and that identifier-shaped runs were skipped: both are the first two
+        # questions a reader asks, and a bare count leaves them to guess.
+        identifier_note = ""
+        if bare_identifier_runs:
+            identifier_note = (
+                f" {bare_identifier_runs} further run(s) carry only "
+                f"identifier-shaped markers (``snake_case``, "
+                f"``BEFORE_MARKER``, file names) and were **not** counted.")
+        issues.append({
+            "severity": "warning",
+            "code": "bare-script-marker",
+            "detail": (
+                f"{bare_runs} body ``<w:t>`` run(s) in "
+                f"{_part_breakdown(bare_parts)} hold a bare ``_`` or ``^`` "
+                f"({bare_markers} marker(s)); Word draws those as ordinary "
+                f"characters, not as a superscript or subscript. "
+                f"This is **not** a conversion error: ``docx_create`` writes "
+                f"its ``text`` field into the run verbatim and never runs "
+                f"``docx_mathify``, whose plain-script tier would have turned "
+                f"them into ``w:vertAlign``. "
+                f"Fix: write the passage as a ``latex`` block (``x^2`` / "
+                f"``U_r``) or split it into ``runs`` carrying "
+                f"``superscript`` / ``subscript``; leave genuine identifiers "
+                f"(``snake_case``) as they are."
+                f"{identifier_note}"),
+            "count": bare_runs,
+            "samples": bare_samples,
+            "parts": [part for part, _ in bare_parts],
+        })
+
+    # --- a CJK face that jumps between parts ------------------------------
+    # ``fix_fonts`` used to walk only ``word/document.xml`` and
+    # ``word/styles.xml``, so a header kept whatever face it had while the body
+    # was rewritten.  The package stays legal and every glyph renders, which is
+    # why nothing above notices: this is a **look** defect, like
+    # ``metadata-fingerprint``, and stays a warning for the same reason.
+    #
+    # The comparison is across parts, never inside one.  A heading at 微软雅黑
+    # over a body at 宋体 is exactly how ``fix_fonts`` dispatches and must not
+    # be reported - so the question is not "does this document use more than
+    # one face" but "does a part draw its CJK in a different face from the
+    # body".  The body's face is the mode of its non-formula runs; a part
+    # whose mode differs is reported.
+    #
+    # Formula runs are skipped on both sides: ``math_omml.apply_math_font``
+    # writes ``eastAsia=Times New Roman`` onto every ``m:r``, and in a
+    # formula-heavy document they outnumber the prose - measured on this
+    # repo's corpus that pulls the body's mode to Times New Roman, which is
+    # not a CJK face at all.  Ancestry decides, not ``id()`` (a proxy is
+    # rebuilt between visits; PLAN 3.1).
+    #
+    # **Run-level only.**  A face that arrives through ``w:eastAsiaTheme`` or
+    # the style chain is not resolved here, and the detail says so: measured
+    # on 400 documents, only 4 declare ``eastAsia`` in ``styles.xml`` and only
+    # 1 in body runs, so this check is a guard against a specific mistake,
+    # not a survey of every face a document uses.
+    def _cjk_mode(root) -> tuple[str | None, int]:
+        """``(mode, count)`` of explicit ``w:eastAsia`` on non-formula runs."""
+        seen: dict[str, int] = {}
+        for r in root.iter(f"{{{W}}}r"):
+            node = r.getparent()
+            while node is not None and node.tag != f"{{{M}}}oMath":
+                node = node.getparent()
+            if node is not None:
+                continue                      # inside a formula: TNR, not prose
+            for rf in r.iter(f"{{{W}}}rFonts"):
+                face = rf.get(f"{{{W}}}eastAsia")
+                if face:
+                    seen[face] = seen.get(face, 0) + 1
+        if not seen:
+            return None, 0
+        face, count = max(seen.items(), key=lambda kv: kv[1])
+        return face, count
+
+    body_face, body_count = _cjk_mode(doc_root)
+    if body_count:
+        odd: list[tuple[str, str]] = []
+        for part, part_root in omml_parts:
+            if part == "word/document.xml":
+                continue
+            face, count = _cjk_mode(part_root)
+            if face and face != body_face:
+                odd.append((part, face))
+        if odd:
+            issues.append({
+                "severity": "warning",
+                "code": "font-eastern-asia-mismatch",
+                "detail": (
+                    f"{len(odd)} part(s) draw Chinese in a different face "
+                    f"from the body ({body_face}): "
+                    + ", ".join(f"{p} at {f}" for p, f in odd)
+                    + ". The glyphs render, so the package is fine, but a "
+                      "running head in another face reads as a different "
+                      "document on every page. Fix: run "
+                      "``fix_fonts.py`` (it covers headers, footers, "
+                      "footnotes and endnotes) or align the faces by hand. "
+                      "Run-level ``w:rFonts`` only: a face that arrives "
+                      "through ``w:eastAsiaTheme`` or the style chain is "
+                      "not resolved here."),
+                "count": len(odd),
+                "parts": [p for p, _ in odd],
+            })
     # --- footer semantics -------------------------------------------------
     # Everything above asks "does this name resolve to a part" and "is this
     # markup shaped legally".  None of it asks whether the *content* of a

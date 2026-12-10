@@ -689,7 +689,13 @@ def _width_to_nbsp_twips(
     在 k=2 时误差 −0.103pt 刚好压线的问题。
     """
     if target_pt <= 0:
-        return (1, 0)
+        # 0pt is not expressible: one NBSP is the narrowest unit this chain can
+        # emit, so a request of 0pt would render at the NBSP's own width
+        # (3.0pt at Times New Roman 12pt) with spacing 0 - a 3pt gap for a
+        # request of none.  Callers reject a zero width before reaching here
+        # (see ``expand_explicit_spaces``); this stays as a floor for any path
+        # that does not, and -60 twips shrinks the NBSP as far as Word allows.
+        return (1, -60)
 
     def _best_for_k(k: int) -> tuple[int, float]:
         """给定 k，返回 (twips, abs_error_pt)。"""
@@ -756,7 +762,12 @@ def expand_explicit_spaces(
         nonlocal count, invalid_count
         raw_width = m.group(1)
         target_pt = _parse_hspace_width(raw_width, nbsp_w)
-        if target_pt is None or target_pt < 0:
+        # ``<= 0``, not ``< 0``: one NBSP is the narrowest unit this chain
+        # can emit, so a 0pt request would come out 3.0pt wide (the NBSP's
+        # own width at Times New Roman 12pt).  Refusing it sends the author
+        # to the hard-reject message, which says what to use instead, rather
+        # than silently drawing a gap where they asked for none.
+        if target_pt is None or target_pt <= 0:
             invalid_count += 1
             return m.group(0)
         k, twips = _width_to_nbsp_twips(target_pt, nbsp_w)
@@ -779,7 +790,9 @@ def expand_explicit_spaces(
             invalid_count += 1
             return m.group(0)
         target_pt = _parse_hspace_width(raw_width.strip(), nbsp_w)
-        if target_pt is None or target_pt < 0:
+        # Same ``<= 0`` as \hspace: 0pt would emit one NBSP (3.0pt) rather
+        # than nothing, so it is refused instead of approximated.
+        if target_pt is None or target_pt <= 0:
             invalid_count += 1
             return m.group(0)
         k, twips = _width_to_nbsp_twips(target_pt, nbsp_w)
@@ -1075,13 +1088,22 @@ LATEX_ONLY_COMMANDS: dict[str, str] = {
     # 命令名仍是 hspace（P29-A 实测：同样命中本表、同样被拒）。
     "rule": r"去掉 \rule：公式里不画横线 —— 横线用段落边框或表格边框；分数用 \frac；要上划线用 \overline{…}",
     "hspace": (
-        r"\hspace{W} 的合法写法（\hspace{1em} / \hspace*{6pt} 等正数简单尺寸）会被自动换算成 NBSP + w:spacing（精度 ≤0.1pt）；"
-        r"你这条不被识别（可能是单位写错、用了 mu、或写了负宽度）。负宽度本链路不支持（OMML 没有负间距原语，P34-1/1B 已证）；要收紧就去掉那个间距。"
+        r"\hspace{W} 的合法写法（\hspace{1em} / \hspace*{6pt} 等**正数**简单尺寸）会被自动换算成 NBSP + w:spacing（精度 ≤0.1pt）；"
+        r"你这条不被识别，原因通常是：单位写错、用了 mu、写了负宽度、或写了 0。"
+        r"**0 与负宽度都不支持**：本链路最窄的单位是一个 NBSP（TNR 12pt 下 3.0pt），"
+        r"写 \hspace{0pt} 会得到 3pt 而不是 0pt，所以直接拒收而不是给你一个错的宽度；"
+        r"不需要间距就把命令删掉。"
         r"要正间距也可以用 \qquad / \quad / \, / \; / \: / \ "),
     "hskip": (
         r"\hskip W 的正数简单形态（\hskip 1em / \hskip{6pt}）会被自动换算；"
-        r"你这条含 plus/minus 伸缩量、负宽度或单位不被支持。负宽度不支持，删除该间距。替代：\qquad / \quad / \, / \; / \: / \ "),
-    "kern": r"\kern W 的正数简单形态（\kern 1pt / \kern{2mm}）会被自动换算；你这条含 plus/minus、负宽度或单位不被支持。负宽度不支持，删除该间距。微调用 \, ，整档用 \quad",
+        r"你这条含 plus/minus 伸缩量、负宽度、0 或单位不被支持。"
+        r"0 与负宽度都不支持（最窄只能给一个 NBSP，约 3pt），不需要间距就删掉。"
+        r"替代：\qquad / \quad / \, / \; / \: / \ "),
+    "kern": (
+        r"\kern W 的正数简单形态（\kern 1pt / \kern{2mm}）会被自动换算；"
+        r"你这条含 plus/minus、负宽度、0 或单位不被支持。"
+        r"0 与负宽度都不支持（最窄一个 NBSP ≈3pt），不需要就删掉。"
+        r"微调用 \, ，整档用 \quad"),
     "mspace": (
         r"去掉 \mspace：它是 MathML 风格的间距写法（\mspace{1mu}），本链路只认 LaTeX 那一族；"
         r"改用 \qquad（2em）/ \quad / \, / \; / \: / \ 控制空格（\! 与 \, 同宽，保留一个细间距）"),
