@@ -399,11 +399,19 @@ jobs:
           python - "$log" "$collect_log" <<'PY'
           import pathlib, re, sys
 
-          MIN_PASSED = 2702                        # monotone floor, measured on a clean clone
-                                                   # 2026-12-06 PR#15 four legs: ubuntu 2702/953
-                                                   # (both pythons), windows 2719/936 (both);
-                                                   # accounted == collected == 3655 on every leg.
+          MIN_PASSED = 2798                        # monotone floor, measured on a clean clone
+                                                   # 2026-12-10 PR#17 four legs: ubuntu 2798/953
+                                                   # (both pythons), windows 2815/936 (both);
+                                                   # accounted == collected == 3751 on every leg.
                                                    # The floor is the WEAKEST leg (ubuntu).
+                                                   # +96 on the weakest leg = 96 newly collected
+                                                   # minus 0 that skip: every P43-P45 test is pure
+                                                   # XML / spec construction and runs on a bare
+                                                   # runner. The local tree also moved by +96
+                                                   # (3415 -> 3511), but that is a coincidence,
+                                                   # not a rule -- never read a local delta as a
+                                                   # floor (P27 moved local by +158 and the floor
+                                                   # by +65).
                                                    # +43 on the weakest leg = 53 newly collected
                                                    # minus 10 that skip without PyMuPDF (the P39
                                                    # pdf_scrub tests import fitz, which is not in
