@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -27,7 +29,10 @@ def _run_help(*args: str) -> str:
 
 
 def test_readme_current_ci_gate_matches_ci_yml() -> None:
-    ci = _read(".github/workflows/ci.yml")
+    ci_path = ROOT / ".github/workflows/ci.yml"
+    if not ci_path.is_file():
+        pytest.skip(".github/workflows/ci.yml is not shipped in installed copies")
+    ci = ci_path.read_text(encoding="utf-8")
     passed = re.search(r"^\s*MIN_PASSED\s*=\s*(\d+)\b", ci, re.M)
     ratio = re.search(r"^\s*SKIP_RATIO_NUM\s*,\s*SKIP_RATIO_DEN\s*=\s*(\d+)\s*,\s*(\d+)\b", ci, re.M)
     assert passed and ratio, "ci.yml gate constants must remain machine-readable"
