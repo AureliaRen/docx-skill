@@ -340,7 +340,7 @@ python -X utf8 -m pytest tests -q
 | GitHub Actions，ubuntu-latest（py3.10 与 py3.12 同值），2026-11-25 在 PR #6 上实测，早于本轮 68 条新用例 | **2233 passed / 545 skipped / 0 failed**（collected 2778） |
 | GitHub Actions，windows-latest（py3.10 与 py3.12 同值），同一次跑 | **2236 passed / 542 skipped / 0 failed**（collected 2778） |
 
-开发机那一行与两条 runner 行**不是同一次跑**：runner 那两行是上表标注日期下的历史读数，开发机那行每轮都在动，两者相减没有意义。差别确实来自那一批「需要 `latex2mathml` **加** `MML2OMML.XSL`」以及「要读 `_smoke/` 基线」的用例，但只有同一次运行的两个数才谈得上条数。任何一行都不是拿来改常数追平的——`ci.yml` 的门禁是 `passed >= 2798`（取两条 runner 腿里低的那个）与 `skipped <= collected / 3`。门禁数是实测量，只有新用例真的在 runner 上**跑起来**才会抬；在 runner 上 skip 的用例不改变它。
+开发机那一行与两条 runner 行**不是同一次跑**：runner 那两行是上表标注日期下的历史读数，开发机那行每轮都在动，两者相减没有意义。差别确实来自那一批「需要 `latex2mathml` **加** `MML2OMML.XSL`」以及「要读 `_smoke/` 基线」的用例，但只有同一次运行的两个数才谈得上条数。任何一行都不是拿来改常数追平的——`ci.yml` 的门禁是 `passed >= 3431`（v1.3.12 取两条 runner 腿里低的那个）与 `skipped <= collected / 3`。PR #18 发布实测中同一 OS 的两个 Python 版本同值：ubuntu-latest **3431 passed / 1004 skipped / 0 failed**（collected 4435），windows-latest **3451 passed / 988 skipped / 0 failed**（collected 4439）。门禁数是实测量，只有新用例真的在 runner 上**跑起来**才会抬；在 runner 上 skip 的用例不改变它。
 
 `tests/` 里是 132 个 `test_*.py` 模块加两个共享助手 `_helpers.py` 与 `_omml.py`（共 134 个 `.py` 文件）。`python -X utf8 -m pytest --collect-only -q` 当前在这棵工作树收集到 4439 条测试。`pypdfium2` 用于导出 PDF 后断言文本层，`pytest` 是测试运行器，两者都不是运行期依赖。没有 Word 的机器上，涉及 COM 的用例同样自动 skip。
 

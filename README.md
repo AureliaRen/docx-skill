@@ -508,9 +508,12 @@ every round. Do not subtract one from the other — the difference is the set of
 that need `latex2mathml` **and** `MML2OMML.XSL` plus those that read the `_smoke/`
 baseline kept above a development checkout, but its size only means something when
 both numbers come from one run. No row is a number to chase by editing a constant;
-`ci.yml` gates `passed >= 2798` (the lower of the two runner legs) and
-`skipped <= collected / 3`. The floor is a measured value, so it moves only when a
-new test actually *runs* on a runner — a test that skips there changes nothing.
+`ci.yml` gates `passed >= 3431` (the lower of the two runner legs at v1.3.12) and
+`skipped <= collected / 3`. In the PR #18 release measurement both Python versions
+agreed on each OS: ubuntu-latest read **3431 passed / 1004 skipped / 0 failed**
+(4435 collected), windows-latest **3451 passed / 988 skipped / 0 failed** (4439
+collected). The floor is a measured value, so it moves only when a new test actually
+*runs* on a runner — a test that skips there changes nothing.
 
 `tests/` holds 132 `test_*.py` modules plus two shared helpers, `_helpers.py` and
 `_omml.py` (134 `.py` files in all). `python -X utf8 -m pytest --collect-only -q` currently
@@ -567,4 +570,3 @@ repository does **not** redistribute: `MML2OMML.XSL` is read from a local Micros
 Office at runtime, `pdf_export.ps1` drives Word through COM without containing any
 Microsoft code, and `latex2mathml` / `python-docx` / `lxml` are installed by the
 user.
-

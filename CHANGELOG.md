@@ -243,11 +243,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `README.md`, `README.zh-CN.md`, `SKILL.md`, `SKILL.zh-CN.md` and
   `THIRD-PARTY-NOTICES.md`; `docx_edit` is listed with all eleven
   subcommands including `meta` and both README script tables name `insert-many`.
-  P47 corrected the current CI gate in both READMEs to `passed >= 2798` and
-  `skipped <= collected / 3` (matching `.github/workflows/ci.yml`), left dated
-  historical runner rows intact, and aligned numbering's index definition with
-  the real body-first then table-cell traversal. Current collected count is
-  4439 from `pytest --collect-only` after adding the docs-sync guard tests.
+  The current CI gate paragraph and docs-sync guard in both READMEs now match
+  `.github/workflows/ci.yml`; dated historical runner rows were left intact,
+  and numbering's index definition was aligned with the real body-first then
+  table-cell traversal. Current collected count is 4439 from
+  `pytest --collect-only` after adding the docs-sync guard tests. At release
+  the real PR #18 four-leg reading raised the gate and both READMEs to
+  `passed >= 3431` and `skipped <= collected / 3`: ubuntu-latest measured
+  3431 passed / 1004 skipped / 0 failed (4435 collected) on both pythons,
+  windows-latest 3451 passed / 988 skipped / 0 failed (4439 collected).
 - **`SKILL.md` and `SKILL.zh-CN.md` are aligned with the behaviour above.**
   Quick reference and chapters document `--targets`, `--merge-contiguous`,
   the empty-cached warning, the bare-REF default and `--hyperlink` opt-in,
