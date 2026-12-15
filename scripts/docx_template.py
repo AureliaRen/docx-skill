@@ -56,6 +56,7 @@ Usage:
 from __future__ import annotations
 
 import argparse, json, re, shutil, subprocess, sys, tempfile, zipfile
+import copy
 import io
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -65,7 +66,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallbacks
 
 from docx_read import InputError, _check_input  # noqa: E402
-from docx_utils import W, finalize_output, wtag, XML_SPACE, regw  # noqa: E402
+from docx_utils import W, finalize_output, wtag, XML_SPACE, regw, insert_ordered  # noqa: E402
 
 _RPR_MAP = {"rFonts":"font","b":"bold","bCs":"boldCs","i":"italic","iCs":"italicCs",
             "u":"underline","color":"color","sz":"size","szCs":"sizeCs",
@@ -217,7 +218,14 @@ def _fix_formula_markers(doc: ET.Element) -> int:
 
     ElementTree 没有父指针，逐个 w:t 就地拆 run 做不到——改为按容器遍历，
     对每个容器下的每个 run 单独处理再回写。
+
+    拆出的每个片段都深拷贝原 ``w:rPr``，字体 / 加粗 / 斜体 / 字号 / 颜色等
+    格式全部保留；只有标记片段额外带 ``w:vertAlign``（按 ``CT_RPr`` 的
+    schema 顺序插入，已有 vertAlign 先移除再写，不产生重复）。返回本次
+    写入 vertAlign 的标记片段数。
     """
+    from docx_crossref import RPR_ORDER
+
     fixed = 0
     for parent in doc.iter():
         runs = [c for c in list(parent) if c.tag == wtag("r")]
@@ -231,20 +239,35 @@ def _fix_formula_markers(doc: ET.Element) -> int:
             segs = _split_markers(t.text)
             if all(kind is None for _, kind in segs):
                 continue
+            # 只重写「rPr + 单个 w:t」的纯文本 run。带 w:br / w:tab /
+            # w:drawing 等其它子元素的 run 重建时会丢内容，原样跳过。
+            if any(c.tag not in (wtag("rPr"), wtag("t")) for c in r):
+                continue
             rpr = r.find(wtag("rPr"))
             new_runs = []
             for text, kind in segs:
                 nr = ET.Element(wtag("r"))
+                # 完整深拷贝原 rPr（rFonts / b / i / sz / color / lang …），
+                # 不是只抄属性字典：rPr 的格式全在子元素里。
                 if rpr is not None:
-                    nr.append(ET.Element(rpr.tag, dict(rpr.attrib)))
+                    nr.append(copy.deepcopy(rpr))
                 if kind is not None:
                     e_rpr = nr.find(wtag("rPr"))
                     if e_rpr is None:
-                        e_rpr = ET.SubElement(nr, wtag("rPr"))
-                    va = ET.SubElement(e_rpr, wtag("vertAlign"))
+                        e_rpr = ET.Element(wtag("rPr"))
+                        nr.append(e_rpr)
+                    # 已有 vertAlign 先清掉（含重复项），再按 CT_RPr 的
+                    # schema 顺序插入新值：不能直接 append 到末尾，Word
+                    # 会静默忽略错位的 run 属性。
+                    for old_va in e_rpr.findall(wtag("vertAlign")):
+                        e_rpr.remove(old_va)
+                    va = ET.Element(wtag("vertAlign"))
                     va.set(wtag("val"), "subscript" if kind == "sub" else "superscript")
+                    insert_ordered(e_rpr, va, RPR_ORDER)
                     fixed += 1
-                nt = ET.SubElement(nr, wtag("t"))
+                # w:t 原有属性（如 xml:space）一并带到每个片段；首尾
+                # 带空格的片段再补 xml:space="preserve"，否则会被吞空格。
+                nt = ET.SubElement(nr, wtag("t"), dict(t.attrib))
                 nt.text = text
                 if text and (text[0] == " " or text[-1] == " "):
                     nt.set(XML_SPACE, "preserve")

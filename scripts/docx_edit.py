@@ -6,6 +6,7 @@ Subcommands:
   replace   find-and-replace text, preserving run formatting
   set-cell  set the text of a table cell
   insert    insert a paragraph before a given body paragraph index
+  insert-many  insert several paragraphs before a body paragraph index
   delete    delete a body paragraph by index
   style     apply a paragraph style to a body paragraph by index
   normalize merge adjacent runs with identical formatting
@@ -28,6 +29,8 @@ Examples:
   docx_edit.py replace in.docx --find old --replace new -o out.docx
   docx_edit.py set-cell in.docx --table 0 --row 1 --col 2 --text "42"
   docx_edit.py insert in.docx --index 3 --text "New para" --style Normal
+  docx_edit.py insert-many in.docx --index 3 --texts '["A", "B"]' -o out.docx
+  docx_edit.py insert-many in.docx --index 0 --texts-file paras.json -o out.docx
   docx_edit.py delete in.docx --index 3
   docx_edit.py style in.docx --index 0 --style "Heading 1"
   docx_edit.py normalize in.docx -o out.docx
@@ -54,6 +57,7 @@ import os
 import re
 import sys
 
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_COLOR_INDEX
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -317,6 +321,18 @@ class InsertIndexError(IndexOutOfRangeError):
     """
 
 
+class InsertTextsError(ValueError):
+    """`insert-many` was given paragraph texts it cannot write as a JSON batch.
+
+    Covers both shapes: not a non-empty JSON array of strings, and a string
+    containing a code point XML 1.0 does not allow (a Python ``str`` can
+    hold NUL, C0 controls, lone surrogates, U+FFFE and U+FFFF, but lxml and
+    python-docx cannot put them in ``w:t``). Raised before the document is
+    touched, so `main` turns it into exit 2 with one ``error:`` line and
+    writes nothing.
+    """
+
+
 class CharFormatError(ValueError):
     """`char-format` was given something it cannot write as asked.
 
@@ -425,6 +441,169 @@ def cmd_insert(doc, args) -> dict:
             "the paragraph was inserted but is not reachable as a body "
             "paragraph, so its position cannot be reported")
     return {"inserted_at": landed, "text": new_para.text}
+
+
+def _read_insert_texts_file(path) -> str:
+    """Read a UTF-8 JSON file for ``insert-many --texts-file``.
+
+    A leading UTF-8 BOM is tolerated (``utf-8-sig``). Any I/O or decoding
+    failure becomes an :class:`InsertTextsError`, which `main` reports as a
+    single-line usage error instead of a traceback.
+    """
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            return handle.read()
+    except (OSError, UnicodeError) as exc:
+        detail = " ".join(str(exc).splitlines()) or type(exc).__name__
+        raise InsertTextsError(
+            f"cannot read --texts-file {path}: {detail}") from None
+
+
+def _parse_insert_texts(raw, source: str) -> list[str]:
+    """Validate the ``insert-many`` payload: a non-empty JSON string array.
+
+    Runs before any paragraph is created. The error names the offending
+    element index so a caller with a long batch does not have to guess which
+    value was not a string, or which string holds a character python-docx
+    cannot write. JSON can smuggle every code point into a Python ``str``
+    (``\\u0000`` and lone ``\\ud800`` escapes included); checking only
+    ``isinstance(item, str)`` let those reach ``insert_paragraph_before``,
+    which creates the paragraph before discovering that lxml refuses its
+    text. That turned a promised usage error into a traceback on the CLI and
+    a half-edited document for an in-process caller. The XML 1.0 ``Char``
+    production is therefore enforced here, per code point, while the
+    document is still untouched.
+    """
+    if not isinstance(raw, str):
+        raise InsertTextsError(f"{source}: expected a JSON array of strings")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise InsertTextsError(
+            f"{source}: invalid JSON: {exc.msg} "
+            f"(line {exc.lineno}, column {exc.colno})") from None
+    if not isinstance(data, list):
+        raise InsertTextsError(f"{source}: expected a JSON array of strings")
+    if not data:
+        raise InsertTextsError(f"{source}: JSON array must not be empty")
+    for i, item in enumerate(data):
+        if not isinstance(item, str):
+            raise InsertTextsError(
+                f"{source}: element {i} must be a string, "
+                f"got {type(item).__name__}")
+    for i, item in enumerate(data):
+        bad = _first_xml10_forbidden(item)
+        if bad is not None:
+            offset, description = bad
+            raise InsertTextsError(
+                f"{source}: element {i} contains {description} at offset "
+                f"{offset}, which XML 1.0 does not allow")
+    return data
+
+
+def _first_xml10_forbidden(text: str) -> tuple[int, str] | None:
+    """First code point of ``text`` that XML 1.0 cannot carry, if any.
+
+    XML 1.0 (Fifth Edition) ``Char`` is exactly::
+
+        #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]
+
+    Everything else a Python ``str`` can hold is refused: the C0 controls
+    except TAB/LF/CR, the surrogate block (JSON's ``\\ud800`` escapes decode
+    to these), and U+FFFE/U+FFFF. TAB, LF and CR are accepted: python-docx
+    writes TAB as ``w:tab`` and LF/CR as a line break instead of putting them
+    in ``w:t``. Returns ``(offset, human description)`` or ``None``; the
+    description is ASCII by construction so it is safe on any stderr.
+    """
+    for offset, ch in enumerate(text):
+        cp = ord(ch)
+        if (cp in (0x9, 0xA, 0xD)
+                or 0x20 <= cp <= 0xD7FF
+                or 0xE000 <= cp <= 0xFFFD
+                or 0x10000 <= cp <= 0x10FFFF):
+            continue
+        if cp < 0x20:
+            kind = "control character"
+        elif 0xD800 <= cp <= 0xDFFF:
+            kind = "surrogate code point"
+        else:
+            kind = "noncharacter"
+        return offset, f"{kind} U+{cp:04X}"
+    return None
+
+
+def cmd_insert_many(doc, args) -> dict:
+    """Insert a batch of paragraphs in order before body paragraph ``index``.
+
+    The batch is the equivalent of repeated ``insert`` calls with the index
+    advanced by one each time: every paragraph is inserted before the same
+    original anchor, so the array order is kept. Payload parsing (including
+    the XML 1.0 character check python-docx relies on), the shared
+    ``_check_insert_index`` rule and the style lookup all happen before the
+    document is modified. Each landing position is measured afterwards with
+    ``_body_index_of``, never echoed from the argument.
+    """
+    if getattr(args, "texts_file", None) is not None:
+        source = "--texts-file"
+        raw = _read_insert_texts_file(args.texts_file)
+    else:
+        source = "--texts"
+        raw = getattr(args, "texts", None)
+    texts = _parse_insert_texts(raw, source)
+
+    paras = doc.paragraphs
+    n = len(paras)
+    _check_insert_index(args.index, n)
+
+    style = getattr(args, "style", None)
+    if style is not None:
+        # Same lookup the paragraph.style setter performs. Letting it raise
+        # here keeps insert's unknown-style failure (KeyError, no file written)
+        # while ensuring a bad style never half-edits the in-memory document.
+        doc.part.get_style_id(style, WD_STYLE_TYPE.PARAGRAPH)
+
+    inserted = []
+    body = doc.element.body
+    # Keep the lxml proxies alive alongside their ids: a temporary proxy is
+    # freed at the end of the comprehension and its id can be reused by the
+    # proxy for a freshly inserted paragraph, which would defeat the rollback.
+    before_children = list(body)
+    before_ids = {id(child) for child in before_children}
+    try:
+        if n == 0:
+            for text in texts:
+                inserted.append(doc.add_paragraph(text, style=style))
+        else:
+            anchor = paras[args.index]
+            for text in texts:
+                inserted.append(
+                    anchor.insert_paragraph_before(text, style=style))
+
+        positions = []
+        for para in inserted:
+            landed = _body_index_of(doc, para._p)
+            if landed is None:
+                raise InsertIndexError(
+                    "an inserted paragraph is not reachable as a body "
+                    "paragraph, so its position cannot be reported")
+            positions.append(landed)
+    except Exception:
+        # The payload check above makes a text-write failure unreachable for
+        # every XML 1.0 ``Char``; this is a safety net, not the fix. Should a
+        # dependency still fail halfway through the batch (python-docx inserts
+        # the paragraph before it writes the run), remove every body child
+        # added since the snapshot so an in-process caller is never handed a
+        # half-edited document. Re-raise unchanged: an internal failure is not
+        # a usage error and must not be disguised as one.
+        for child in list(body):
+            if id(child) not in before_ids:
+                body.remove(child)
+        raise
+    return {
+        "inserted": len(inserted),
+        "inserted_at": positions,
+        "texts": [para.text for para in inserted],
+    }
 
 
 def cmd_delete(doc, args) -> dict:
@@ -1197,6 +1376,31 @@ def main() -> int:
     p.add_argument("--text", required=True)
     p.add_argument("--style", default=None)
 
+    p = sub.add_parser(
+        "insert-many",
+        help="insert several paragraphs at a body paragraph index",
+        description=(
+            "Insert one paragraph per element of a JSON array of strings, in "
+            "array order, before body paragraph --index. The index is 0-based "
+            "and counts doc.paragraphs only: table-cell paragraphs are not "
+            "counted. It follows the same _check_insert_index rule as insert: "
+            "on a non-empty body it must be in [0, N-1] (index == N is out "
+            "of range, not append); on an empty body only index 0 is legal, "
+            "which inserts the first paragraph. --style, when given, is "
+            "applied to every inserted paragraph."))
+    common(p)
+    p.add_argument("--index", type=int, required=True,
+                   help="0-based insertion point in body paragraphs "
+                        "(doc.paragraphs); table-cell paragraphs are not counted")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--texts", metavar="JSON",
+                        help="JSON array of strings, e.g. '[\"a\", \"b\"]'; "
+                             "must contain at least one string")
+    source.add_argument("--texts-file", metavar="FILE",
+                        help="UTF-8 file containing a JSON array of strings")
+    p.add_argument("--style", default=None,
+                   help="paragraph style applied to every inserted paragraph")
+
     p = sub.add_parser("delete", help="delete body paragraph by index")
     common(p)
     p.add_argument("--index", type=int, required=True)
@@ -1321,6 +1525,8 @@ def main() -> int:
                 result = cmd_set_cell(doc, args)
             elif args.cmd == "insert":
                 result = cmd_insert(doc, args)
+            elif args.cmd == "insert-many":
+                result = cmd_insert_many(doc, args)
             elif args.cmd == "delete":
                 result = cmd_delete(doc, args)
             elif args.cmd == "normalize":
@@ -1338,6 +1544,11 @@ def main() -> int:
             # named something that is not there, which is exit 2 everywhere
             # else in this CLI (D-024 / D-030). `doc.save()` is below, so the
             # input file is untouched.
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except InsertTextsError as exc:
+            # Bad --texts / --texts-file payload: usage error, one line on
+            # stderr, and no save below touches the input or output file.
             print(f"error: {exc}", file=sys.stderr)
             return 2
         except IndexOutOfRangeError as exc:

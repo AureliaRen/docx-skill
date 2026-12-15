@@ -5,6 +5,258 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.12] - 2026-12-15
+
+### Added
+
+- **`docx_crossref ref` inserts several cross-references in one call.**
+  `--target` is repeatable and each occurrence is one literal bookmark name
+  (commas and spaces preserved); the older `--targets` spelling splits on
+  commas, strips whitespace and rejects empty pieces, and may also be repeated.
+  The two spellings are mutually exclusive and one is required. Names stay in
+  the given order and duplicates are removed keeping the first occurrence. Every target is validated before the paragraph is touched: any
+  missing bookmark exits `1` and leaves the file unchanged (`--allow-missing`
+  skips the check for forward references). `--prefix` and `--suffix` are
+  written once at batch level, each target gets its own field or static run,
+  and an explicit `--cached` applies to every target. The JSON report adds
+  `references[]` with `target`, `cached`, `switch`, `field`, `anchor`,
+  `hyperlink` (and `warning: "empty-cached"` when applicable); the legacy
+  single-target top-level keys mirror the first target. `docx_create`'s
+  `crossref` block still supports a single `target` only.
+- **`docx_crossref ref --static --targets ... --merge-contiguous` compresses
+  contiguous numeric citations.** The option needs `--static` plus at least two
+  distinct targets via repeated `--target` or `--targets`; `--cached` and
+  `--hyperlink` are rejected. (P47 also corrected the out-of-date claim that
+  `--target` was refused — both spellings share the resolver.) Each target's
+  auto-derived cached value must be zero or more Unicode P-punctuation or
+  Z-whitespace wrapper characters, then an ASCII decimal integer `[0-9]+`, then
+  the matching wrapper; all wrappers must be identical. `#`, `§`, hyphen/comma,
+  fullwidth comma, U+2212 and every `Pd` dash punctuation are refused, as are
+  non-ASCII digits, multi-digit leading zeros, empty, non-numeric or duplicate
+  numbers. In particular `"图 1"`, `"Fig. 1"`, `#1` and `§1` are refused, while
+  `[ 8 ]` and `（8）` are valid. Numbers are sorted
+  ascending; runs of three or more collapse to `a-b`, a pair stays `a,b`,
+  singletons stay `a`, groups join with commas, and the shared wrapper is
+  applied once around the result (`[8]` through `[10]` → `[8-10]`,
+  `[11][12]` → `[11,12]`, `[1][2][3][5][6][7]` → `[1-3,5-7]`,
+  `[8][9][10][12]` → `[8-10,12]`, unordered `[10][8][9]` → `[8-10]`).
+  The paragraph gets prefix (when given), one merged plain run with the
+  requested `vert_align`, and suffix (when given); no field is written. Field
+  mode cannot merge because one `REF` field resolves to one bookmark's full
+  result. JSON reports `merge_contiguous: true`, `merged: true`, `text`,
+  `groups` (`text`/`targets`/`numbers`/`cached` in output order),
+  `references` in request order and `mode: "static"`.
+- **`docx_numbering define` writes level run properties and takes font
+  options.** Every `lvl` now carries
+  `<w:rPr><w:rFonts w:hint="default"/></w:rPr>` after `pPr` in schema order,
+  matching Word's own shape. `--font NAME` sets `ascii`, `hAnsi`,
+  `eastAsia` and `cs`; `--east-asia-font NAME` overrides only
+  `eastAsia` and wins over `--font` on that slot. The JSON report adds
+  `rPr`, `font`, `east_asia_font` and `rFonts`.
+- **`docx_edit insert-many` inserts an ordered batch of paragraphs before one
+  body anchor.** Usage: `insert-many in.docx --index N (--texts JSON | --texts-file
+  UTF-8_FILE) [--style S] [-o out]`. The two payload sources are mutually
+  exclusive and one is required; the payload must be valid JSON, a non-empty
+  array, every element a string. Payload, index and style are validated before
+  the document is modified: bad input exits `2` with one `error:` line on
+  stderr and writes nothing, and an unknown style fails as it does in
+  `insert` (python-docx `KeyError`, not a usage error). The index follows
+  `insert`: 0-based body paragraphs only, `[0, N-1]` on a non-empty body
+  (`index == N` is not an append), only `0` on an empty body. Paragraphs
+  keep array order before the original anchor; JSON returns `inserted`,
+  `inserted_at` (measured body positions) and `texts`.
+- **`docx_validate` reports two cross-reference anchor warnings.**
+  `dangling-ref` aggregates every `REF` / `PAGEREF` field or
+  `w:hyperlink/@w:anchor` whose bookmark does not exist in the body, with
+  `count`, `targets` and per-target field/hyperlink occurrence counts;
+  `orphan-ref-bookmark` aggregates `_Ref` plus optional digits bookmarks that
+  no such field or anchor references, with `count` and `targets`. The scan
+  covers body `w:instrText` (including instructions nested in
+  `w:hyperlink`) and hyperlink anchors, ignores `_Toc*`, ordinary bookmarks
+  and `_Reference`, and does not touch relationship ids (still
+  `unresolved-reference`). Both are warnings: `ok` and the exit code do not
+  change.
+- **`pdf_export.ps1 -UpdateFields` refreshes fields and saves the source
+  document before exporting.** The default remains a read-only open: no field
+  update, no `Save()`, original `.docx` bytes unchanged (stale TOC / REF /
+  SEQ caches therefore travel into the PDF). With `-UpdateFields` the script
+  opens writable, fails early if Word still reports `$doc.ReadOnly`, runs
+  `$doc.Fields.Update()`, walks `StoryRanges` and each `NextStoryRange`
+  chain to update headers, footers and other stories, calls `$doc.Save()`
+  in place on the original `.docx` (Word may rewrite the OOXML serialization
+  and metadata and changes mtime; keep a backup), then exports the PDF. A
+  failure while updating or saving skips the export; if saving succeeded and
+  export later fails, the saved document stays updated. `finally` still
+  closes, quits and releases the COM objects.
+
+### Changed
+
+- **`docx_crossref` and `docx_create` validate types and cross-reference
+  targets more strictly.** In a spec, `hyperlink`, `static`, `no_mergeformat`,
+  `superscript` and `own_paragraph` must be real JSON booleans (no string or
+  number truthiness), `format` and `vert_align` must be legal enum strings;
+  violations are spec errors, exit `2`, `ok: false`, zero files. Explicit empty
+  or wrongly cased CLI `--format` is a usage error. Static references in a
+  `docx_create` batch are deferred until all blocks exist so forward captions
+  resolve in source order and are included in final resolved/dangling results;
+  an auto-derived blank static value exits `2` with `ok: false` and no save,
+  while an explicit cached missing target fails final validation with exit `1`
+  and no output. Field mode and direct calls stay immediate.
+- **`docx_create` keeps numeric header/footer text and honours paragraph
+  `bottom_border: false`.** Numeric `header` / `footer` values `0`, `0.0` and
+  negatives are emitted as text; `null` or absence still omits the part. On a
+  paragraph, `bottom_border: false` removes direct `pBdr` and, when a base
+  style still supplies a bottom border, writes an explicit schema-ordered
+  `w:pBdr/w:bottom w:val="nil"`; inherited `nil`/`none` or ordinary borderless
+  paragraphs gain nothing, and `true` is unchanged.
+- **`docx_common.replace_in_paragraph` / `docx_edit replace` use one
+  left-to-right non-overlapping snapshot scan.** Hits spanning runs are
+  attributed to their original runs, each run's edits apply right-to-left so
+  offsets stay stable, replacement inherits the hit-start run's formatting,
+  and the returned count remains the number of occurrences in the original
+  snapshot. Only direct `para.runs` are covered.
+- **`docx_read --runs` now derives runs, text and `mixed_format` from one
+  XML-order pass over visible runs.** It includes hyperlink/fldSimple/ins/
+  moveTo/inline sdt and other transparent wrappers, excludes del/moveFrom and
+  field instruction `instrText`, keeps complex-field control runs as empty-text
+  fields and retains their results. `text` equals the joined run texts; `--text`,
+  `--blocks` and `--md` are unchanged.
+- **`table_width sync` now validates widths instead of copying the first
+  `tcW`.** Rows are expanded by `gridSpan` and must supply positive integer
+  dxa widths for every column; rows are joined with prefix-sum constraints and
+  contradictory or insufficient widths are reported. Only when no row has dxa
+  tcW does it fall back to `tblGrid` with exactly n positive integers. Width
+  arguments must be finite positive values yielding positive dxa integers and
+  are validated before opening the package (exit `2`, unchanged XML). A bad
+  table is skipped with a reason while good tables are still written (exit 0);
+  if all tables are skipped nothing is written and the exit is `1`.
+- **`fix_fonts` now traverses every run owned by a paragraph.** `_owned_runs`
+  covers hyperlink/ins/sdt/smartTag/fldSimple and similar wrappers while
+  skipping nested paragraphs and text boxes; counts include those runs and
+  plain direct-run documents keep their behaviour.
+- **`fix_zoom` now uses lxml namespace-aware parsing instead of regular
+  expressions.** Alternate prefixes, quotes, whitespace and self-closing or
+  paired tags work; existing expanded `percent` values (including
+  `bestFit` + `percent` mixed states) stay untouched, foreign namespaces are
+  ignored, malformed settings raise and the CLI exits `1` without writes, and
+  unchanged XML is returned byte-for-byte.
+- **`merge_docs` checks relationships before writing and copies referenced
+  external hyperlinks.** Missing/duplicate/dangling relationship ids, missing
+  or external image parts, non-external hyperlinks and unsupported body-
+  referenced relationship types are rejected before progress output or disk
+  writes with exit `1` and an unchanged existing output. Referenced external
+  hyperlink relationships get fresh unique ids and are reported as
+  `hyperlinks: 新增 N 个`; unreferenced source hyperlinks are not copied.
+- **Formula batch conversion and linear parsing were tightened.** `docx_mathify`
+  requires a non-newline whitespace boundary and a complete stripped formula
+  before treating trailing `(N)` as an equation number; `--number-align`
+  pre-scans numbered align/gather rows so forward `\eqref`/`\ref` resolve,
+  and outside-environment prefixes/suffixes land in the first row's left column
+  and last row's right column while splices preserve source spacing. Output,
+  report, TeX and in-place backup path collisions exit `2` before any write.
+  `linear_to_latex` now includes ASCII `-` and U+2212 as binary operators,
+  binds unary signs only to the adjacent factor, and wraps the complete atom
+  (bare Greek commands and whole groups) with combining vector/dot/bar/hat
+  accents while preserving unknown or detached marks.
+- **`docx_preview --pdf` refuses the input document or any alias as output.**
+  Relative/absolute spelling, case variants, symlinks, junctions and hardlinks
+  are checked before finding converters and again before moving the resulting
+  PDF: exit `2`, one stderr line, empty stdout, zero writes. Normal different
+  output paths are unaffected.
+
+- **`docx_crossref ref` now writes a bare `REF ... \h` field by default, and
+  `docx_create`'s crossref `hyperlink` key defaults to `false`.** The bare
+  five-run complex field is the shape Word itself writes for an ordinary
+  cross-reference; `\h` is a field switch, not a `<w:hyperlink>` element.
+  `--hyperlink` is the explicit opt-in that wraps each field in
+  `<w:hyperlink w:anchor="...">` to provide a clickable shell independent of
+  a field update (measured through Word COM: the bare default leaves
+  `Document.Hyperlinks.Count` at `0`, the wrapper reports each reference
+  with its bookmark as `SubAddress`). `--no-hyperlink` remains a
+  compatibility alias for the bare default and is mutually exclusive with
+  `--hyperlink`. `--static` is bare by default too: one `<w:r>` by default,
+  wrapped only with `--hyperlink`. In a spec, explicit `"hyperlink": true`
+  is required to wrap; an omitted key or explicit `false` produces the bare
+  form, and the negative `no_hyperlink` alias is set only when the spec
+  spells out `"hyperlink": false` (the silent no-op measured when the spec's
+  positive key was ignored is what fixed this). `tests/test_create_crossref_args.py`
+  still pins the `getattr` names against `docx_crossref.py`.
+
+### Fixed
+
+- **`docx_template apply` marker splitting preserves complete formatting.**
+  Every fragment deep-copies the source `w:rPr`; only marker fragments replace
+  `w:vertAlign`, inserted in schema order via `RPR_ORDER` after removing stale
+  values. `w:t` attributes such as `xml:space` are copied to fragments, with
+  `preserve` added only when the fragment has an edge space. Runs with breaks,
+  tabs, drawings or other non-plain-text children are skipped and not counted;
+  the repaired count still counts markers actually written. Formula text is
+  never damaged by a formatting loss in the split run.
+- **`docx_edit insert-many` validates XML 1.0 characters before writing.**
+  `--texts` / `--texts-file` strings are checked per code point before index,
+  style or paragraph work; disallowed C0 controls, surrogates, U+FFFE and
+  U+FFFF raise the dedicated usage error with an ASCII single line naming code
+  point and offset, exit `2`, empty stdout and no save. Unexpected exceptions
+  during the batch remove newly inserted body children. Other subcommands keep
+  their existing input handling.
+- **`docx_toc` re-inserts a rebuilt TOC at the true body block-level sibling
+  anchor.** Before deleting the old TOC it records `element.getprevious()`,
+  which may be a paragraph, a table, or `None` when the TOC is first; it no
+  longer uses the previous paragraph as anchor. A recorded insertion index is
+  measured after insertion as the zero-based `doc.paragraphs` identity index
+  (tables are not counted), and inserting after a leading table or at the very
+  beginning preserves position.
+- **`docx_crossref` and `docx_validate` scan complete fields with one shared
+  parser.** `collect_ref_field_targets` follows `w:fldChar` frames as a stack,
+  appends only the top frame's `instrText`, ends instructions at `separate`,
+  and parses the full concatenated instruction at `end`; nested and multi-run
+  fields stay independent, `w:fldSimple/@w:instr` is included, and only
+  complete closed fields count. Stray or unclosed fields are ignored.
+  Merge-contiguous numeric grammar uses ASCII `[0-9]+` with wrapper and
+  leading-zero rules above.
+
+- **An empty auto-derived cached result from `docx_crossref ref` now warns
+  instead of passing silently.** When `--cached` is not given explicitly and
+  the derived value is empty for a format that normally has one, **field-mode**
+  `ref` prints one `warning:` line on stderr and adds `"warning":
+  "empty-cached"` to its JSON; with `--targets` the top-level `warning` is
+  present when any target warned, and each affected `references[i]` also
+  carries it. `page` and `above-below` have `CACHED_KIND == "word"`, so an
+  empty cached value is by design and does not warn; an explicit `--cached ""`
+  stays silent. (P47 tightened **static** mode: an auto-derived blank raises a
+  usage error instead, exit `2`, zero writes, while explicit `--cached ""`
+  stays allowed and silent.)
+- **`docx_numbering apply` / `detach` / `restart` now warn when `--index`
+  meets a table.** The two tools count different paragraphs:
+  `docx_crossref caption` / `ref` / `bookmark` count `doc.paragraphs`
+  (body only), `docx_numbering` counts body plus table paragraphs
+  (`iter_paragraphs`). When tables exist and `--index` is given, those
+  three numbering subcommands print one `warning:` line on stderr giving
+  `total = body + table` and the body-only count used by `docx_crossref`;
+  JSON and the exit code are unchanged. The `--index` help of `docx_crossref
+  caption` / `ref` / `bookmark` now states body only.
+
+### Documentation
+
+- **Test-suite counts in the public docs now read 132 `test_*.py` modules and
+  134 `.py` files** (132 test modules plus `_helpers.py` and `_omml.py`) in
+  `README.md`, `README.zh-CN.md`, `SKILL.md`, `SKILL.zh-CN.md` and
+  `THIRD-PARTY-NOTICES.md`; `docx_edit` is listed with all eleven
+  subcommands including `meta` and both README script tables name `insert-many`.
+  P47 corrected the current CI gate in both READMEs to `passed >= 2798` and
+  `skipped <= collected / 3` (matching `.github/workflows/ci.yml`), left dated
+  historical runner rows intact, and aligned numbering's index definition with
+  the real body-first then table-cell traversal. Current collected count is
+  4439 from `pytest --collect-only` after adding the docs-sync guard tests.
+- **`SKILL.md` and `SKILL.zh-CN.md` are aligned with the behaviour above.**
+  Quick reference and chapters document `--targets`, `--merge-contiguous`,
+  the empty-cached warning, the bare-REF default and `--hyperlink` opt-in,
+  `docx_crossref`'s bibliography callout (`--format relative-context` /
+  `paragraph-number` for list numbers `[1]`), the `--index` basis warning,
+  `define` fonts, `insert-many`, the `dangling-ref` /
+  `orphan-ref-bookmark` warnings, and `pdf_export.ps1 -UpdateFields`
+  including its in-place save and backup caveat.
+
 ## [1.3.11] - 2026-12-10
 
 ### Added
@@ -1537,7 +1789,9 @@ closed and the sample data in the tests was replaced with neutral fixtures.
 - An existing `X.bak` is overwritten on the next in-place apply. The command
   says so on stdout; it does not rotate backups.
 
-[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.10...HEAD
+[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.12...HEAD
+[1.3.12]: https://github.com/AureliaRen/docx-skill/compare/v1.3.11...v1.3.12
+[1.3.11]: https://github.com/AureliaRen/docx-skill/compare/v1.3.10...v1.3.11
 [1.3.10]: https://github.com/AureliaRen/docx-skill/compare/v1.3.9...v1.3.10
 [1.3.9]: https://github.com/AureliaRen/docx-skill/compare/v1.3.8...v1.3.9
 [1.3.8]: https://github.com/AureliaRen/docx-skill/compare/v1.3.7...v1.3.8

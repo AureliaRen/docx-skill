@@ -119,6 +119,7 @@ pack("unpacked/", "out.docx", original="in.docx")
 | 改表格单元格 | `python scripts/docx_edit.py set-cell in.docx --table 0 --row 1 --col 2 --text X -o out.docx` |
 | 改单元格并**丢弃**其全部格式 | `python scripts/docx_edit.py set-cell in.docx --table 0 --row 1 --col 2 --text X --replace-cell -o out.docx` |
 | 插段落 | `python scripts/docx_edit.py insert in.docx --index 3 --text "..." -o out.docx` |
+| 一次插多段 | `python scripts/docx_edit.py insert-many in.docx --index 3 --texts '["甲", "乙"]' -o out.docx` |
 | 删段落 | `python scripts/docx_edit.py delete in.docx --index 3 -o out.docx` |
 | 套段落样式 | `python scripts/docx_edit.py style in.docx --index 0 --style "Heading 1" -o out.docx` |
 | 合并格式相同的相邻 run | `python scripts/docx_edit.py normalize in.docx -o out.docx` |
@@ -140,7 +141,7 @@ pack("unpacked/", "out.docx", original="in.docx")
 
 `table_width.py check` 的人类可读输出会标注版心宽度来源：
 自动探测时显示 `(from document sectPr)`，显式指定时显示 `(from --page-width)`。
-`--page-width` 可省略，省略时自动从 `<w:sectPr>` 探测（`table_width.py:499–504`）。
+`--page-width` 可省略，省略时自动从 `<w:sectPr>` 探测；对应 `_print_check` 在 `scripts/table_width.py:703-713` 输出该提示与宽度来源。`--page-width` 显式给出时标注 `(from --page-width)`。
 | 整篇线性公式批量转 OMML | `python scripts/docx_mathify.py in.docx -o out.docx --report conv.md` |
 | 插单条 LaTeX 公式 | `python scripts/insert_formula.py unpacked/ "\frac{-b}{2a}" --display` |
 | 看编号定义 | `python scripts/docx_numbering.py list in.docx` |
@@ -150,6 +151,8 @@ pack("unpacked/", "out.docx", original="in.docx")
 | 去编号 | `python scripts/docx_numbering.py detach in.docx --index 3:9` |
 | 做带编号题注 | `python scripts/docx_crossref.py caption in.docx --index 42 --label 图 --text "架构"` |
 | 插交叉引用 | `python scripts/docx_crossref.py ref in.docx --index 70 --target 图_1 --prefix "如图" --suffix 所示` |
+| 一次插多条交叉引用 | `python scripts/docx_crossref.py ref in.docx --index 70 --targets fig_1,tab_2 --prefix "见" --suffix "。" -o out.docx` |
+| 合并连续数字引用 | `python scripts/docx_crossref.py ref in.docx --index 12 --static --targets ref_8,ref_9,ref_10 --merge-contiguous -o out.docx` |
 | 给段落打书签 | `python scripts/docx_crossref.py bookmark in.docx --index 12 --name 图_1 -o out.docx` |
 | 全量重算域 | `python scripts/docx_crossref.py renumber in.docx -o out.docx` |
 | 列书签 / 域 | `python scripts/docx_crossref.py list in.docx` |
@@ -159,7 +162,7 @@ pack("unpacked/", "out.docx", original="in.docx")
 | 字体统一 | `python scripts/fix_fonts.py in.docx [more.docx ...]` |
 | 合并两份文档 | `python scripts/merge_docs.py base.docx src.docx out.docx` |
 | `<w:zoom>` 缺 `w:percent` | `python scripts/fix_zoom.py in.docx [-o out.docx] [--percent 120]` |
-| docx → PDF（文本层不掉） | `pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf]` |
+| docx → PDF（文本层不掉） | `pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf] [-UpdateFields]` |
 | 渲染 + 版面自检（PDF、每页 PNG、半空页报告） | `python scripts/docx_preview.py in.docx --pdf out.pdf --pages png/ --lint --json` |
 | 查 / 洗导出 PDF 上的出处 | `python scripts/pdf_scrub.py out.pdf --check`（有指纹 exit 3）→ `python scripts/pdf_scrub.py out.pdf -o clean.pdf` |
 
@@ -184,10 +187,12 @@ python scripts/docx_template.py fill tpl.docx values.json out.docx --strict
 | `docx_edit delete` / `style` | body 段落 | exit `2`，报错里给合法区间 |
 | `docx_edit toc` | body 段落 | exit `2`，报错里给合法区间 |
 | `docx_crossref` | body 段落 | exit `2`，报错里给合法区间 |
-| `docx_numbering` | **body + 表格**段落，按文档顺序；`lo:hi` 是半开区间，`--index` 可重复传 | exit `1`，报「selection matched no paragraphs」 |
+| `docx_numbering` | **body + 表格**段落：先数全部正文段落，再按表格遍历顺序数表格单元格段落（不是 XML 文档顺序）；索引包含两者；`lo:hi` 是半开区间，`--index` 可重复传 | exit `1`，报「selection matched no paragraphs」 |
 | `docx_toc --insert-at` | body 段落 | exit `2`，报错里给合法区间 |
 
 上表每一处拒绝都发生在**动文档之前**：不写文件、输入逐字节不变、stdout 保持空，报错走 stderr 一行 `error: …`，写清哪个选项、你给的值、以及什么区间才成立，例如 `error: delete --index 99 is out of range: legal range is [0, 3], current N=4`。负数下标同样按越界拒收，而不是交给 Python 的负索引去读：`-1` 在**任何持久意义上**都不是「最后一段」——增删一段，同一个参数就指向别处了。
+
+**文档里有表格时，`docx_numbering` 与 `docx_crossref` 数的不是同一批段落。** `docx_crossref caption` / `ref` / `bookmark` 的 `--index` 只数 body 段（`doc.paragraphs`），而 `docx_numbering` 的 `apply` / `detach` / `restart` 数 body **加表格**段落（`iter_paragraphs`）；同一个数字可能指向不同的段落。只要文档里有表格且 `docx_numbering apply` / `detach` / `restart` 带了 `--index`，就会向 stderr 打一行 `warning:`，写明 `total = body + table` 以及 `docx_crossref` 所用的 body-only 数；JSON 与退出码不变。`docx_crossref caption` / `ref` / `bookmark` 的 `--index` help 已经写明只数 body 段。
 
 `docx_toc` 报告里的 `inserted_at` 是另一回事：它是目录**实际**写入的位置，插入后量出来的，不是入参。
 
@@ -218,6 +223,8 @@ python scripts/docx_section.py pagenums out.docx --template page_of -o out.docx
 
 **`--fix-formulas` 会把 `docx_mathify` 的退出码原样往上报，包括 `3`。** OMML 通道是就地跑一遍 mathify，而那边的 `3` 意思是「文档已写出，但至少一条公式还是线性文本」—— 唯一一个「有产物 + 非零码」的出口。这里若仍旧报 `0`，就等于把半成品当完成品交给调用方。所以现在 `apply` 返回的就是 mathify 返回的那个值：`1` 和 `2` 原样透传，`3` 也透传为 `3`，只有 `0` 才归零。`--no-fix-formulas` 压根不调 mathify，行为与从前一致。
 
+**marker 通道拆分 run 时保留完整格式。** 每个片段都 deepcopy 原 `w:rPr`（字体、粗斜体、字号、颜色、语言等）；marker 片段先清掉旧 `w:vertAlign`，再通过 schema 顺序表在 `fitText` 之后、`rtl` 之前插入唯一的上下标值；非 marker 片段原属性（含原有 `vertAlign`）不动。片段的 `w:t` 复制源的 `xml:space` 等属性，只有片段以空格开头或结尾时才补 `xml:space="preserve"`。带 `w:br`、`w:tab`、图形等非纯文本内容的 run 被守卫跳过、不计数、不改写。
+
 ## 创建文档
 
 `docx_create.py` 读一份 JSON spec。顶层键：`page`、`styles`、`header`、`footer`、`footer_page_numbers`、`blocks`。每个 block 有一个 `type`：
@@ -242,13 +249,17 @@ python scripts/docx_section.py pagenums out.docx --template page_of -o out.docx
 | `numbered_list` | `items`；可选 `num_id`（复用已有计数器）、`num_text`（默认 `%1.`）、`num_fmt`、`start`、`ilvl`、`indent_left`、`hanging` |
 | `caption` | `label`（默认 `图`）、`text`、可选 `bookmark` —— 写入 `图 N  题注`，带 `SEQ` 计数器 + 书签 |
 | `table_caption` | 字段同 `caption`，用于表格 |
-| `crossref` | `target`（书签名），可选 `prefix`、`suffix`、`format`（`default`/`full`/`above-below`/`page`/`number`/`paragraph-number`/`relative-context`/`full-context`）、`cached`、`own_paragraph`、`superscript` / `vert_align`、`hyperlink`、`static`、`no_mergeformat` |
+| `crossref` | `target`（书签名），可选 `prefix`、`suffix`、`format`（`default`/`full`/`above-below`/`page`/`number`/`paragraph-number`/`relative-context`/`full-context`）、`cached`、`own_paragraph`、`superscript` / `vert_align`、`hyperlink`（默认 `false`；`true` 才把域包进 `<w:hyperlink>`）、`static`、`no_mergeformat`。只支持单个 `target`，`targets` 不是 spec 字段 |
 | `table` | `header`、`rows`，可选 `style`（默认 `Table Grid`）、`header_bold`、`keep_together` |
 | `image` | `path`，以及 `width_mm` **或** `width_frac`（二者互斥） |
 | `page_break` | — |
 | `latex` | `latex`（必填，非空字符串）、`display`（bool，默认 `false`）—— 一个 block 一条原生 Office Math 公式；见[从零写一篇含公式的文档](#从零写一篇含公式的文档) |
 | `section_break` | `start_type`，可选 `page`、`header` / `footer`（及其 `_align` / `_font` / `_size_pt` / `_bold`）、`footer_page_numbers`（`fmt` / `start` / `align` / `template` / `total` / `prefix` / `suffix` / `page_type`，以及给页码 run 用的 `font` / `size_pt` / `bold`——见上面那张 `bold` 表：`false` 管得到文字 run，管不到域 run）、`different_first_page`、`cols`、`no_footer`、`reuse_last_paragraph`、`apply_to` |
 | `toc` | 可选 `instr` —— 默认 `TOC \o "1-3" \h \z \u`；要图目录就传 `TOC \h \c "图"`。**这是一个域**：Word 必须更新（F9）之后才有条目 |
+
+**spec 的类型真查，不玩真值转换。** `hyperlink`、`static`、`no_mergeformat`、`superscript`、`own_paragraph` 一旦出现，就必须是真 JSON bool；字符串 `"false"`、数字、`null` 等一律报 spec 错误（exit `2`、`ok: false`、不写任何输出）。`format` 限八种合法字符串，`vert_align` 限 `normal` / `baseline` / `superscript` / `subscript`。CLI 的 `ref --format` 只有省略或 `None` 才取默认，显式空串、大小写不对或未知值都是用法错误。`docx_create` 批里的 `static` 引用等全部 block 建完、最终书签集合确定后再按源顺序解析并计入最终 resolved/dangling 报告，所以静态引用可以出现在题注之前或同段的域引用之前；自动推导的静态展示值为空直接用法错误（exit `2`、`ok: false`、不存盘），显式 `cached` 指向不存在的目标则由最终校验报告（通常 exit `1`、无产物）。域模式和直接单条调用仍是立即写入。数值型 `header` / `footer` 的 `0`、`0.0` 和负数现在照其文本写出，只有缺失或 `null` 才省略对应页眉页脚部件。
+
+**段落的 `bottom_border: false` 是显式关闭，不是空操作。** 先删本段直接的 `w:pBdr`；若样式继承链（按 python-docx 基样式由近到远）仍有有效底边，就按 schema 顺序写显式的 `<w:pBdr><w:bottom w:val="nil"/></w:pBdr>` 将其压掉。继承值本身是 `nil`/`none` 时不重复写，普通无底边段落也不会多出空 `pBdr`；`true` 与其余边框设置行为不变。
 
 **spec 在写出任何一段之前先被校验；未知键与未知 block type 都是错误，不是 no-op。** 早先 `{"blockz": [...]}` 会造出一份合法但空白的文档、打印 `"blocks": 0`、退出 `0`，作者根本看不出内容没进去。现在一律 exit `2`，一行报错点名出问题的键，拼写接近时还给提示：
 
@@ -259,7 +270,9 @@ blocks[0]: unknown block type 'paragraf' (did you mean "paragraph"?); choose one
 
 exit `2` 的承诺是**什么都没写**，所以改完 spec 直接重试，不用猜是不是留了半份文档。值也不做钳制：超范围的值会连同它本该被钳进去的区间一起报出来。
 
-**spec 的键名必须是目标命令真正读的那个名字，这一条不是白来的。** 校验器只证明键按**本表**的拼法写对了；随后 builder 把值经一个 namespace 对象交给 `cmd_ref` / `cmd_caption`，而它们用 `getattr(args, "name", 默认值)` 取值——**这个写法分不出「没有这个属性」和「属性是 false」**。所以名字对不上就是**静默 no-op**：修复前实测，`{"type": "crossref", "target": "g1", "hyperlink": false}` 依然产出一份含 `<w:hyperlink>` 的文档，`exit 0` 且 `{"ok": true}`。spec 里叫 `hyperlink`（正向，默认 true），`cmd_ref` 读的是 `no_hyperlink`（反向），所以 builder 必须**翻译而不是转发**。`tests/test_create_crossref_args.py` 从 `docx_crossref.py` 里把 `getattr` 的名字解析出来做全量对照，builder 少传一个就红。
+**spec 的键名必须是目标命令真正读的那个名字，这一条不是白来的。** 校验器只证明键按**本表**的拼法写对了；随后 builder 把值经一个 namespace 对象交给 `cmd_ref` / `cmd_caption`，而它们用 `getattr(args, "name", 默认值)` 取值——**这个写法分不出「没有这个属性」和「属性是 false」**。所以名字对不上就是**静默 no-op**：修复前实测，`{"type": "crossref", "target": "g1", "hyperlink": false}` 依然产出一份含 `<w:hyperlink>` 的文档，`exit 0` 且 `{"ok": true}`——原因是 spec 的正向 `hyperlink` 根本没被读到，`cmd_ref` 当时只查了反向的 `no_hyperlink`。
+
+这段历史定下了现在的规则：spec 的 `hyperlink` 是正向显式开启，默认 **false**，与 CLI 一致——不写或显式 `false` 都写裸域 / 裸静态 run，只有显式 `"hyperlink": true` 才把引用包进 `<w:hyperlink>`。反向别名 `no_hyperlink` 只在 spec 明确写出 `"hyperlink": false` 时才由 builder 置位；不写这个键时两个开关都是 false，结果仍是裸的默认形态。`cmd_ref` 读正向开关，并拒绝两个开关同时为真。`tests/test_create_crossref_args.py` 仍从 `docx_crossref.py` 里把 `getattr` 的名字解析出来做全量对照，builder 少传一个就红。
 
 `styles[]` 条目接受 `font`、`font_east_asia`、`size_pt`、`bold`、`italic`、`color`、`base`、`outline_level`——最后一个会写 `<w:pPr><w:outlineLvl>`，Word 才把该样式当标题。缺了它，模板自带的 `卷标题` / `ChapterTitle` 在 Word 眼里就是**正文**，长得再像也没用：导航窗格是空的，`TOC \o` 一条也收不到。
 
@@ -454,6 +467,24 @@ Word 的编号是**两级间接**，本工具链别的脚本从没暴露过这�
 
 `docx_crossref bookmark` 是 `crossref` block 的先决条件：它给某一段打上具名书签，后面的 `ref`（或 spec 里的 `crossref` block）才有东西可指。名字必须唯一，同名再跑一次 exit `1`，报 `bookmark already exists`。
 
+### `define`：级别 run 属性，以及 `--index` 的计数基准
+
+`docx_numbering define` 现在总是在每个 `lvl` 的 `pPr` 之后写
+`<w:rPr><w:rFonts w:hint="default"/></w:rPr>`（按 `CT_Lvl` 的 schema 顺序，
+与 Word 自己写出的形状一致）。两个可选参数负责字体：`--font NAME` 把
+NAME 写进 `rFonts` 的全部四个槽（`ascii`、`hAnsi`、`eastAsia`、`cs`）；
+`--east-asia-font NAME` 只覆盖 `eastAsia`，在这个槽上优先于 `--font`。
+返回的 JSON 增加 `rPr`（`true`）、`font`、`east_asia_font` 与 `rFonts`
+（实际写出的属性；`hint` 始终是 `"default"`）。
+
+**`apply` / `detach` / `restart` 的 `--index` 数的是 body 加表格段落**
+（`iter_paragraphs`）：先数全部正文段落，再按表格遍历顺序数表格单元格段落
+（表 → 行 → 单元格 → 段落，不是 XML 文档顺序），索引包含两组。这与
+`docx_crossref` 只数 `doc.paragraphs` 的 `--index` 不同。有表格时同一个数字可能指向不同的段落，所以只要文档里有表格
+且给了 `--index`，这三个子命令就会往 stderr 打一行 warning，写明
+`total = body + table` 与 body-only 的段数。JSON 与退出码不变；另见快查表里的
+`--index` 表。
+
 ### `ref --format` 的八个值，以及各自写的是哪个域
 
 `--format` 决定这条引用落成哪个 Word 域。合法值一共八个：前五个管日常，后三个是文档真需要时才出现的。
@@ -461,7 +492,7 @@ Word 的编号是**两级间接**，本工具链别的脚本从没暴露过这�
 | `--format` | 写出的域 | 读起来是 |
 |---|---|---|
 | `number` | 裸 `REF <bookmark>` 编号 | `3` |
-| `default` | `\h` —— 指向书签的超链接 | `3`，可点 |
+| `default` | 裸 `REF <bookmark> \h` 域——`\h` 是域开关，不是包壳元素 | `3` |
 | `full` | 整段题注文字（要求书签跨住那一段） | `图 3 一张…` |
 | `above-below` | `\p` —— 位置相对词 | `上图` / `下图` |
 | `page` | `PAGEREF` —— 书签落在第几页 | `7` |
@@ -471,7 +502,47 @@ Word 的编号是**两级间接**，本工具链别的脚本从没暴露过这�
 
 四个开关的差别是「一个数字」和「读者能据此行动的数字」之间的差别：`\p` 回答**在哪一侧**，`PAGEREF` 回答**在第几页**，`\n` 回答**第几个编号项**，`\r` 回答**相对于谁**。**按句子在问什么挑域**，别按哪个输出看着顺眼挑。
 
+**默认写裸域；`--hyperlink` 才显式加包壳。** `--format default` 写出的是一个裸的 5-run `REF <bookmark> \h ...` 复合域——与 Word 自己插普通交叉引用时的形状一致。`\h` 只是域的一个开关，告诉 Word 把重算后的结果当成超链接；它不是包里的 `<w:hyperlink>` 元素。`--hyperlink` 才会把整个域再包进 `<w:hyperlink w:anchor="...">`，提供一个不依赖字段更新的可点击壳。Word COM 实测：裸域默认下 `Document.Hyperlinks.Count` 为 `0`；显式包壳后每个引用都报成一条超链接，`SubAddress` 就是它的书签名。`--no-hyperlink` 保留为裸域默认的兼容别名，与 `--hyperlink` 互斥；两个一起传是用法错误（exit `2`）。`--static` 遵守同一规则：默认一个裸 `<w:r>`，只有 `--hyperlink` 才在它外面包 `<w:hyperlink>`。
+
+> **编号参考文献列表的引用。** 读者看到的序号来自段落的列表编号（`w:numPr`），不在书签文字里。对跨住整条文献的书签用 `--format default` 或 `--format full`，取到的是条目正文，不是 `[1]`。从参考文献段引用某条文献要用 `--format relative-context`（`\r`）或 `--format paragraph-number`（`\n`）；它们缓存的结果才是 `[1]` 这样的列表号。
+
 `--format full` 要求书签跨住那段。`--format page` 不能与 `--static` 同用（见下）：页码在分页发生之前不存在。
+
+### 自动推导的缓存为空：`empty-cached` 告警
+
+`ref` 没有显式给 `--cached`，而自动推导出的缓存值为空、且该格式本应有可读
+结果时，域在 Word 更新之前会显示为空白。**域模式**下 `ref` 往 stderr
+打一行 `warning: empty cached result for <target> ...`，并在 JSON 里加上
+`"warning": "empty-cached"`。用 `--targets` 时，只要任一目标告警，顶层
+`warning` 就是 `"empty-cached"`，对应的 `references[i]` 也各带
+`"warning": "empty-cached"`。`page` 与 `above-below` 的
+`CACHED_KIND == "word"`——值由 Word 决定——所以推导为空是设计如此，不告警。
+显式传 `--cached ""` 是调用方自己的选择，保持静默。**静态模式**没有以后更新域的机会：自动推导为空时直接抛用法错误（exit `2`、stderr 一行、段落与文件都不动），提示补 `--cached` 或去掉 `--static`；显式 `--cached ""` 仍允许且静默，`page` / `above-below` 仍不支持 `--static`。
+
+### 一次插多条引用：重复 `--target` 或 `ref --targets`
+
+`ref` 只接受 `--target BOOKMARK` 或 `--targets NAMES` 之一，两个都给或都
+不给都是用法错误（exit `2`）。`--target` 可重复出现，每次出现都是一个
+**字面书签名**，名字里的逗号和空格原样保留。旧的 `--targets` 仍按逗号
+拆分并去除每段两端空白（空段是用法错误），自身也可重复。两种写法都保持
+给定顺序，重复项去重并保留第一次出现。域模式
+与 `--static` 都支持。所有 target 在改动段落之前先校验：任何一个书签缺失就
+exit `1`，文件一个字节不动。`--allow-missing` 会跳过该检查以允许前向引用——
+spec builder 用的就是它，等整篇文档写完后统一校验锚点。
+
+`--prefix` 在第一条引用之前只写一次，`--suffix` 在最后一条之后只写一次：
+它们是批级的，不按目标重复。每个 target 按顺序各拿自己的域（域模式下是
+`REF` / `PAGEREF`）或自己的纯文本 run（`--static`）。显式给的
+`--cached` 值对批里每个 target 都生效。
+
+返回的 JSON 保留旧的单目标字段（`target`、`cached`、`switch`、`field`、
+`anchor`、`hyperlink` 等），它们镜像**第一个** target；同时新增
+`references`：按输出顺序每个 target 一个对象，含 `target`、`cached`、
+`switch`、`field`、`anchor` 与 `hyperlink`（空缓存时附带
+`warning: "empty-cached"`）。`--static` 下 `switch` 与 `field` 为
+`null`；只有被 `--hyperlink` 包壳时 `anchor` 才是书签名，否则为
+`null`。`docx_create` 的 `crossref` block 仍然只支持单个 `target`，
+`targets` 不是 spec 字段。
 
 ### 上标引用：域还是静态，各自付什么代价
 
@@ -479,13 +550,14 @@ Word 的编号是**两级间接**，本工具链别的脚本从没暴露过这�
 
 | | `ref`（默认，域） | `ref --static` |
 |---|---|---|
-| 标记 | `<w:hyperlink>` 包着 5 个 run 的 `REF` 域 | `<w:hyperlink>` 包着**一个** `<w:r>`，编号就是 `<w:t>` 文本 |
+| 标记 | 裸 5-run `REF` 域；`--hyperlink` 才包一层 `<w:hyperlink>` | **一个**裸 `<w:r>`，编号就是 `<w:t>` 文本；`--hyperlink` 才包一层 `<w:hyperlink>` |
 | 编号跟着题注走 | 会——F9 / 打印自动重算 | **不会**——写的时候就冻住 |
 | 熬得过 `Fields.Update()` | 熬得过，**但必须有 `\* MERGEFORMAT`** | 无条件熬得过：没有域可重绘 |
 | 要不要先按 F9 | 不用（缓存结果已写） | 永远不用 |
 | 在它上面加一张图 | 自动重编号 | 得重跑命令 |
 
-咬人的是第三行。Word 16.0 实测，整篇 `Fields.Update()` 后导 PDF，用 PyMuPDF 读回 span：
+两种形态默认都是裸的；`--hyperlink` 才会给对应的那一种加上
+`<w:hyperlink>` 包壳。咬人的是第三行。Word 16.0 实测，整篇 `Fields.Update()` 后导 PDF，用 PyMuPDF 读回 span：
 
 ```
 域 + \* MERGEFORMAT     '1'  sz 7.0  y 197.18     上抬 2.52 pt、半字号
@@ -502,12 +574,55 @@ Word 的编号是**两级间接**，本工具链别的脚本从没暴露过这�
 
 两种模式都会在报告里说明自己用的是哪种：`"mode": "field"` 配 `"needs_field_update": true`，或 `"mode": "static"` 配 `"needs_field_update": false`。构建脚本可以直接断言拿到的是想要的那种，而不是从标记反推。
 
+### 合并连续数字引用：`--static --targets … --merge-contiguous`
+
+`--merge-contiguous` 把一组静态数字引用排序并压成一段纯文本。它只能与
+`--static` 以及至少 **两个不同** 书签名同用，名字可由重复 `--target` 或
+`--targets` 给出（两种写法互斥），并与 `--cached`、`--hyperlink` 不相容；
+其他组合都是用法错误（exit `2`）。域模式不能合并：一个 `REF` 域解析到的
+是一个书签的完整结果，显示不了由多个书签拼出来的区间。
+
+每个 target 自动推导的 cached 必须是「零个或多个 wrapper 字符 + ASCII
+十进制整数 `[0-9]+` + 与前面匹配的同样 wrapper」（`pre + digits + post`）。
+wrapper 只准是 Unicode P 类标点或 Z 类空白，且显式排除 `#`、`§`、ASCII
+连字符与逗号、全角逗号、Unicode 减号 U+2212 以及所有 `Pd` 横线标点；所以
+方括号、中文圆括号、空白可用，`"图 1"`、`"Fig. 1"`、`#1`、`§1` 拒绝。
+阿拉伯-印地数字、全角数字、天城文数字等非 ASCII 数字同样拒绝；多位整数
+带前导零也拒绝。`[ 8 ]`、`（8）`、`[8]` 这类带空白的或中文括号包法是合法
+输入并原样保留其 wrapper；空值、非数字、wrapper 不成对或各 target 的
+`(pre, post)` 不一致均为用法错误，给出 ASCII 说明、exit `2`、不写盘。数字
+按升序排序，与传入 target 的顺序无关。
+连续游程 **≥3** 个合并成 `a-b`，长度 **2** 的保留为 `a,b`，单个保留为
+`a`；组间用逗号 join，共享的 wrapper 只在整个合并结果外面套一次：
+
+| cached 值 | 合并后的文本 |
+|---|---|
+| `[8]`、`[9]`、`[10]` | `[8-10]` |
+| `[11]`、`[12]` | `[11,12]` |
+| `[1]`、`[2]`、`[3]`、`[5]`、`[6]`、`[7]` | `[1-3,5-7]` |
+| `[8]`、`[9]`、`[10]`、`[12]` | `[8-10,12]` |
+| `[10]`、`[8]`、`[9]`（乱序输入） | `[8-10]` |
+
+这个模式下段落至多得到三个 run（各自只发一次）：有就写的 prefix、合并文本、
+有就写的 suffix。合并文本是一个 plain `<w:r>`，不写 field；它仍带着请求的
+`vert_align`（例如 `--superscript` 的 `superscript`），prefix 与 suffix
+保持段落的基础格式。返回的 JSON 含 `mode: "static"`、
+`merge_contiguous: true`、`merged: true`、`text`（完整合并显示，如
+`[8-10,12]`）与 `groups`：按输出顺序每组一条，含 `text`（不含共享
+wrapper 的内层片段，如 `8-10`）、`targets`、`numbers`、`cached`（原始
+缓存字符串），均按数字升序排列。`references` 仍按请求顺序每个 target 一条，
+`switch`、`field`、`anchor` 为 `null`，`hyperlink: false`。
+
 ## 公式转换（LaTeX → 原生 Office Math）
 
 两个入口共用一个引擎（`math_omml.py`）：
 
 - **`docx_mathify.py` —— 批量。** 扫全篇，把写成 Unicode 字符 + 真上下标 run 的公式（`U`+sub`oc`、`√2`、`1kΩ=10³Ω`、`∠53.1°`）转成原生 OMML，中文行文、表格结构、字号都不动。`--dry-run` 只报不写；`--report md` 记下每对 before/after，另给计数与「哪些片段走了免排版阶」的逐段表。`--inplace` 会先写一份 `<名>.bak.docx`；`--inplace` 与 `-o` 同传是用法错误（exit `2`），因为落点无法判定；`-o` 与 `--dry-run` 同传同样是 exit `2` —— dry-run 一个文件都不写，`-o` 指定的落点永远不可能产生，原先却会静默并回显一个根本没被创建的路径。
 - **`insert_formula.py` —— 单条。** 吃 LaTeX，把一条公式插进解包目录的锚点上。
+
+**P47 批处理与线性式行为。** 编号末尾的 `(N)` 前至少要有非换行空白作分隔，剥掉编号后的正文必须仍是完整公式（括号配平、有操作数与运算符、不以运算符或反斜杠结尾）；`y=sin(2)`、`f(x)=log(2)` 不再被误当带编号公式，制表符、NBSP、全角空格可作分隔。`--number-align` 第一遍先给未标号的 `align`/`gather` 行预分配连续编号和标签，第二遍复用并核对行数，因此同一趟里的前向 `\eqref`/`\ref` 能解析；确实缺失的仍为 `?` 并报告。环境外的 align/gather 前缀放首行左列，后缀放末行右列（没有右列则后缀留左列），拼接只在字母接数字或数字接数字处补一个空格并保留源空白。mathify 入口先检查源、输出、报告、TeX 输出与 `--inplace` 备份路径互不冲突（已存在的文件按同文件判定，否则按规范化绝对路径）；冲突时转换前单行 `error: 输出路径冲突：…`、exit `2`、零写盘，`--inplace` 自身独立的 `.bak` 仍合法。守卫 `_mark_commands` 现在 `scripts/docx_mathify.py:570`。
+
+`linear_to_latex.py` 把 ASCII `-` 与 Unicode 减号 U+2212 都纳入二元运算符边界；一元正负号只出现在表达式开头或运算符之后，且只绑定紧邻的下一个因子（`a-b/c` 仍是减法，`-b/c` 负号只到分子）。组合矢量箭头、点、双点、横线、帽子标记包住完整原子：裸 Unicode 希腊字母先变成命令再包在重音里，方括号与圆括号分组整体包住；孤立或不认识的组合标记原样保留，不吞字符。
 
 `insert_formula.py` 有三条规矩，每一条都是为了让参数冲突当场报错、而不是静默走偏：
 
@@ -968,7 +1083,7 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
   token（`\text{a\limits}` 得 `['a\limits']`），层 2 看不见 —— 名字留在层 1 而不是交给产物扫描，就是为了这个。
 
 **`\label`、`\eqref`、`\ref`：先分清守卫是给哪条入口的。** 整篇链路上 `docx_mathify` 在分析之前就把这三个
-摘掉了（`_mark_commands`，`scripts/docx_mathify.py:526`，在 `_analyze` 之前跑），它们变成编号原子、根本到不了
+摘掉了（`_mark_commands`，`scripts/docx_mathify.py:570`，在 `_analyze` 之前跑），它们变成编号原子、根本到不了
 转换器 —— 层 1 既看不见也不需要看见。这条守卫是**单条公式**入口的防线：`insert_formula` 和
 `docx_create` 的 `latex` block 没有那层预处理，在那里 `\label` 会一路走到转换器变成字面量。整篇编号请用
 编号段或 `\tag`，交叉引用请用 `docx_crossref`。
@@ -1097,12 +1212,41 @@ python scripts/docx_read.py in.docx --runs
 
 它会按段落打印 `mixed_format` 标志，以及每个 run 的 `text` / `vert_align` /
 `bold` / `italic` / `size_pt` / `font` / `is_field` / `is_drawing`，并带一个形如
-`table[0].r0.c0` 的 `path` 供你定位。`mixed_format: true` 的意思是「一段平字符串
+`table[0].r0.c0` 的 `path` 供你定位。`--runs` 的 run 清单、`text` 与 `mixed_format` 现在统一来自按 XML 顺序递归走出的可见 run：覆盖 `hyperlink`、`fldSimple`、`ins`、`moveTo`、`smartTag`、内联 `sdt` 等包装层；排除 `w:del`、`w:moveFrom` 整棵子树及域指令 `w:instrText`（复杂域的 begin/separate/end 控制 run 仍列出并标 `is_field`，结果 run 保留）。`text` 恒等于各可见 run 文本拼接；`--text`、`--blocks`、`--md` 不改，仍可能看不到非 hyperlink 包装层里的文字。`mixed_format: true` 的意思是「一段平字符串
 表达不了这个格子」——要么明知后果地传 `--replace-cell`，要么用 `python-docx`
 深拷贝要保留的那个 run 再重写（姿势见 `references/editing-traps.md`）。
 
 凡这次没能保住的，都会在 stderr 打一行 `warning:`，同时进 JSON 的 `warnings`
 数组。**`exit 0` 不等于格子出来跟原来一样。**
+
+## 批量插段落：`docx_edit insert-many`
+
+`insert-many` 一次在同一个 body 锚点前插入多段：
+
+```bash
+python scripts/docx_edit.py insert-many in.docx --index 3 --texts '["第一段", "第二段"]' -o out.docx
+python scripts/docx_edit.py insert-many in.docx --index 0 --texts-file paras.json --style "Body Text" -o out.docx
+```
+
+`--texts` 直接接 JSON 字符串数组；`--texts-file` 从 UTF-8 文件读同一份 JSON
+（容忍开头的 BOM）。两者互斥且必填其一。内容必须是合法 JSON、非空数组、每个
+元素都是字符串。`--style` 给了就套到每一段上。
+
+动文档之前先校验全部输入：payload、与 `insert` 共用的 `--index` 规则（0 基，
+只数 body 段、不含表格段落；非空 body 的合法区间是 `[0, N-1]`，`index == N`
+不追加；空文档只允许 `0`）以及段落样式。非法 payload 或索引以 exit `2`
+结束，stderr 一行 `error:`，stdout 为空，什么都不写。未知样式与 `insert`
+一致——python-docx 抛 `KeyError`，不转成用法错误——同样在加任何段落之前失败。
+
+各段按数组顺序插在原始锚点之前。返回的 JSON 含 `inserted`（条数）、
+`inserted_at`（插入后回测的 body 位置数组，按顺序）与 `texts`（实际插入的
+段落文本）。空文档从索引 `0` 起依次追加。
+
+`--texts` / `--texts-file` 的每个字符串在检查索引或样式之前先逐码点按 XML 1.0 校验：TAB、LF、CR 及合法字符（含 emoji 等增补平面字符）通过，NUL 与其他被禁 C0 控制符、代理项、U+FFFE、U+FFFF 拒绝。第一个非法码点给出 ASCII `error: --texts...` 单行，写明码点和偏移，exit `2`、stdout 为空、零写盘。批插过程中若出现意外异常，会把本次新加的 body 子元素全部移除再抛出；只有 `insert-many` 增加这层校验与回滚网。
+
+### 跨 run 替换
+
+`docx_edit replace` 支持命中横跨同一段多个 run，且不再分「先单 run 再跨 run」：取 `para.runs` 原文快照拼成整段，从左到右一次非重叠扫描，每个命中归属它覆盖的原 run；每个 run 内的改动从右到左应用以稳住偏移。新文字继承命中起点那个 run 的格式，命中里的换行/制表保留；新文字包含旧文字也不会抢走后续命中。返回值仍是原文快照里的出现次数（旧文与新文相同也照数）。只覆盖直接 `para.runs`，不处理 hyperlink 等包装层里的 run。
 
 ## 字符级格式：给锚点文字设高亮 / 颜色 / 粗体 / 斜体
 
@@ -1260,9 +1404,11 @@ Word 算列宽的方式会让人踩空：
 
 `table.autofit = False` 写的正是那个 `fixed`，所以只设 `cell.width` 会静默出等宽列。三处必须同时一致：`tblW` + `gridCol` + `tcW`，单位 dxa（1 cm = 566.93 dxa）。
 
-`table_width.py` 干的就是这件事。**先 `table_width.py report` 看清现状再决定**：`sync` 是把现有 `tcW` 抄进 grid，`set --widths` 才是显式钉死，`auto` 则按可用版心均分（`--content-width`，默认 14.6 cm = A4 减去 3.17 cm 页边距）。
+`table_width.py` 干的就是这件事。先 `report` 看清现状：`sync` 现在会校验表宽后推导 grid，`set --widths` 显式钉死，`auto` 按可用版心均分（`--content-width`，默认 14.6 cm = A4 减去 3.17 cm 页边距）。
 
-不看 report 就 `sync` 是那个坑：它会忠实地把当前的 `tcW`——错的也照抄——复制进 grid。而 `--widths` 的个数多于表格列数是用法错误、exit `2`，多出来的值它不替你丢：
+`sync` 不再照抄碰到的第一个 `tcW`：它按每行的 `gridSpan` 展开并要求每行覆盖全部列、每个 `tcW` 都是正的整数 dxa；多行通过前缀和约束联合检查，真正一致的不等宽也可以。行间矛盾、信息不足、缺列、非 dxa 或非正值都会报出原因；只有**没有任何一行**带 dxa `tcW` 时才退回 `tblGrid`，要求恰好 n 个正整数，否则同样跳过。整表规划通过后才写。坏表在 stderr 记 `skip table N: <原因>`，其余好表仍写出并 exit `0`；所有表都被跳过时零写盘、stdout 为空、exit `1`。共用宽度拆分时余数按 1 twip 优先分给靠前列（6001 分两列是 3001+3000）。
+
+所有宽度参数在打开包之前先验：`--content-width` 必须是有限正数（cm），`--widths` 每项有限为正且换算后是正整数 dxa；nan、inf、0、负数、空串、非数字都以单行 error、exit `2` 拒绝且原件不动。`set --widths` 多于列数仍 exit `2` 拒绝丢弃多余值，少于列数则仍保留最后列填充并告警：
 
 ```
 error: table 1: --widths has 5 values but the table has 3 columns; refusing to drop the extra 2
@@ -1274,6 +1420,8 @@ error: table 1: --widths has 5 values but the table has 3 columns; refusing to d
 
 1. **`w:rPr` 内同名子元素重复就是非法。** `w:rPr` 是 `xsd:sequence`、多数子元素声明 `maxOccurs="1"`，所以第二个 `w:rFonts` 就是 schema 违规——尽管解析器照样读得出来。真 Word 与 WPS 打开带重复的文件都会弹修复提示。`dedupe_rpr(rpr)` 在任何事之前先把同名子元素压到**最后一个**，于是后写的属性胜出——与宽容的读取器采用的优先级一致。
 2. **`w:rFonts` 必须是 `w:rPr` 的第一个子元素。** 它开的是 `CT_RPr` 序列。删掉旧 `rFonts` 之后，新元素必须用 `rpr.insert(0, rf)` 塞回去；用 `append` 会把它停在末尾——那是一棵合法 XML 树、一个非法 `w:rPr`，Word 直接拒。那一行就是 `set_fonts(rpr, ea)`。
+
+普通 run 的字体遍历改走 `_owned_runs(p)`（`scripts/fix_fonts.py:176-194`）：按 XML 顺序收下所有后代 `w:r`，覆盖 `hyperlink`、`ins`、`sdt`、`smartTag`、`fldSimple` 等包装层，但遇到嵌套段落或 `w:txbxContent` 就停止，让内层段落按自己的规则处理。计数包含这些包装层里的 run；只有直接 run 的普通文档行为逐字节不变。
 
 ```
 python scripts/fix_fonts.py in.docx [more.docx ...] [--heading-threshold 14]
@@ -1308,6 +1456,7 @@ python scripts/fix_zoom.py in.docx [-o out.docx] [--percent 120]
 有三件事脚本做对了，随手打的补丁做不到：
 
 - 已经带 `w:percent` 的 `<w:zoom>` 原样返回，不碰。再加一个 `percent` 就是重复属性——畸形 XML，比缺属性更糟。它幂等：第二次跑只报 `zoom element already valid`。
+- 匹配改成 lxml 命名空间感知的 XML 解析，不再用正则：单双引号、额外空白、自闭合或配对写法、别的命名空间前缀都能识别。已存在的展开名 `percent`（含 `bestFit` 与 `percent` 并存的混合态）一律不动；只给真正缺 percent 的 zoom 按真实命名空间补上，外来命名空间的同名假元素忽略。畸形 `settings.xml` 抛错，CLI 单行报错、返回 `1`、不产出也不覆盖；完全没改动的文档逐字节原样返回。
 - 重写 zip 时复用原来的 `ZipInfo` 条目，条目顺序与压缩方式都活下来。
 - 包里没有 `word/settings.xml` 是合法的，不是坏了：脚本报 `nothing to do`、exit `0`，不去凭空造这个 part。
 
@@ -1320,6 +1469,7 @@ python scripts/fix_zoom.py in.docx [-o out.docx] [--percent 120]
 - **页面设置只取 `base`，`src` 的 `sectPr` 丢掉。** 两份都留不会报错——Word 取最后一节的几何，于是把 170 mm 版心的文档并进 160 mm 的那份，会静默把整个基底文档重排成错的版心。
 - **numbering 按 `w:numId` 并集去重**，连带这些 id 依赖的 `w:abstractNum` 一起。`base` 完全没有 `numbering.xml` 时整份搬过去，外加 `[Content_Types]` Override 与一条 rels 条目——那才是让这个 part 真能被找到的东西。
 - **styles 按 `w:styleId` 并集去重**；`base` 里已有的样式永不覆盖，所以基底文档的观感赢。
+- **被搬内容引用的关系会安全复制并在写盘前校验。** 合并前先收集搬移块里全部 `r:*` 属性引用（丢弃的直属 `sectPr` 除外），查源关系 id 缺失、重复、正文悬空引用、图片部件缺失、图片写成外部关系、超链接却不是外部关系，以及不支持的正文关系类型（OLE 对象、altChunk、图表/图示、脚注类等）：这些在打印任何进度或写盘之前以 `MergeError` 拒绝，CLI 单行 `error:`、exit `1`、stdout 为空、已有输出逐字节不变、不留产物。正文引用的外部超链接关系才复制，分配避开基底已有、源旧 id 与新 id 的 `rIdN`；已存在的内部图片关系保留。成功时 stdout 多一行 `hyperlinks: 新增 N 个`，源里没人引用的超链接关系不搬。输入或用法错误保留原退出码。
 
 合并后自检三个数：段落数 = `base × 2 + 1`（多出来那段承载分页符）、`word/media/*` 数量守恒、`sectPr` 恰好剩 1 份且逐属性等于 `base` 的。合并结果看着不对，这三个数比读 XML 更快定位问题。
 
@@ -1330,10 +1480,14 @@ python scripts/fix_zoom.py in.docx [-o out.docx] [--percent 120]
 它只为一件具体的事存在：**文档含 OMML 公式。** WPS 导出这类文档时文本层是残的——公式区变成图片或直接消失，公式周围的文字在 PDF 里搜不到。Word 自己的导出器能把文本层留住，所以第二个前提是**装了 Microsoft Word 的 Windows**。两个条件同时成立，否则这脚本不是该用的工具。
 
 ```powershell
-pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf]
+pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf] [-UpdateFields]
 ```
 
 它走 Word COM：`Documents.Open($path, $false, $true)`（第三参 ReadOnly，源文件不被占用、也不沾「最近打开」状态），再 `ExportAsFixedFormat($pdf, 17)`（`17` = `wdExportFormatPDF`）。整段包在 `try` / `finally` 里，配 `Close($false)`（不保存）与 `Quit()`——因为 COM 异常若没走 `Quit()`，会留一个僵尸 `WINWORD` 进程攥着文件句柄，而「目录被锁」比一条错误信息难查得多。路径传绝对路径；COM 解析相对路径用的是进程工作目录，不是你的 shell 目录。
+
+**默认导出是只读的。** 以 `ReadOnly = $true` 打开，不更新域、不 `Save()`，原 `.docx` 逐字节不变。代价是陈旧缓存会原样进 PDF：目录、`REF` / `PAGEREF` 或 `SEQ` 的结果若从未刷新，导出就是文件里现有的旧缓存。
+
+**`-UpdateFields` 会先更新域并把源文档存回去。** 它以可写方式打开（`ReadOnly = $false`），若 Word 仍报告 `$doc.ReadOnly` 就提前失败；先跑 `$doc.Fields.Update()` 更新正文，再遍历 `$doc.StoryRanges` 及每个 story 的 `NextStoryRange` 链，更新页眉、页脚和其它 story 里的域，然后调用 `$doc.Save()` **原地写回原 `.docx`**，最后才 `ExportAsFixedFormat` 导出 PDF。Word 保存会重写 OOXML 序列化与元数据，改动文件的修改时间；重要文件先备份。更新或保存抛错时不导出、异常向上抛；若保存已成功而后续 PDF 导出失败，原 `.docx` 保持已更新状态。`finally` 仍会关闭文档、退出 Word 并释放 COM 对象；`finally` 里的 `Close($false)` 不会再次保存——持久化由那次显式 `Save()` 完成。
 
 带 OMML 的文档别走 WPS。
 
@@ -1416,7 +1570,14 @@ python scripts/docx_read.py FILE.docx --runs     # 每段 run，带 textbox: <n>
 python scripts/docx_validate.py FILE.docx
 ```
 
-`docx_validate` 回答 lint 答不了的那个结构问题：这个包本身是否健全。它能抓空 `<w:drawing/>`（Word 直接拒开）、内容部件的**非法嵌套**、悬空关系（`dangling-rel`）、`r:embed` / `r:id` 找不到关系（`unresolved-reference`）、引用了不存在的样式（`missing-style`）、run 属性里 Word 不收的值（`invalid-run-property` / `nonstandard-run-property`，见下），以及页脚那几项：浮动页脚框窄到装不下那一行字（`footer-textbox-overflow`——实测一个 4.56 pt 的框被要求装 121 pt 的文字）、页脚没有 PAGE 域（`footer-no-page-field`）、页脚部件读不出来。
+`docx_validate` 回答 lint 答不了的那个结构问题：这个包本身是否健全。它能抓空 `<w:drawing/>`（Word 直接拒开）、内容部件的**非法嵌套**、悬空关系（`dangling-rel`）、`r:embed` / `r:id` 找不到关系（`unresolved-reference`）、引用了不存在的样式（`missing-style`）、run 属性里 Word 不收的值（`invalid-run-property` / `nonstandard-run-property`，见下），以及页脚那几项：浮动页脚框窄到装不下那一行字（`footer-textbox-overflow`——实测一个 4.56 pt 的框被要求装 121 pt 的文字）、页脚没有 PAGE 域（`footer-no-page-field`）、页脚部件读不出来。交叉引用锚点另加两条 warning：`dangling-ref` 与 `orphan-ref-bookmark`，详见下。
+
+**交叉引用锚点的两条 warning。** 两者都不改 `ok` 与退出码：包能打开，缓存的文字也照常显示。
+
+- `dangling-ref` —— 一条 `REF` / `PAGEREF` 域指令（来自 body 的 `w:instrText`，包括嵌在 `w:hyperlink` 里的指令）或一个 `w:hyperlink/@w:anchor` 指向的 bookmarks 在 body 里不存在。聚合成一条 issue：`targets` 列出全部缺失目标，`count` 是总引用次数，`detail` 按目标列出 REF/PAGEREF 域与 hyperlink anchor 各自的出现次数。
+- `orphan-ref-bookmark` —— 名为 `_Ref` 后跟可选数字的书签（Word 题注交叉引用留下的隐藏书签）没有被任何 `REF` / `PAGEREF` 域或 hyperlink anchor 引用。聚合成一条 issue，带 `count`（书签出现总次数）与 `targets`。`_Toc*`、`_Reference` 与普通自定义书签不属于这一族，保持静默。
+
+两次扫描都只看 body——与 `docx_crossref.check_crossref_anchors` 同范围，现在共用 `collect_ref_field_targets`：按文档顺序用 `w:fldChar` 栈跟踪复合域，`begin` 开新帧，`instrText` 只进栈顶，`separate` 结束指令阶段，`end` 弹出一帧并解析整段拼接后的指令；拆在多个 run 的指令、多个域和嵌套域各自独立，自包含的 `w:fldSimple/@w:instr` 也读；只算完整闭合的域，孤立或未闭合的忽略。关系 id（`r:id`、`r:embed`）两条检查都不碰，仍归 `unresolved-reference` 管。
 
 ### `invalid-run-property` 与 `nonstandard-run-property`
 
@@ -1490,7 +1651,7 @@ python scripts/docx_preview.py in.docx --lint --json
 
 | 参数 | 作用 |
 |---|---|
-| `--pdf OUT.pdf` | 把转换出的 PDF 写到这儿（默认写临时文件，用完删掉） |
+| `--pdf OUT.pdf` | 把转换出的 PDF 写到这儿（默认写临时文件，用完删掉）。若指向输入文件本身或它的别名（相对/绝对拼写、大小写变化、符号链接、junction、硬链接），在开始转换前与移动产物前各拒绝一次：exit `2`、stderr 单行 `error:`、stdout 为空、零写盘；正常异路径不变 |
 | `--pages DIR` | 每页一张 `page-%03d.png` 写进 `DIR`，分辨率由 `--dpi` 定（默认 110） |
 | `--lint` | 报版面：填充率、半空页、空白页、超宽图、跨页表、孤字末行 |
 | `--min-fill RATIO` | 墨迹占比低于这个值就判「稀疏」（默认 `0.40`） |
@@ -1567,7 +1728,7 @@ top_margin_mm + head_gap_mm == 正文首行的 y（mm）
 scripts/     平铺，按裸模块名 import —— 29 个 .py + 1 个 .ps1 = 30 个文件（28 个 CLI，1 个纯库）
 references/  较长的做法笔记，按需加载 —— 7 篇
 tools/       Word COM 验收辅助；--page-probe 在这里，即 word_accept.py
-tests/       pytest 套件 —— 113 个 .py（111 个 test_*.py + _helpers.py 与 _omml.py 两个辅助）
+tests/       pytest 套件 —— 134 个 .py（132 个 test_*.py + _helpers.py 与 _omml.py 两个辅助）
 ```
 
 ## 写到哪儿去，以及有什么保护
@@ -1575,7 +1736,7 @@ tests/       pytest 套件 —— 113 个 .py（111 个 test_*.py + _helpers.py 
 不同脚本的落点不一样，而这件事直接决定「写错一次」会不会把原件搭进去。
 
 **`-o` 默认覆盖输入。** 所有编辑类 CLI 都收 `-o` / `--output`，不给就等于
-「写回你给我的那个文件」：`docx_edit`（十个子命令全收）、`docx_section`、
+「写回你给我的那个文件」：`docx_edit`（十一个子命令全收）、`docx_section`、
 `docx_crossref`、`docx_toc`、`docx_comments`、`docx_revisions`。help 文本自己写
 着 `output path (default: overwrite input)` 或 `(default: overwrite)`。这也正是
 「人可能在 Word / WPS 里开着这个文件」时必须显式传 `-o` 的原因——文件被占用会

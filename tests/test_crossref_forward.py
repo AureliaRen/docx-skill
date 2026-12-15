@@ -111,7 +111,7 @@ SPEC = {
     "blocks": [
         {"type": "paragraph", "text": "正文引用参考文献，见文献"},
         {"type": "crossref", "target": "ref_1", "format": "paragraph-number",
-         "superscript": True},
+         "superscript": True, "hyperlink": True},  # wrapper is opt-in now
         {"type": "page_break"},
         {"type": "numbered_list", "num_text": "[%1]", "bookmark_prefix": "ref_",
          "items": ["A 文献", "B 文献"]},

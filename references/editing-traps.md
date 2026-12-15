@@ -537,10 +537,12 @@ Also unmeasured:
   above ended its pages evenly (16 / 16 / 14) and no pair was lost there, but
   that is one spec at one size; `keep_with_next` on the gap paragraph is the
   obvious lever and was not tried.
-- A border inherited from a paragraph style meeting a direct `bottom_border`.
-  Only `"bottom_border": false` removing an inherited rule is pinned by a
-  test (`tests/test_borders.py`); the merge behaviour in that combination was
-  not rendered.
+- A border inherited from a paragraph style meeting a **non-false border object**.
+  P47 changed and pinned `"bottom_border": false`: direct `pBdr` is removed,
+  and when the base-style chain still paints a bottom border an explicit
+  `<w:pBdr><w:bottom w:val="nil"/></w:pBdr>` is written in schema order to
+  suppress it (inherited `nil`/`none` needs no extra node). How two neighbouring
+  bordered paragraphs merge when one inherits a border was not rendered again.
 
 ---
 
@@ -557,3 +559,10 @@ Also unmeasured:
    wrong (column widths, page breaks), and only the renderer can tell you.
 4. For a template fill: diff the run inventory before and after, not just the
    visible text. Text equality does not imply formatting equality.
+
+## P47 编辑路径的硬口径（已测）
+
+- **跨 run 替换一次扫描。** `docx_common.replace_in_paragraph`（`docx_edit replace` 走它）先取 `para.runs` 原文本快照并拼整段，从左到右非重叠枚举原文出现位置，命中归因其覆盖的原 run，每个 run 的改动从右往左应用。新文字继承命中起点 run 的格式并保留命中的换行/制表；新文包含旧文不抢后续命中的预算；旧文等于新文也照数每个命中。返回值仍是原文出现次数且只覆盖直接 `para.runs`（不含 hyperlink 等包装层）。旧的"先单 run、再跨 run"描述作废。
+- **`docx_edit insert-many` 在写入前逐码点校验 XML 1.0。** `--texts`/`--texts-file` 允许 #x9/#xA/#xD、#x20–#xD7FF、#xE000–#xFFFD、#x10000–#x10FFFF；拒绝其余 C0（0000–0008、000B、000C、000E–001F）、代理项、FFFE、FFFF。首个非法码点给 ASCII 单行 `error: --texts: element ... contains ... U+XXXX at offset ...`，exit `2`、stdout 为空、不保存；API 抛 `InsertTextsError` 文档不动。`\r` 合法（python-docx 写出换行、读回为 `\n`），emoji 合法。批插若遇意外异常，安全网移除本次新增的 body 子元素再抛出。其他子命令未加这套校验。
+- **`docx_read --runs` 的可见 run 口径。** 新 `_iter_visible_runs` 按 XML 顺序递归：进入 `hyperlink`、`fldSimple`、`ins`、`moveTo`、`smartTag`、`customXml`、`dir`、`bdo`，`w:sdt` 只进内容控件内容，`mc:AlternateContent` 延用首选分支，`w:r` 产出后停止下钻且不泄漏文本框。`w:del`/`w:moveFrom` 整棵子树排除；`instrText` 不是可见文本，`fldSimple/@w:instr` 也不进文本；复杂域控制 run 仍在清单里、`is_field: true`、文本空，结果 run 保留。`runs`、段落 `text`、`mixed_format` 同源，`text == join(run text)`。`mixed_format` 只比较直接 `rPr` 的 `(vert_align,bold,italic,size_pt,font)`。`--text`/`--blocks`/`--md` 不改，仍可能读不到非 hyperlink 包装里的文字。
+- **静态公式标记拆 run 不丢格式。** `docx_template._fix_formula_markers` 对每个片段 `copy.deepcopy(rpr)`，marker 片段移除旧 `vertAlign` 后按 `RPR_ORDER` 在 `fitText` 后、`rtl` 前插入一个上下标值，非 marker 片段保留原属性（含原上下标）；新 `w:t` 复制源属性（含 `xml:space`），仅在片段头尾有空格时补 `preserve`。带 tab/break/drawing 等非纯文本 run 整体跳过、不改、不计入 repaired 数。

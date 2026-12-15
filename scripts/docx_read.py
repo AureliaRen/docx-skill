@@ -34,6 +34,7 @@ from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 
 
 def cell_text(cell) -> str:
@@ -474,6 +475,15 @@ def _textbox_blocks_after(host, doc, ordinals: dict) -> list:
 # existing mode, and a flat `set-cell` would then format the whole string as
 # subscript (measured on the owner's own homework template).
 _RPR = qn("w:rPr")
+_W_R = qn("w:r")
+_W_SDT = qn("w:sdt")
+_W_SDT_CONTENT = qn("w:sdtContent")
+# Inline wrappers whose child runs Word renders as part of this paragraph.
+# ``w:del`` / ``w:moveFrom`` are deliberately absent: runs inside them are
+# tracked deletions, not visible text.
+_RUN_WRAPPERS = frozenset(qn(f"w:{name}") for name in (
+    "hyperlink", "fldSimple", "ins", "moveTo", "smartTag",
+    "customXml", "dir", "bdo"))
 
 
 def _rpr_flag(rpr, tag: str):
@@ -695,10 +705,20 @@ def extract_runs(doc) -> dict:
     their ``path`` reads ``textbox[n]`` (chained behind a cell path when the box
     sits in a table).
 
-    Body and cell paragraphs keep ``"textbox": null`` and exactly the values they
-    had before for every pre-existing key — ``index`` included **only when the
-    document has no boxes**. Box records are inserted after their host
-    paragraph, so in a document with boxes every later record's ``index`` moves
+    Every body, cell and box paragraph is read through one XML-ordered walk
+    of its visible runs: direct ``w:r`` children plus runs inside
+    ``w:hyperlink`` / ``w:fldSimple`` / ``w:ins`` / ``w:moveTo`` and inline
+    ``w:sdt`` and similar wrappers. ``text`` is the concatenation of those
+    run texts and ``mixed_format`` is judged on the same complete list, so
+    the paragraph's ``text`` and ``runs`` always reconcile. Field
+    instructions (``w:instrText``) and tracked deletions are not text; a
+    text box's runs belong to the box's own paragraphs, never its host's.
+
+    Body and cell paragraphs keep ``"textbox": null``; for a paragraph with
+    no wrapped runs every pre-existing key keeps the value it had before —
+    ``index`` is included **only when the document has no boxes**. Box
+    records are inserted after their host paragraph, so in a document with
+    boxes every later record's ``index`` moves
     down by the number of records inserted ahead of it (measured: six plain
     paragraphs numbered 0-5; four boxes anchored inside paragraph 1 moved
     paragraph 5 from ``index`` 4 to 12). What is stable is the record's
@@ -720,15 +740,57 @@ def extract_runs(doc) -> dict:
     return {"paragraphs": paragraphs}
 
 
+def _iter_visible_runs(p_el):
+    """Yield every ``w:r`` that belongs to *p_el*'s visible text, in XML order.
+
+    ``Paragraph.runs`` lists only direct ``w:r`` children, which drops the
+    runs Word shows inside ``w:hyperlink`` / ``w:fldSimple`` / ``w:ins`` /
+    ``w:moveTo`` / inline ``w:sdt`` / ``w:smartTag`` / ``w:customXml``.
+    ``Paragraph.text`` already includes hyperlink text, so the old inventory
+    reported a paragraph whose text and runs disagreed, and a
+    ``mixed_format`` computed from only part of the paragraph.
+
+    The walk stops at each ``w:r``: its children are run content, and a
+    ``w:drawing`` there may carry a text box (``w:txbxContent``) whose own
+    paragraphs are *not* this paragraph. ``w:instrText`` never reaches the
+    output either -- ``Run.text`` reads only rendered run content (``w:t``,
+    ``w:tab``, ``w:br``, ...), so field instructions contribute no text.
+    Deleted revisions (``w:del`` / ``w:moveFrom``) are pruned whole.
+    """
+    def walk(node):
+        for child in node.iterchildren():
+            tag = child.tag
+            if not isinstance(tag, str):
+                continue  # comments / processing instructions
+            if tag == _W_R:
+                yield child
+            elif tag == _MC_ALT:
+                branch = _preferred_branch(child)
+                if branch is not None:
+                    yield from walk(branch)
+            elif tag == _W_SDT:
+                content = child.find(_W_SDT_CONTENT)
+                if content is not None:
+                    yield from walk(content)
+            elif tag in _RUN_WRAPPERS:
+                yield from walk(child)
+    yield from walk(p_el)
+
+
 def _run_record(index, para, label, table_path, textbox) -> dict:
-    runs = [describe_run(run) for run in para.runs]
+    # ``para.runs`` only sees direct ``w:r`` children, while Word also renders
+    # runs wrapped in hyperlink / fldSimple / ins / inline sdt. Build both the
+    # text and the run list from the same complete XML-ordered walk so they
+    # reconcile and ``mixed_format`` judges every visible text run.
+    runs = [describe_run(Run(r_el, para))
+            for r_el in _iter_visible_runs(para._p)]
     return {
         "index": index,
         "path": label,
         "table_path": [list(step) for step in table_path],
         "textbox": textbox,
         "style": para.style.name if para.style else "",
-        "text": para.text,
+        "text": "".join(r["text"] for r in runs),
         "mixed_format": is_mixed_format(runs),
         "runs": runs,
     }

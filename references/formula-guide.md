@@ -926,7 +926,7 @@ Unicode space character as a separator. `a`+NBSP+`\zzz`+NBSP+`b` therefore yield
 token that starts with `C:` and never matches.
 
 The same shape test is used in `docx_validate.py` (`LATEX_RESIDUE_RE` — defined in
-`docx_utils`, imported at `scripts/docx_validate.py:184`; applied at `:1232-1242` for `omml_latex_residue`) and in `math_omml.find_latex_residue`
+`docx_utils`, imported at `scripts/docx_validate.py:201`; applied at `:1341-1349` for `omml_latex_residue`) and in `math_omml.find_latex_residue`
 (`find_latex_residue`, `scripts/math_omml.py:1342`), so a document is judged by the same rule before and
 after it is written. What differs is the consequence, not the test.
 
@@ -1109,7 +1109,7 @@ adjustment is simply absent. Do not carry `≤0.1pt` onto either renderer.
 ### Which entry point the name list defends
 
 `\label`, `\eqref` and `\ref` are removed before analysis in the whole-document
-chain: `_mark_commands` (`scripts/docx_mathify.py:526`) runs ahead of `_analyze`
+chain: `_mark_commands` (`scripts/docx_mathify.py:570`) runs ahead of `_analyze`
 and turns them into numbering atoms, so they never reach `latex_to_omml_lxml`.
 On that path the guard is neither reached nor needed. The single-formula entry
 points — `insert_formula`, and a `latex` block in `docx_create` — have no such
@@ -1121,7 +1121,7 @@ numbering segment or `\tag`; cross-references belong to `docx_crossref`.
 
 `docx_validate` reports the same shape as a `warning` issue and never changes `ok`
 or the exit code, because "this document already shipped residue" is not "this
-run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:1234`), across document,
+run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:1341`), across document,
 headers, footers, footnotes and endnotes — a backslash in `<w:t>` is legitimate body
 text — and a clean document does not grow the key at all. Measured issue:
 
@@ -1449,7 +1449,7 @@ and exit `1`, because the script is not in the working directory.
 | `--tex` | write a deduplicated list of the LaTeX the run produced |
 | `--no-merged-script-fix` | leave merged sub/superscripts alone (`\omega_{0L}` stays one script) |
 | `--dry-run` | report only; no document is written |
-| `--number-align` | number the rows of an `align`/`gather` that carry no `\tag` |
+| `--number-align` | number the rows of an `align`/`gather` that carry no `\tag`; P47 pre-scans these numbers so forward `\eqref`/`\ref` resolve in the same run |
 
 At least one landing flag is required, and the three flags are **not** three
 interchangeable choices: each pair is a usage error. `-o` and `--inplace` name two
@@ -1602,3 +1602,21 @@ Two things the script does for you:
   makes Word report the file as corrupt. See
   [P34-1-NEGSPACE-PROOF](../docs/reports/P34-1-NEGSPACE-PROOF.md) and
   [P34-1B-NEGSPACE-MECHANISMS](../docs/reports/P34-1B-NEGSPACE-MECHANISMS.md).
+
+
+## P47：公式批处理与线性式口径
+
+以下为 P47 代码单已落地并有测试的行为；脚本实现为准，旧文中的过时算法/锚点已同步。
+
+### 编号、对齐与前向引用
+
+- `docx_mathify` 的 `_EQNUM_RE` 要求编号 `(N)` 前至少有**一个非换行空白**，制表符、NBSP、全角空格也算分隔；`_is_complete_formula` 检查剥掉编号后的正文非空、有操作数与运算符/关系符、圆括号配平、不以运算符或反斜杠结尾。`y=sin(2)`、`f(x)=log(2)`、`y=2(3)`、`x=x(2)` 都是完整公式，不再误吞最后括号当编号；`E=mc^2 (1)` 照常识别。
+- `--number-align` 第一遍预扫描未带 `\tag` 的 `align`/`gather` 行，连续分配编号并存下 `align_plan` / `label_map`；第二遍复用并核对行数，所以前向 `\eqref`/`\ref` 同一趟可取到编号。真正不存在的引用仍写 `?` 并计入 `bad_refs`（`stats` 初始化该键为 `[]`，`align_seq` 照常计数）。
+- `_splice_math` 保留源空白，仅在字母接数字或数字接数字的接缝补一个空格。`_parse_align` 对环境外前缀/后缀不再丢弃：前缀进首行左列，后缀进末行右列（无右列则仍留末行左列）；`gather` 同理。报告保留实际间距。
+- 输出冲突在入口即拒：源文件、`-o`/`--out`、`--report`、`--tex` 与 `--inplace` 备份之间若指向同一目标（两文件都存在时按 `os.path.samefile`，否则按 `normcase(realpath(abspath))` 比较），抛 `OutputPathConflict`；CLI 在复制/建目录/写文件之前单行 `error: 输出路径冲突：…`、exit `2`、零写盘。`--inplace` 自己的独立备份路径合法；`-o` 给源文件本身被拒。路径比较函数 `_target_key` / `_same_target` / `_role_conflicts` / `_conflict_message`。
+- 命令原子性补丁的锚点：`_mark_commands` 位于 `scripts/docx_mathify.py:570`。
+
+### 线性式：二元减号、一元正负号、组合标记
+
+- `linear_to_latex._OP_SPLIT` 现在含 ASCII `-` 与 Unicode 减号 U+2212。`_split_atoms` 末尾调用 `_bind_unary_signs(tokens)`：出现在开头或运算符之后的连续一元 `+`/`-` 只附着到紧邻的下一个因子原子；已经是原子或分组之后的 `+`/`-` 保留为二元运算符，继续阻止分数扩展。因此 `(a-b)/c` 整个分母/分子关系保持，`a-b/c` 是 `a-\frac{b}{c}`，`-b/c` 的负号只在分子，`a/b-c/d` 是两个分数相减。
+- `_escape_unicode` 用 token 栈重写组合标记（`scripts/linear_to_latex.py:506-622`）：矢量箭头 `\vec`、点 `\dot`、双点 `\ddot`、横线 `\bar`、帽子 `\hat` 包住**完整顶层原子**，不再只吃掉紧邻的一个字符。裸 Unicode 希腊字母先规范成命令，`ω⃗` → `\vec{\omega}`（OMML `m:limUpp` 箭头）；`[v]⃗` → `\vec{[v]}`，`(a+b)⃗` → `\vec{(a+b)}`；点/帽子走 `m:acc`。ASCII 惯例保持（含 `AB⃗` → `A\vec{B}`）。孤立或未知组合标记原样保留，不被吞掉。

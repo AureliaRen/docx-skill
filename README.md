@@ -49,15 +49,23 @@ path:
 - **`fix_fonts`** — font normalisation that survives CJK mixing. Two rules on
   `w:rPr` are non-negotiable: each of its child elements may appear at most once,
   and `w:rFonts` must be the first child. East Asian faces bind to the `eastAsia`
-  slot, not `ascii`, or Word substitutes without telling you.
+  slot, not `ascii`, or Word substitutes without telling you. Run traversal is
+owned: it also reaches runs wrapped in hyperlinks, tracked insertions, content
+controls and simple fields, while leaving nested paragraphs and text boxes to
+their own paragraph pass.
 - **`merge_docs`** — appending one document to another, with three rulings worth
   knowing before you inspect the result: page setup comes from `base` and `src`'s
   `sectPr` is dropped; `numbering` is unioned by `w:numId`; `styles` are unioned
-  by `w:styleId` and a style `base` already has is never overwritten.
+  by `w:styleId` and a style `base` already has is never overwritten. Moved
+  content's relationships are validated before anything is written; supported
+  external hyperlinks are copied with fresh ids, and unsupported references are
+  refused without touching an existing output.
 - **`fix_zoom`** — python-docx writes `<w:zoom w:val="bestFit"/>` with no
   `w:percent`; a strict XSD validator rejects that and Word's zoom control opens
   blank. `docx_create` already patches its own output, so the CLI is for
-  documents from elsewhere. One pass rewrites it.
+  documents from elsewhere. It now patches only the real namespace with a
+  namespace-aware XML parse, respects alternate prefixes and existing `percent`
+  values, and leaves malformed input untouched with a clear error.
 - **`minidom_compat` + `_bootstrap`** — `defusedxml` hardens XML parsing but is
   absent from most bundled interpreters, and then every script dies at *import*
   time. `minidom_compat` supplies a stdlib stand-in; `_bootstrap` is the single
@@ -362,30 +370,34 @@ like `_bootstrap`. Full flags per command are in [SKILL.md](SKILL.md).
 | File | What it does |
 |---|---|
 | `docx_create.py` | Builds a `.docx` from a JSON spec (`page` / `styles` / `header` / `footer` / `blocks`) |
-| `docx_read.py` | Reads a document back: `--text` / `--structure` / `--styles` / `--images DIR` / `--revisions` / `--blocks` / `--runs` (per-paragraph run inventory) / `--md` |
-| `docx_edit.py` | `replace` / `set-cell` / `insert` / `delete` / `style` / `normalize` / `toc` / `page-numbers` / `char-format` |
+| `docx_read.py` | Reads a document back: `--text` / `--structure` / `--styles` / `--images DIR` / `--revisions` / `--blocks` / `--runs` (per-paragraph run inventory in visible XML order, including hyperlink/simple-field/insert wrappers, excluding deleted content and field instructions) / `--md` |
+| `docx_edit.py` | `replace` / `set-cell` / `insert` / `insert-many` / `delete` / `style` / `normalize` / `toc` / `page-numbers` / `char-format` / `meta` |
 | `docx_validate.py` | Package-level health check; exits 1 when `ok:false` |
 | `docx_comments.py` | Comments: `list` / `add --target` / `delete --id` (**ids start at `0`**) |
 | `docx_revisions.py` | Tracked changes: `list` / `accept-all` / `reject-all` / `accept` / `reject` |
 | `docx_common.py` | Shared paragraph walkers: `iter_all_paragraphs` / `iter_part_roots` / `replace_in_paragraph`; `--api` prints the exported surface |
-| `docx_template.py` | `extract` / `apply` (`-o` needs node + docx-js, `--to` writes into an existing file, `--fix-formulas` passes mathify's exit code through) / `fill` (`{{token}}`) |
+| `docx_template.py` | `extract` / `apply` (`-o` needs node + docx-js, `--to` writes into an existing file, `--fix-formulas` passes mathify's exit code through; marker splitting preserves full run formatting and skips non-plain-text runs) / `fill` (`{{token}}`) |
 | `docx_numbering.py` | Real auto-numbering: `list` / `define` / `apply` / `detach` / `restart` |
-| `docx_crossref.py` | Captions and cross-references: `caption` / `ref` (`--static` writes the number as literal text instead of a REF field) / `bookmark` / `renumber` / `list` |
+| `docx_crossref.py` | Captions and cross-references: `caption` / `ref` (`--static` writes literal text; repeatable literal `--target` or comma-separated `--targets`; `--merge-contiguous` accepts ASCII digits without leading zeros) / `bookmark` / `renumber` / `list` |
 | `docx_toc.py` | Static TOC as ordinary paragraphs: `build_static_toc` / `collect_outline` / `drop_existing_toc` |
 | `docx_section.py` | Sections: `list` / `break` / `pagenum` / `pagenums` / `header` / `footer` / `cols` |
-| `docx_mathify.py` | Bulk-converts linear formulas to OMML (`--report` / `--tex` / `--dry-run` / `--no-merged-script-fix`); `--dry-run` with `-o` is exit `2` |
+| `docx_mathify.py` | Bulk-converts linear formulas to OMML (`--report` / `--tex` / `--number-align` / `--dry-run` / `--no-merged-script-fix`); equation numbers need a whitespace boundary and a complete formula, forward refs resolve with alignment numbering, and colliding output/report/TeX/backup paths exit `2` with no writes |
 | `insert_formula.py` | Inserts one LaTeX formula into an unpacked directory (`--after` / `--before` / `--display` / `--dump`) |
-| `table_width.py` | Table geometry: `report` / `set --widths` / `sync` / `auto --content-width` / `check --page-width` (overflow check, `--json`) |
+| `table_width.py` | Table geometry: `report` / `set --widths` / `sync` (gridSpan-aware positive-dxa validation across rows; bad tables skipped, all skipped exits `1`) / `auto --content-width` / `check --page-width` (overflow check, `--json`) |
 | `fix_fonts.py` | Font normalisation across style layer, run layer, and over-sized headings (`--heading-threshold`) |
-| `fix_zoom.py` | Adds the `w:percent` that `<w:zoom>` needs to pass a strict XSD (`--percent`) |
-| `merge_docs.py` | Appends one document to another, keeping styles / numbering / media (`base src out`) |
-| `docx_preview.py` | Renders and lints the layout: `--pdf` / `--pages DIR` (per-page PNG, `--dpi`) / `--lint` (fill ratio, half-empty and blank pages, oversized images, split tables, orphan last lines) / `--gaps` (page-tail white in mm, `--max-tail-gap`, `--skip-last-page-gap`, `--no-header-band`) / `--json` |
+| `fix_zoom.py` | Adds the missing `w:percent` `<w:zoom>` needs through namespace-aware XML parsing, leaving existing values and malformed files untouched (`--percent`) |
+| `merge_docs.py` | Appends one document to another, keeping styles / numbering / media and copying referenced external hyperlink relationships safely; unsupported or dangling relationships fail before writes (`base src out`) |
+| `docx_preview.py` | Renders and lints the layout: `--pdf` (refuses the input file or any alias before conversion and move) / `--pages DIR` (per-page PNG, `--dpi`) / `--lint` (fill ratio, half-empty and blank pages, oversized images, split tables, orphan last lines) / `--gaps` (page-tail white in mm, `--max-tail-gap`, `--skip-last-page-gap`, `--no-header-band`) / `--json` |
 | `docx_footer.py` | Read-only footer health check, JSON on stdout: `check` / `--section` — footer shape, box width, and whether the page number actually fits |
 | `pdf_scrub.py` | Strips the author / producer fingerprints an exported PDF carries (Info keys, the XMP packet, the timestamps): `--check` reports only (`--json`), `-o` writes elsewhere, a bare run scrubs in place. Exit `3` from `--check` means fingerprints are still there. Never called by anything else — see [Scrubbing an exported PDF](SKILL.md#scrubbing-an-exported-pdf) |
 
+P47 also hardened the editing paths: `docx_edit replace` scans the original paragraph runs once for non-overlapping cross-run hits and returns the original occurrence count; `insert-many` validates every string against XML 1.0 before any write (exit `2` with nothing saved) and rolls back on unexpected mid-batch failure; static `docx_template` markers preserve the complete run formatting; paragraph `bottom_border: false` now suppresses inherited borders explicitly. Crossref specs reject truthy non-boolean values and merge contiguous references only from plain ASCII decimal integers. The dynamic TOC drops its old block before re-inserting at the true body sibling anchor, and combined math accents stay attached to the whole following atom.
+
 The one file in `scripts/` that is not a `.py`: `pdf_export.ps1` is the PowerShell export path —
-Word COM, `ExportAsFixedFormat(17)`, opened `ReadOnly` (`-DocxPath` /
-`-PdfPath`). See [Exporting to PDF](SKILL.md#exporting-to-pdf-additional-capability).
+Word COM, `ExportAsFixedFormat(17)`, opened `ReadOnly` by default (`-DocxPath` /
+`-PdfPath`); `-UpdateFields` opens the document writable, updates fields in the
+body and other stories, saves the original `.docx` in place, then exports. See
+[Exporting to PDF](SKILL.md#exporting-to-pdf-additional-capability).
 
 **Library and self-describing modules (7)** — imported by bare name; the first
 six ship a one-line `__main__` self-description, `fix_phasor_dot` ships a
@@ -496,12 +508,13 @@ every round. Do not subtract one from the other — the difference is the set of
 that need `latex2mathml` **and** `MML2OMML.XSL` plus those that read the `_smoke/`
 baseline kept above a development checkout, but its size only means something when
 both numbers come from one run. No row is a number to chase by editing a constant;
-`ci.yml` gates `passed >= 2233` (the lower of the two runner legs) and
-`skipped <= collected / 4`. The floor is a measured value, so it moves only when a
+`ci.yml` gates `passed >= 2798` (the lower of the two runner legs) and
+`skipped <= collected / 3`. The floor is a measured value, so it moves only when a
 new test actually *runs* on a runner — a test that skips there changes nothing.
 
-`tests/` holds 111 `test_*.py` modules plus two shared helpers, `_helpers.py` and
-`_omml.py`. `pypdfium2` backs the PDF text-layer assertions and `pytest` is the
+`tests/` holds 132 `test_*.py` modules plus two shared helpers, `_helpers.py` and
+`_omml.py` (134 `.py` files in all). `python -X utf8 -m pytest --collect-only -q` currently
+collects 4439 tests in this working tree. `pypdfium2` backs the PDF text-layer assertions and `pytest` is the
 runner; neither is a runtime dependency. Word COM tests skip exactly the same way
 when Word is absent.
 

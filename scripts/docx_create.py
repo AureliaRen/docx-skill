@@ -113,7 +113,9 @@ two blocks away from its table is not what caused the split.
 
 ``crossref`` passes ``superscript`` (bool), ``vert_align``
 (``normal``/``superscript``/``subscript``) and ``hyperlink`` (bool, default
-true) through to ``docx_crossref.cmd_ref``.
+false: a bare REF field, matching Word's native REF cross-reference; set
+``true`` to opt in to a real ``<w:hyperlink>`` wrapper) through to
+``docx_crossref.cmd_ref``.
 
 ``image`` takes either ``width_mm`` (absolute) or ``width_frac`` (a share of
 the **current section's** text width, ``0 < f <= 1``; A4 with 26 mm side
@@ -210,7 +212,7 @@ from docx_section import (
     add_page_number_field, add_section_break, apply_page_to_section,
     configure_section, set_hdrftr_text,
 )
-from docx_crossref import check_crossref_anchors, successors
+from docx_crossref import (REF_FORMATS, VERT_ALIGN, check_crossref_anchors, successors)
 from docx_common import ALIGNMENTS as _ALIGNMENTS
 from docx_utils import (PPR_ORDER, finalize_output, insert_ordered,
                         next_bm_id)
@@ -1092,10 +1094,46 @@ def _apply_para_format(para, block: dict, skip_bookmark: bool = False) -> dict:
         out["tab_stops"] = _apply_tab_stops(para, stops)
 
     border = block.get("bottom_border")
-    if border:
+    # False is a meaningful value ("no rule here"), so presence -- not
+    # truthiness -- decides whether the border channel handles this block.
+    if border is not None:
         out["bottom_border"] = _apply_bottom_border(para, border)
 
     return out
+
+
+def _style_has_bottom_border(para) -> bool:
+    """Whether the paragraph's style chain provides an active bottom border.
+
+    python-docx already resolves basedOn for para.style/base_style.  Walk the
+    chain nearest-first: the first style that specifies w:pBdr/w:bottom wins,
+    and nil/none there suppresses any rule further up the chain.  A style with
+    no bottom element of its own falls through to its base style.
+    """
+    try:
+        style = para.style
+    except Exception:
+        return False
+    seen = set()
+    while style is not None:
+        sid = getattr(style, "style_id", None)
+        if sid in seen:
+            break
+        seen.add(sid)
+        element = getattr(style, "element", None)
+        if element is None:
+            break
+        ppr = element.find(qn("w:pPr"))
+        pbdr = ppr.find(qn("w:pBdr")) if ppr is not None else None
+        bottom = pbdr.find(qn("w:bottom")) if pbdr is not None else None
+        if bottom is not None:
+            val = bottom.get(qn("w:val"))
+            return bool(val) and val not in ("nil", "none")
+        try:
+            style = style.base_style
+        except Exception:
+            break
+    return False
 
 
 def _apply_bottom_border(para, spec) -> dict:
@@ -1117,6 +1155,20 @@ def _apply_bottom_border(para, spec) -> dict:
     if existing is not None:
         pPr.remove(existing)
     if spec is False:
+        # Removing the direct w:pBdr is enough when nothing is inherited.
+        # When the paragraph style chain does draw a bottom rule, Word needs
+        # an explicit direct override or the style rule shines through.  A
+        # bare bottom val="nil" is the schema's "no border" edge, not a guessed
+        # width/colour; w:pPr positions w:pBdr through PPR_ORDER just like the
+        # positive path below.  The regression suite pins that a plain Normal
+        # paragraph still gets no empty pBdr.
+        if _style_has_bottom_border(para):
+            pBdr = OxmlElement("w:pBdr")
+            bottom = OxmlElement("w:bottom")
+            bottom.set(qn("w:val"), "nil")
+            pBdr.append(bottom)
+            pPr.insert_element_before(pBdr, *successors("pBdr", PPR_ORDER))
+            return {"removed": True, "suppressed": True}
         return {"removed": True}
 
     if spec is True:
@@ -1266,14 +1318,17 @@ def _crossref_field_args(block: dict, index: int, prefix: str) -> _Ns:
     from it when not given, and both are always present so ``cmd_ref`` may read
     either one with ``getattr`` while it is being extended in parallel.
 
-    **Every key here must be the name ``cmd_ref`` actually reads.**  ``cmd_ref``
-    reads ``no_hyperlink`` (negative: "do not wrap"), not ``hyperlink`` (positive:
-    "do wrap"), and ``getattr(args, "no_hyperlink", False)`` cannot tell a
-    missing attribute from a false one.  Passing the positive spelling therefore
-    did nothing at all: ``{"hyperlink": false}`` in a spec produced a document
-    with the hyperlink still in it, ``exit 0`` and ``{"ok": true}`` -- a silent
-    no-op of exactly the kind this toolkit exists to stop.  The names below are
-    checked against ``cmd_ref``'s ``getattr`` calls in
+    **Every key here must be the name ``cmd_ref`` actually reads.**  The
+    history explains the current shape: ``cmd_ref`` used to read only
+    ``no_hyperlink`` (negative: "do not wrap"), so forwarding the positive
+    spec spelling ``hyperlink`` was a silent no-op (``{"hyperlink": false}``
+    still produced a wrapper).  The positive spelling is now the real opt-in
+    switch, defaulting to false exactly like ``--hyperlink`` on the CLI.  The
+    negative alias is set only when a spec explicitly asks for
+    ``"hyperlink": false``: an omitted key leaves it false as well as the
+    positive flag, which still means the bare default, while existing specs
+    that spell out false keep the old translated namespace.  The names are
+    pinned against ``cmd_ref``'s ``getattr`` calls in
     ``tests/test_create_crossref_args.py``.
     """
     vert = block.get("vert_align")
@@ -1282,18 +1337,22 @@ def _crossref_field_args(block: dict, index: int, prefix: str) -> _Ns:
         vert = "superscript" if sup else "normal"
     if sup is None:
         sup = vert == "superscript"
+    want_hyperlink = bool(block.get("hyperlink", False))
     return _Ns(index=index,
                target=block["target"],
+               targets=None,
                prefix=prefix,
                suffix=block.get("suffix", ""),
                format=block.get("format", "default"),
                cached=block.get("cached"),
                superscript=bool(sup),
                vert_align=vert,
-               # ``hyperlink`` is the *spec* vocabulary (positive, default true);
-               # ``no_hyperlink`` is what ``cmd_ref`` reads.  Translate, do not
-               # forward: the names are not interchangeable.
-               no_hyperlink=not bool(block.get("hyperlink", True)),
+               # Positive spec vocabulary: default false = bare field, matching
+               # the CLI default.  Explicit true opts in to the wrapper.
+               hyperlink=want_hyperlink,
+               # Negative compatibility alias: True only when the spec spelled
+               # out hyperlink: false.  cmd_ref reads the positive switch.
+               no_hyperlink=("hyperlink" in block and not want_hyperlink),
                static=bool(block.get("static", False)),
                no_mergeformat=bool(block.get("no_mergeformat", False)),
                # A spec is written top-to-bottom, so a body reference to the
@@ -1301,6 +1360,32 @@ def _crossref_field_args(block: dict, index: int, prefix: str) -> _Ns:
                # later in the document. Bookmarks are document-wide, so the
                # anchor is checked after every block is built instead.
                allow_missing=True)
+
+
+def _flush_pending_static_refs(doc, pending: list) -> list:
+    """Write deferred references after the whole spec exists.
+
+    Each queued namespace already reserves the paragraph it belongs to and
+    carries its original paragraph index, so cmd_ref resolves the final
+    bookmark text (including a caption or list built later) and appends the
+    run in the right place.  The queue holds static references plus any later
+    references to the same paragraph that must follow them to preserve spec
+    order.  Returns only the static occurrences as (target, hyperlink) pairs
+    for the final dangling-target check: a bare static run has no field or
+    anchor in the XML, so the builder has to remember what it points at
+    instead of letting check_crossref_anchors miss it.  Deferred field-mode
+    references remain visible in the XML and are counted there.  Usage errors
+    propagate to main and abort the build before saving.
+    """
+    from docx_crossref import cmd_ref
+    occurrences: list = []
+    for ref_args in pending:
+        result = cmd_ref(doc, ref_args)
+        if getattr(ref_args, "static", False):
+            for ref in result.get("references", []):
+                occurrences.append((ref["target"], bool(ref.get("hyperlink"))))
+    pending.clear()
+    return occurrences
 
 
 def _break_target(doc, new_section, block: dict):
@@ -1410,7 +1495,8 @@ def _latex_element(latex: str, display: bool):
 
 def add_block(doc, block: dict, blocks: list | None = None,
               index: int | None = None,
-              formula_failures: list | None = None) -> list:
+              formula_failures: list | None = None,
+              pending_static_refs: list | None = None) -> list:
     """Add one block; return the body paragraphs it created or attached to.
 
     Every paragraph-producing block then runs through
@@ -1504,9 +1590,24 @@ def add_block(doc, block: dict, blocks: list | None = None,
         fresh = block.get("own_paragraph") or not doc.paragraphs
         if fresh:
             doc.add_paragraph(block.get("prefix", ""))
-        cmd_ref(doc, _crossref_field_args(
+        ref_args = _crossref_field_args(
             block, len(doc.paragraphs) - 1,
-            "" if fresh else block.get("prefix", "")))
+            "" if fresh else block.get("prefix", ""))
+        # Static text cannot resolve a bookmark that a later block defines:
+        # reading the document now would freeze a missing/empty cached value
+        # forever.  A batch build passes a queue and writes every static
+        # reference only after all paragraphs and bookmarks exist.  Prefix and
+        # the paragraph itself were reserved above, so own_paragraph and prefix
+        # stay exactly where the spec put them.  A field-mode reference aimed
+        # at a paragraph with an earlier queued reference joins the queue too;
+        # writing it immediately would put it in front of that earlier static
+        # text.  Direct add_block callers keep the immediate path.
+        queued_here = (pending_static_refs is not None and any(
+            earlier.index == ref_args.index for earlier in pending_static_refs))
+        if pending_static_refs is not None and (ref_args.static or queued_here):
+            pending_static_refs.append(ref_args)
+        else:
+            cmd_ref(doc, ref_args)
         made = [doc.paragraphs[-1]]
     elif btype == "table":
         header = block.get("header", [])
@@ -2122,6 +2223,36 @@ def _check_latex(where: str, block: dict, problems: list) -> None:
                         % (where, block["display"]))
 
 
+# Crossref display switches are booleans in the JSON spec.  Python truthiness
+# makes "false" true and bool(0.0) false, so validate_spec insists on the real
+# JSON type instead of letting bool() silently reinterpret a typo.
+_CROSSREF_BOOL_KEYS = ("hyperlink", "static", "no_mergeformat",
+                       "superscript", "own_paragraph")
+
+
+def _check_crossref(where: str, block: dict, problems: list) -> None:
+    if not block.get("target"):
+        problems.append('%s: crossref blocks need "target" (a bookmark '
+                        "name)" % where)
+    elif not isinstance(block["target"], str):
+        problems.append('%s: crossref "target" must be a bookmark name '
+                        "string, got %s" % (where, type(block["target"]).__name__))
+    for key in _CROSSREF_BOOL_KEYS:
+        if key in block and not isinstance(block[key], bool):
+            problems.append('%s: crossref "%s" must be true or false, got %r'
+                            % (where, key, block[key]))
+    if "format" in block:
+        fmt = block["format"]
+        if not isinstance(fmt, str) or fmt not in REF_FORMATS:
+            problems.append('%s: crossref "format" must be one of: %s, got %r'
+                            % (where, ", ".join(sorted(REF_FORMATS)), fmt))
+    if "vert_align" in block:
+        vert = block["vert_align"]
+        if not isinstance(vert, str) or vert not in VERT_ALIGN:
+            problems.append('%s: crossref "vert_align" must be one of: %s, got %r'
+                            % (where, ", ".join(sorted(VERT_ALIGN)), vert))
+
+
 def _check_block(index: int, block, problems: list) -> None:
     where = "blocks[%d]" % index
     if not isinstance(block, dict):
@@ -2155,9 +2286,7 @@ def _check_block(index: int, block, problems: list) -> None:
     elif btype == "latex":
         _check_latex(where, block, problems)
     elif btype == "crossref":
-        if not block.get("target"):
-            problems.append('%s: crossref blocks need "target" (a bookmark '
-                            "name)" % where)
+        _check_crossref(where, block, problems)
     elif btype == "section_break":
         _check_page(where + ".page", block.get("page"), problems)
         _check_page_numbers(where + ".footer_page_numbers",
@@ -2309,6 +2438,7 @@ def main() -> int:
     # formula must not cost the author the rest of the document; ``add_block``
     # appends here and ``main`` turns a non-empty list into exit 3.
     formula_failures: list = []
+    pending_static_refs: list = []
     try:
         if spec.get("page"):
             apply_page(doc, spec["page"])
@@ -2323,9 +2453,13 @@ def main() -> int:
         headings_neutralised = _neutralise_heading_styles(doc)
         if spec.get("styles"):
             add_styles(doc, spec["styles"])
-        if spec.get("header"):
+        # Presence, not truthiness: 0 / 0.0 / negative numbers are valid
+        # plain text accepted by _is_plain_text, so they must reach the writer
+        # as "0" / "0.0" / "-1" instead of vanishing as falsy.  null or an
+        # absent key means "no header/footer" and is skipped.
+        if "header" in spec and spec["header"] is not None:
             set_hdrftr_text(doc.sections[0], spec["header"], kind="header")
-        if spec.get("footer"):
+        if "footer" in spec and spec["footer"] is not None:
             set_hdrftr_text(doc.sections[0], spec["footer"], kind="footer")
         blocks = spec.get("blocks", [])
         for i, block in enumerate(blocks):
@@ -2334,13 +2468,29 @@ def main() -> int:
             # automatic keep-with-table link, and it cannot be recovered once
             # the blocks have been built.
             add_block(doc, block, blocks=blocks, index=i,
-                      formula_failures=formula_failures)
+                      formula_failures=formula_failures,
+                      pending_static_refs=pending_static_refs)
+        # Static refs waited for every caption/list/bookmark in the spec; write
+        # them now, still before the dangling-anchor verification and the save.
+        static_refs = _flush_pending_static_refs(doc, pending_static_refs)
         if spec.get("footer_page_numbers"):
             fpn = spec["footer_page_numbers"]
             add_page_number_field(
                 doc.sections[0],
                 **(dict(fpn) if isinstance(fpn, dict) else {}))
         dangling = check_crossref_anchors(doc)
+        # A valid hyperlink-static reference is already counted by the XML
+        # scanner; a bare static run leaves no anchor to scan, so count it here.
+        known = set(dangling["known"])
+        bare_static = [(t, h) for t, h in static_refs if not h]
+        dangling["targets"] += len(bare_static)
+        dangling["resolved"] += sum(1 for t, _ in bare_static if t in known)
+        # Static runs written with an explicit --cached value also leave no
+        # field or anchor when hyperlink is off.  Their targets still have to
+        # exist: merge them into the same final missing list before refusing.
+        static_missing = {t for t, _ in static_refs if t not in known}
+        if static_missing:
+            dangling["missing"] = sorted(set(dangling["missing"]) | static_missing)
     except SpecError as exc:
         return _input_error(str(exc))
     except _BUILD_ERRORS as exc:

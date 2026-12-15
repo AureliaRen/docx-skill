@@ -8,24 +8,24 @@
 
 `table_width.py` 管的是**既有文档的列宽**；`docx_create.py` 管的是**生成时就把版面钉住**。两套键各管一件事，别混：
 
-### `keep_together`：表格不跨页（`docx_create.py:1555`，实现 `_keep_rows_together` `:1352-1372`）
+### `keep_together`：表格不跨页（`docx_create.py:1656`，实现 `_keep_rows_together` `:1437-1457`）
 
 `{"type": "table", …, "keep_together": true}`。Word **没有**表级「keep together」属性，所以这个请求必须分两层写：
 
 | 层 | 落点 | 语义 | 代码 |
 |---|---|---|---|
-| 行 | `w:trPr/w:cantSplit` | 这一行不许被分页切成两半 | `_cant_split()`（`:1340-1349`），走 `docx_utils.TRPR_ORDER` 用 `insert_ordered` 落位 |
-| 段 | 单元格内每个段落 `w:pPr/w:keepNext` | 本行把下一行拽住 | `_keep_rows_together()`（`:1352-1372`），除**末行**外每行每段都写 |
+| 行 | `w:trPr/w:cantSplit` | 这一行不许被分页切成两半 | `_cant_split()`（`:1425-1434`），走 `docx_utils.TRPR_ORDER` 用 `insert_ordered` 落位 |
+| 段 | 单元格内每个段落 `w:pPr/w:keepNext` | 本行把下一行拽住 | `_keep_rows_together()`（`:1437-1457`），除**末行**外每行每段都写 |
 
 **红线：`keepNext` 不是 `trPr` 的子元素。** `TRPR_ORDER`（`scripts/docx_utils.py:1390`）里没有它，写进 `trPr` 会被 Word **静默忽略**，而 `docx_validate` 照样返回 `{"ok": true}` —— 典型的假绿灯。所以这两层必须分开放：`cantSplit` 在 `trPr`，`keepNext` 在 `pPr`。
 
 **`cantSplit` 只禁「拆行」，不禁「表跨页」。** 一张高过一整页的表开了 `keep_together` 仍然会跨页——Word 的行为如此，不是本实现的缺口。它救的是「本来只差两行」的中等表：实测 12 行 + 表头，不开时拆成 6+6 且第 2 页丢表头，开时整表落在一页（LibreOffice 渲染实测）。
 
-**`table_caption` 与紧随的 `table` 默认联动**（`_caption_glues_to_next_table`，`scripts/docx_create.py:1375-1392`），无需 spec 声明：caption 段拿 `keep_with_next`、表首行拿 `cantSplit`。「紧随」是在 **block 列表**上判的（`add_block(doc, block, blocks=blocks, index=i)` 传入 `blocks` 与 `index`），中间插任何一个别的 block 就断开。这属**行为变更**：旧 spec 重跑可能得到不同的分页结果。
+**`table_caption` 与紧随的 `table` 默认联动**（`_caption_glues_to_next_table`，`scripts/docx_create.py:1460-1477`），无需 spec 声明：caption 段拿 `keep_with_next`、表首行拿 `cantSplit`。「紧随」是在 **block 列表**上判的（`add_block(doc, block, blocks=blocks, index=i)` 传入 `blocks` 与 `index`），中间插任何一个别的 block 就断开。这属**行为变更**：旧 spec 重跑可能得到不同的分页结果。
 
 **默认 `False`**：不写这个键时 `trPr` 根本不会生成，产物在表格 XML 层与旧版完全一致。
 
-### `width_frac`：按版心比例给图片定宽（`docx_create.py:1566-1577`）
+### `width_frac`：按版心比例给图片定宽（`docx_create.py:1667-1673`）
 
 `image` block 的 `width_frac` 是**当前节正文宽的比例**，`0 < f ≤ 1`，与 `width_mm` **互斥**（同给 exit `2`、零写盘）：
 
@@ -39,9 +39,9 @@
 - 给了 `width_frac` 就不看 `width_mm`：互斥是校验层先拒绝，不是谁优先。
 - 版心宽度只来自纸张与页边距（`content_width_mm(doc.sections[-1])`），跟字形无关；本仓唯一按**字形宽度**估算的是 `docx_footer` 的页脚检查 —— 它读 `hmtx`，P35-C 起覆盖字体**全 `cmap`**（不再是固定字符集；TNR 3678 / SimHei 28522 / SimSun 28849 / 微软雅黑 29905 个码位），并支持 `.ttc` 字体集合（`simsun.ttc` / `msyh.ttc` 按 `w:rFonts` 族名选 face，选不到退 face 0）。
 
-### `page_break_before`：段前分页（`docx_create.py:1082-1084`）
+### `page_break_before`：段前分页（`docx_create.py:1084-1086`）
 
-`<w:pageBreakBefore/>` 写在段落的 `<w:pPr>` 里，是 Word 自己在*段落 → 换行和分页*里写的元素。`heading` / `paragraph` 等 block 都吃这个键（`PARA_FORMAT_KEYS`，`:219`），实测 XML 顺序合法、`docx_validate` `ok:true`。
+`<w:pageBreakBefore/>` 写在段落的 `<w:pPr>` 里，是 Word 自己在*段落 → 换行和分页*里写的元素。`heading` / `paragraph` 等 block 都吃这个键（`PARA_FORMAT_KEYS`，`:221`），实测 XML 顺序合法、`docx_validate` `ok:true`。
 
 **用它，别用 `{"type": "page_break"}` 空段。** 分页 block 是「空段落 + 分页 run」，位置由 block 顺序决定：多一个、或连着两个，就多出空白页或把内容顶过一页。段前分页跟着段落走，段落挪到哪分页跟到哪。
 
@@ -107,24 +107,22 @@ Word/WPS 实测（2026-10-27）：
 眼前到底是哪种错配——grid 没跟上 tcW 就是 `sync`，宽度本身就不对才轮到 `set`，盲目先 `set` 会把
 本来正确的比例一起改掉。
 
-`set` 的 `--widths` 须全解析成 float，否则报 `--widths must be comma-separated numbers in cm`
-+ exit 1；缺 `--widths` 报 `'set' requires --widths`（同样 exit 1）。
+P47 起所有宽度参数在打开包之前统一校验：`--content-width` 须为有限正数（拒绝 nan、±inf、0、负数、空串和非数字），换算后的 dxa 须为正整数；`--widths` 的逗号列表每项同样须有限为正并产出正整数 dxa（末尾逗号仍保留一个待校验项）。非法 `--content-width` / `--widths` 是单行 `error: --content-width ...` 或 `error: --widths ...`、exit `2`、stdout 为空、XML 字节不动。缺 `set --widths` 仍报 `'set' requires --widths`、exit `1`；`auto` 若每列四舍五入后都是 0 dxa 则 exit `2`。`set --widths` 多于列数 exit `2` 且不写盘，少于列数仍补末列并告警。
 
-**退出码实测矩阵**（2026-11-11，全部在仓储根跑）：
+**当前退出码口径：**
 
 | 场景 | 退出码 | stderr |
 |---|---|---|
-| `report` 一份真没有表格的文档 | `0` | 无（stdout `no tables found`）—— 读到一个空结果是真答案 |
-| `set` / `sync` / `auto` 打一份没有表格的文档 | `1` | `no tables found; nothing written`（一个宽度都没写，`0` 会让调用方以为钉住了） |
-| `--widths` 多于列数 | `2` | 见上，且零写入 |
-| `--widths` 不是数字 / 缺 `--widths` | `1` | `--widths must be comma-separated numbers in cm` / `'set' requires --widths` |
+| `report` 一份没有表格的文档 | `0` | 无（stdout `no tables found`） |
+| `set` / `sync` / `auto` 打没有表格的文档 | `1` | `no tables found; nothing written` |
+| `--widths` / `--content-width` 非法 | `2` | 单行原因，零写入 |
+| `--widths` 多于列数 / 少于列数 | `2` / `0` | 拒绝多出的值 / 告警并补末列 |
+| `sync` 某表规划失败但还有好表 | 好表照写，整体 `0` | `skip table N: <原因>` |
+| `sync` 所有表都跳过 | `1` | stdout 为空，零写入 |
 
-> 一处口径不一致，留待实现方：`scripts/table_width.py` 的 docstring 把「`word/document.xml`
-> 缺失」归到 exit `2`，实测该分支 `return 1`（`error: …\word\document.xml not found`）。
-> 本文按实测写；`scripts/` 不在本轮文档修订范围内。
+> 2026-11-11 的旧读矩阵曾把纯数字解析失败记为 exit `1`、把缺 `--widths` 混为同类；P47 已将非法宽度输入统一为用法错误 exit `2`。`word/document.xml` 缺失分支仍按其运行时实际返回处理。
 
-`sync` 的 `_read_tcw()` 从**第一行**读 `<w:tcW>`（`w:type` 须为 `None`/`dxa`，`gridSpan > 1`
-按 `v / span` 均摊），拿不到退回 `_read_grid()`；两者都空则 `skip table N` 并跳过。
+`sync` 不再从第一行抄 `tcW`。新规划路径 `_read_tcw_checked()` 逐行枚举单元格，用 `gridSpan` 展开覆盖区间，要求每行覆盖全部 n 列且每个 `tcW` 都是正的 dxa 整数（`w:type` 只认缺省或 `dxa`；缺宽度、非正宽度、覆盖列数不对都报 `insufficient tcW info: ...`）。所有行的跨度建立前缀和约束：覆盖列 a..b-1、宽 v 的格声称 `prefix[b] - prefix[a] = v`；从 `prefix[0]=0` 在边界图上传递势值，同一势值被算出两个不同数就报 `contradictory tcW widths: ... (rows disagree)`。被任一行钉住的边界之间差值固定；每一行都合并的受限区间按整数 `_split_width` 均分，余数每列 1 twip 优先给靠前列（6001 分两列 → 3001 + 3000，6001 分三列 → 2001 + 2000 + 2000），并检查每列为正整数、总和等于总宽。只有**没有任何一行**提供 dxa `tcW` 时才退回 `tblGrid`，要求恰好 n 个正整数，否则同样跳过。`_sync_widths()` 先规划全部表再写：坏表逐张在 stderr 记 `skip table N: <原因>`，其余好表照写并 exit `0`；全部被跳过时零写盘、stdout 为空、exit `1`。
 
 ### 写盘（三模式共用 `_apply_widths`）
 
@@ -155,19 +153,25 @@ python scripts/fix_zoom.py file.docx -o out.docx    # 写到别处
 python scripts/fix_zoom.py file.docx --percent 120  # 非默认缩放
 ```
 
-正则必须是这条：
+P47 已移除旧正则 `ZOOM_RE` / `PERCENT_ATTR_RE`，改为 lxml 命名空间感知的解析：
 
-```python
-ZOOM_RE = re.compile(r"<w:zoom\b([^>]*?)(/?)>", re.S)
-PERCENT_ATTR_RE = re.compile(r'\bw:percent\s*=\s*"[^"]*"')
-```
+- 用 `XMLParser(resolve_entities=False, no_network=True, remove_blank_text=False, strip_cdata=False)`
+  读 UTF-8 字节；`ZOOM_TAG` 与 `PERCENT_ATTR` 是展开名（`W + "zoom"`、`W + "percent"`，
+  `W = docx_utils.W_BRACED`），`root.iter(ZOOM_TAG)` 只看真实命名空间。
+- 单双引号、属性间任意空白、自闭合或成对标签、任意替代命名空间前缀都一视同仁；外来命名空间
+  中同名的 zoom/percent 不算数。
+- 只当展开后的 `{W}percent` **不存在**才补属性；已经存在的（包括 Word 写出的
+  `bestFit` + `percent` 混合态，例如 138）一律不动，不再归一。
+- `touched == 0` 返回原字符串逐字节相同；`touched > 0` 才 `etree.tostring`，并保留原 XML
+  声明有无与 `standalone`。畸形 `settings.xml` 抛
+  `ValueError("settings.xml is not well-formed XML: ...")`，CLI 在 stderr 打
+  `error: <src>: ...` 并返回 `1`（不是 `2`），不创建也不覆盖输出，就地文件不动。
+- 旧的无命名空间裸片段若 lxml 报未声明前缀 `w`，会绑定 `w:` 到真实 W URI 重试一次；其他畸形
+  不兜底。
 
-裸正则 `<w:zoom\s*/>` **一个带属性的形式都匹配不上**——脚本"成功"了但文档依旧非法。这是最
-隐蔽的失败模式：没有异常、没有非零退出码，只有 Word 打不开。
-
-另三条：已有 `w:percent` 的不能再加（重复属性让 XML 非法），命中即原样返回；zip 重写必须
-**复用原 `ZipInfo`**，条目顺序才一致；没有 `word/settings.xml` 的包合法（报 `nothing to do` +
-exit 0）；幂等，第二次跑报 `zoom element already valid`。纯函数入口
+仍保留的契约：已有 `w:percent` 不能再加（重复属性让 XML 非法）；zip 重写必须**复用原
+`ZipInfo`**，条目顺序才一致；没有 `word/settings.xml` 的包合法（报 `nothing to do` + exit 0）；
+幂等，第二次跑报 `zoom element already valid`。纯函数入口
 `fix_settings_xml(xml, percent) -> tuple[str, int]`（`tests/` 直接 import）。
 
 ## 解包自检

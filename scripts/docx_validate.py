@@ -112,6 +112,23 @@ Checks (health-check tier, NOT full XSD schema validation):
     metadata cannot be read (not a zip, missing parts) reports nothing here;
     the errors above already cover it, and two issues for one cause is noise.
 
+  - **cross-reference anchors**: a ``REF`` / ``PAGEREF`` field
+    (``w:instrText`` starting with ``REF <name>`` or ``PAGEREF <name>``) or a
+    ``w:hyperlink`` carrying ``w:anchor`` that names no ``w:bookmarkStart`` in
+    the document body, reported as ``dangling-ref`` (**warning**: Word opens
+    the package and shows the cached text; only the jump target is dead, so
+    this must not move ``ok`` or the exit code).  Conversely a bookmark in
+    Word's ``_Ref`` family (``_Ref`` + optional digits) that no field or
+    hyperlink anchor references is reported as ``orphan-ref-bookmark``
+    (**warning**, same reason: an unused bookmark is harmless to open).
+    ``_Toc*`` and ordinary custom bookmarks are not in that family and stay
+    silent.  Each finding is one aggregated issue per code: ``detail`` names
+    every target / bookmark with its occurrence count, and the issue carries
+    ``count`` and ``targets``.  The scan covers only the body's
+    ``REF``/``PAGEREF`` instructions and hyperlink anchors - the same scope as
+    ``docx_crossref.check_crossref_anchors`` - and relationship ids remain the
+    business of ``unresolved-reference`` above.
+
   - **a CJK face that jumps between parts**: the body draws its Chinese in one
     font (``w:rFonts/@w:eastAsia``) and a header, footer, footnote or endnote
     draws it in another.  Reported as ``font-eastern-asia-mismatch``
@@ -182,6 +199,7 @@ from lxml import etree
 # 这里只 import、不复制判定 —— 与 `docx_edit.py` / `docx_mathify.py` 同形。
 from docx_read import InputError, _check_input
 from docx_utils import LATEX_RESIDUE_RE, W, metadata_fingerprints, renderer_of
+from docx_crossref import collect_ref_field_targets
 
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PR = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -214,6 +232,84 @@ IMAGE_MAGIC = (
 
 def _issue(issues, severity, code, detail):
     issues.append({"severity": severity, "code": code, "detail": detail})
+
+
+# --- cross-reference anchors -----------------------------------------------
+# One ``w:instrText`` can hold the whole instruction (`` REF _Ref1 \h ``); the
+# token after REF/PAGEREF stops at whitespace or a field-switch backslash.
+# The XML scan is done on the root already parsed by :func:`validate` rather
+# than on a python-docx document so that a malformed reference cannot raise
+# before the JSON report is produced.  Field instructions come from the same
+# nesting-aware body scanner as ``check_crossref_anchors``.
+#: Word's hidden reference bookmarks are ``_Ref`` followed by digits; the bare
+#: ``_Ref`` spelling is accepted too.  ``_Reference`` / ``_Toc*`` are not it.
+_REF_BOOKMARK_RE = re.compile(r"_Ref\d*\Z")
+
+
+def _crossref_anchor_issues(doc_root):
+    """Warnings for dead cross-reference targets and unreferenced _Ref bookmarks."""
+    out: list[dict] = []
+    body = doc_root.find(f"{{{W}}}body")
+    if body is None:
+        return out
+
+    bookmark_counts: dict[str, int] = {}
+    for bm in body.iter(f"{{{W}}}bookmarkStart"):
+        name = bm.get(f"{{{W}}}name")
+        if name:
+            bookmark_counts[name] = bookmark_counts.get(name, 0) + 1
+
+    # target -> [REF/PAGEREF field occurrences, hyperlink-anchor occurrences]
+    ref_counts: dict[str, list[int]] = {}
+    for target in collect_ref_field_targets(body):
+        counts = ref_counts.setdefault(target, [0, 0])
+        counts[0] += 1
+    for link in body.iter(f"{{{W}}}hyperlink"):
+        anchor = link.get(f"{{{W}}}anchor")
+        if anchor:
+            counts = ref_counts.setdefault(anchor, [0, 0])
+            counts[1] += 1
+
+    missing = [(t, ref_counts[t]) for t in sorted(ref_counts)
+               if t not in bookmark_counts]
+    if missing:
+        total = sum(fields + links for _, (fields, links) in missing)
+        listed = ", ".join(
+            f"{target} ({fields + links} occurrence(s): {fields} "
+            f"REF/PAGEREF field(s), {links} hyperlink anchor(s))"
+            for target, (fields, links) in missing)
+        out.append({
+            "severity": "warning",
+            "code": "dangling-ref",
+            "detail": (
+                f"{total} cross-reference(s) point to bookmark name(s) that "
+                f"do not exist in the document body: {listed}. Word shows the "
+                f"cached text, but the reference cannot jump. Fix: add the "
+                f"missing bookmark(s) or repoint the field/hyperlink."),
+            "count": total,
+            "targets": [target for target, _ in missing],
+        })
+
+    orphans = [(name, bookmark_counts[name]) for name in sorted(bookmark_counts)
+               if _REF_BOOKMARK_RE.match(name) and name not in ref_counts]
+    if orphans:
+        total = sum(n for _, n in orphans)
+        listed = ", ".join(f"{name} ({n} bookmark occurrence(s))"
+                           for name, n in orphans)
+        out.append({
+            "severity": "warning",
+            "code": "orphan-ref-bookmark",
+            "detail": (
+                f"{len(orphans)} _Ref bookmark name(s) ({total} bookmark "
+                f"occurrence(s)) are not referenced by any REF/PAGEREF "
+                f"field or hyperlink anchor in the document body: {listed}. "
+                f"Word's caption machinery leaves these behind when a "
+                f"cross-reference is deleted. Fix: remove the stale bookmark "
+                f"or point a reference at it."),
+            "count": total,
+            "targets": [name for name, _ in orphans],
+        })
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1062,6 +1158,15 @@ def validate(path: str) -> dict:
     # the package's part list only, so it works even when document.xml parsed
     # but a header did not (those parts are skipped individually above).
     _check_run_property_values(zf, names, issues)
+
+    # --- cross-reference anchors ------------------------------------------
+    # A REF / PAGEREF instruction or a hyperlink's w:anchor must name a
+    # bookmark in the body; an unreferenced Word _Ref* bookmark is the stale
+    # half of the same relationship.  Warnings only: the package opens and the
+    # cached text renders.  The scan uses the already-parsed body root, walks
+    # instrText recursively (so fields nested in w:hyperlink are seen), and
+    # never touches r:id checks above.
+    issues.extend(_crossref_anchor_issues(doc_root))
 
     # --- the parts the three OMML scans walk ------------------------------
     # Body first, then every other part that can carry a formula.  The three

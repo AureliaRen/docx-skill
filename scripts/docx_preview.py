@@ -244,6 +244,33 @@ def _one_line(exc_or_text) -> str:
     return " ".join(str(exc_or_text).split())
 
 
+def _same_file_alias(path_a, path_b) -> bool:
+    """True when *path_a* and *path_b* can name the same filesystem object.
+
+    Two independent checks, because each covers aliases the other misses:
+
+    * canonical spelling -- ``Path.resolve()`` folds relative/absolute
+      spellings, ``..`` segments and symlinks, and ``os.path.normcase`` folds
+      case on Windows.  This needs no existing output file.
+    * ``os.path.samefile`` -- asks the OS for the identity of two existing
+      files, which is the only way to catch hard links (different paths, same
+      inode).  It is tried only when the spellings differ, and any stat
+      failure simply means "not the same known file".
+    """
+    try:
+        real_a = os.path.normcase(str(Path(path_a).resolve()))
+        real_b = os.path.normcase(str(Path(path_b).resolve()))
+        if real_a == real_b:
+            return True
+    except (OSError, RuntimeError):
+        # Unresolvable spelling (e.g. a symlink loop): let samefile decide.
+        pass
+    try:
+        return os.path.samefile(path_a, path_b)
+    except (OSError, ValueError):
+        return False
+
+
 def _tail(proc, limit: int = 300) -> str:
     """Last ``limit`` characters of a finished process' output, as one line.
 
@@ -1044,6 +1071,11 @@ def _cannot_process(message: str) -> int:
     return 1
 
 
+_PDF_OVERWRITES_INPUT = (
+    "--pdf must not name the input document (same file or alias); "
+    "choose a different output path")
+
+
 def main(argv=None) -> int:
     ap = _parser()
     args = ap.parse_args(argv)
@@ -1081,6 +1113,13 @@ def main(argv=None) -> int:
     except InputError as exc:
         return _usage_error(str(exc))
 
+    # --pdf is an output path.  When it names the input file -- by the same
+    # spelling, a relative/absolute variant, different case, a symlink or a
+    # hard link -- converting and moving the PDF over it would destroy the
+    # source DOCX.  Refuse as a usage error before any conversion or write.
+    if args.pdf and _same_file_alias(args.path, args.pdf):
+        return _usage_error(_PDF_OVERWRITES_INPUT)
+
     # ---- preconditions, in the order the work happens: convert first, then
     # read the PDF back. The order is load-bearing, not cosmetic. Asking for
     # PyMuPDF first reported the *second* blocker on a machine that had
@@ -1117,6 +1156,10 @@ def main(argv=None) -> int:
         pdf_path = produced
         if args.pdf:
             target = Path(args.pdf)
+            # The target could have become an alias while soffice was running;
+            # check again immediately before the first user-visible write.
+            if _same_file_alias(args.path, args.pdf):
+                return _usage_error(_PDF_OVERWRITES_INPUT)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(produced, target)
             pdf_path = str(target)

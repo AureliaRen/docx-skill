@@ -27,6 +27,7 @@ Subcommands:
 Examples:
   docx_numbering.py list in.docx
   docx_numbering.py define in.docx --text "[%1]" --fmt decimal -o out.docx
+  docx_numbering.py define in.docx --font "Times New Roman" -o out.docx
   docx_numbering.py apply in.docx --index 155:171 --num-id 1 -o out.docx
   docx_numbering.py apply in.docx --style 正文 --num-id 1
   docx_numbering.py restart in.docx --index 7 --num-id 1 -o out.docx
@@ -55,6 +56,12 @@ VALID_FMT = {
     "chicago", "ideographDigital", "japaneseCounting", "chineseCounting",
     "chineseLegalSimplified", "none", "bullet",
 }
+
+# CT_Lvl is an xsd:sequence; rPr must come after pPr (ECMA-376 wml.xsd).
+LVL_CHILD_ORDER = (
+    "start", "numFmt", "lvlRestart", "pStyle", "isLgl", "suff", "lvlText",
+    "lvlPicBulletId", "legacy", "lvlJc", "pPr", "rPr",
+)
 
 
 # ---- part access ------------------------------------------------------------
@@ -98,7 +105,15 @@ def _new_nsid() -> str:
 # ---- paragraphs -------------------------------------------------------------
 
 def iter_paragraphs(doc):
-    """Body paragraphs plus those inside tables, in document order."""
+    """Yield paragraphs in ``--index`` order: body first, then table cells.
+
+    This is *not* XML document order.  Every body paragraph comes first
+    (``doc.paragraphs``), then every table-cell paragraph in table traversal
+    order (``doc.tables`` -> rows -> cells -> paragraphs).  ``--index``
+    counts this sequence, so indices include both body and table paragraphs:
+    for body A, then a table paragraph T, then body B, the index order is
+    A, B, T.
+    """
     for p in doc.paragraphs:
         yield p
     for table in doc.tables:
@@ -106,6 +121,40 @@ def iter_paragraphs(doc):
             for cell in row.cells:
                 for p in cell.paragraphs:
                     yield p
+
+
+def _table_paragraph_count(doc) -> int:
+    """Count the paragraphs ``iter_paragraphs`` yields from tables."""
+    return sum(1 for table in doc.tables
+               for row in table.rows
+               for cell in row.cells
+               for _ in cell.paragraphs)
+
+
+def _warn_index_baseline(doc, args) -> None:
+    """Warn when --index meets a document whose tables shift the basis.
+
+    ``docx_numbering`` resolves --index against ``iter_paragraphs`` (all body
+    paragraphs, then table-cell paragraphs), while ``docx_crossref`` resolves
+    its --index against ``doc.paragraphs`` (body only).  The numbering index
+    semantics are intentionally unchanged; this notice exists so a caller
+    moving an index between the two tools is not silently off by the number of
+    table paragraphs.  Documents without tables get no extra stderr output.
+    """
+    if getattr(args, "cmd", None) not in ("apply", "detach", "restart"):
+        return
+    if not getattr(args, "index", None) or not doc.tables:
+        return
+    body = len(doc.paragraphs)
+    table = _table_paragraph_count(doc)
+    total = body + table
+    print(
+        f"warning: --index is based on iter_paragraphs "
+        f"(body + table paragraphs), total {total} = body {body} + "
+        f"table {table}; docx_crossref counts only body paragraphs ({body}). "
+        "Indices may be misaligned between the two tools.",
+        file=sys.stderr,
+    )
 
 
 def parse_selection(spec: str) -> tuple[int, int]:
@@ -283,6 +332,23 @@ def cmd_define(doc, args) -> dict:
     if len(pPr):
         lvl.append(pPr)
 
+    # Numbering-level run properties: always present, after pPr.  With no
+    # explicit font this mirrors Word's reference output
+    # (<w:rPr><w:rFonts w:hint="default"/></w:rPr>).  --font sets all four
+    # font slots; --east-asia-font overrides only eastAsia.
+    font = getattr(args, "font", None) or None
+    east_asia_font = getattr(args, "east_asia_font", None) or None
+    rFonts = OxmlElement("w:rFonts")
+    rFonts.set(qn("w:hint"), "default")
+    if font:
+        for attr in ("ascii", "hAnsi", "eastAsia", "cs"):
+            rFonts.set(qn("w:" + attr), font)
+    if east_asia_font:
+        rFonts.set(qn("w:eastAsia"), east_asia_font)
+    rPr = OxmlElement("w:rPr")
+    rPr.append(rFonts)
+    lvl.append(rPr)
+
     abs_el.append(lvl)
 
     # CT_Numbering is xsd:sequence: every abstractNum precedes every num.
@@ -300,7 +366,10 @@ def cmd_define(doc, args) -> dict:
     root.append(num_el)
 
     return {"ok": True, "numId": nid, "abstractNumId": aid,
-            "lvlText": lvl_text, "numFmt": args.fmt}
+            "lvlText": lvl_text, "numFmt": args.fmt,
+            "rPr": True, "font": font, "east_asia_font": east_asia_font,
+            "rFonts": {k.split("}")[-1]: v
+                       for k, v in rFonts.attrib.items()}}
 
 
 def cmd_apply(doc, args) -> dict:
@@ -390,8 +459,12 @@ def main() -> int:
 
     def sel(p):
         p.add_argument("--index", action="append",
-                       help="body paragraph index or range, e.g. 155:171 "
-                            "(repeatable)")
+                       help="paragraph index or range into the document "
+                            "paragraphs, e.g. 155:171 (repeatable); all body "
+                            "paragraphs are counted first, then table-cell "
+                            "paragraphs in table traversal order (not XML "
+                            "document order); indices include both body and "
+                            "table paragraphs")
         p.add_argument("--style", help="every paragraph using this style name")
         p.add_argument("--match", help="every paragraph containing this text")
 
@@ -409,6 +482,13 @@ def main() -> int:
                    help="w:ind/@w:left in twips")
     p.add_argument("--hanging", type=int, default=0,
                    help="w:ind/@w:hanging in twips")
+    p.add_argument("--font", metavar="NAME", default=None,
+                   help="font name written to lvl/rPr/rFonts ascii, hAnsi, "
+                        "eastAsia and cs (default: only w:hint=default)")
+    p.add_argument("--east-asia-font", dest="east_asia_font", metavar="NAME",
+                   default=None,
+                   help="East Asian font only: sets w:rFonts/@w:eastAsia "
+                        "(overrides --font for eastAsia)")
 
     p = sub.add_parser("apply", help="attach numPr to paragraphs")
     common(p)
@@ -449,6 +529,7 @@ def main() -> int:
     except InputError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    _warn_index_baseline(doc, args)
     result = {
         "list": lambda: cmd_list(doc),
         "define": lambda: cmd_define(doc, args),

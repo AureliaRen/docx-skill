@@ -380,15 +380,20 @@ def drop_existing_toc(doc, *, adopt_unmarked: bool = False) -> dict:
     It is off by default because deleting a user's entries is unrecoverable.
 
     Returns ``{"entries": n, "titles": n, "adopted": n,
-    "anchor": <w:p element or None>}``.  ``anchor`` is the paragraph that
-    preceded the first removed line, so a rebuild lands where the old TOC was
-    instead of at the end of the document.
+    "anchor": <body block-level sibling or None>}``.  ``anchor`` is the
+    XML sibling that immediately preceded the first removed line in
+    ``<w:body>``, recorded *before* anything is removed.  It is a body
+    child element -- a ``w:tbl`` just as much as a ``w:p`` -- not "the
+    previous paragraph": a table may sit between the preceding paragraph and
+    the old TOC, and only the real sibling records that adjacency.  ``None``
+    means the old TOC was the first child of the body.  A rebuild inserts at
+    this recorded XML point, so it lands where the old TOC was instead of at
+    the end of the document or on the wrong side of a table.
     """
     dropped_entries = 0
     dropped_titles = 0
     adopted = 0
     anchor = None
-    previous = None
     removed_any = False
     for para in list(doc.paragraphs):
         ours_entry = is_our_toc_paragraph(para)
@@ -396,10 +401,14 @@ def drop_existing_toc(doc, *, adopt_unmarked: bool = False) -> dict:
         take_entry = ours_entry or (adopt_unmarked and is_toc_paragraph(para))
         take_title = ours_title
         if not (take_entry or take_title):
-            previous = para._p
             continue
+        element = para._p
         if not removed_any:
-            anchor = previous
+            # XML adjacency, taken from the body child itself before the whole
+            # old block disappears.  A paragraph-only cursor would look past a
+            # neighbouring ``w:tbl``, which is exactly how a rebuild used to
+            # jump from after the table to before it.
+            anchor = element.getprevious()
             removed_any = True
         if take_entry:
             dropped_entries += 1
@@ -407,7 +416,6 @@ def drop_existing_toc(doc, *, adopt_unmarked: bool = False) -> dict:
                 adopted += 1
         if take_title:
             dropped_titles += 1
-        element = para._p
         parent = element.getparent()
         if parent is not None:
             parent.remove(element)
@@ -615,6 +623,15 @@ def _add_entry_paragraph(doc, style_name, text, page_text, tab_pos_mm,
 def _body_insert_reference(doc, anchor, insert_at):
     """Element the new paragraphs must be inserted *before* (``None`` = append).
 
+    ``anchor`` is the raw body sibling returned by :func:`drop_existing_toc`
+    (the block-level XML child immediately before the old TOC before removal,
+    or ``None`` when the old TOC was the first body child).  After the old
+    paragraphs are gone, ``anchor.getnext()`` is the first surviving sibling
+    where the old TOC began.  Because ``anchor`` is the real XML neighbour,
+    a ``<w:tbl>`` between it and the old TOC no longer gets jumped over: the
+    rebuild lands back directly after that table.  Nothing here reconstructs
+    the position from ``doc.paragraphs``.
+
     ``insert_at`` has already been checked twice by the time this runs: once
     against the body the caller *named*, and again against the body that is
     left after the previous TOC was dropped (see
@@ -720,6 +737,16 @@ def build_static_toc(doc, *, levels=DEFAULT_LEVELS, pages=None, title=None,
     Returns ``{"entries", "levels", "styles", "tab_pos_mm", "tab_pos_source",
     "dropped_entries", "dropped_titles", "adopted", "section_index",
     "inserted_at"}``.
+
+    ``inserted_at`` is the 0-based index, in ``doc.paragraphs``, of the
+    first paragraph this call wrote (the title when one was requested,
+    otherwise the first entry), measured by element identity *after*
+    placement; it is ``None`` when nothing was written.  That is a
+    body-paragraph ordinal -- table-cell paragraphs and the block-level
+    ``w:tbl`` itself are not counted -- and it agrees with the XML position
+    because the paragraphs are put back at the old TOC's recorded block
+    sibling.  Replacing a TOC that sat after a table therefore reports the
+    same ordinal and really is in the same XML place.
     """
     wanted = _wanted_levels(levels)
 
