@@ -5,6 +5,21 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.13] - 2026-12-16
+
+### Fixed
+
+- **The P47 docs-sync gate test now succeeds in an installed copy without
+  `.github/`.** `test_readme_current_ci_gate_matches_ci_yml` reads
+  `.github/workflows/ci.yml`, which is intentionally excluded from both
+  installed skill directories. In an installed copy the test now skips with
+  the explicit reason `.github/workflows/ci.yml is not shipped in installed
+  copies`; repository and CI checkouts still parse the workflow and enforce
+  the same constants and README wording. This fixes the sole failure in the
+  v1.3.12 installed-copy self-test (4099 passed / 339 skipped / 1 failed on
+  both copies); the fixed installed self-test reads 4099 passed / 340 skipped
+  / 0 failed. No runtime script, shipped doc, or test count changes.
+
 ## [1.3.12] - 2026-12-15
 
 ### Added
@@ -1793,7 +1808,8 @@ closed and the sample data in the tests was replaced with neutral fixtures.
 - An existing `X.bak` is overwritten on the next in-place apply. The command
   says so on stdout; it does not rotate backups.
 
-[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.12...HEAD
+[Unreleased]: https://github.com/AureliaRen/docx-skill/compare/v1.3.13...HEAD
+[1.3.13]: https://github.com/AureliaRen/docx-skill/compare/v1.3.12...v1.3.13
 [1.3.12]: https://github.com/AureliaRen/docx-skill/compare/v1.3.11...v1.3.12
 [1.3.11]: https://github.com/AureliaRen/docx-skill/compare/v1.3.10...v1.3.11
 [1.3.10]: https://github.com/AureliaRen/docx-skill/compare/v1.3.9...v1.3.10
