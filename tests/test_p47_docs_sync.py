@@ -33,7 +33,7 @@ def test_readme_current_ci_gate_matches_ci_yml() -> None:
     assert passed and ratio, "ci.yml gate constants must remain machine-readable"
     min_passed = int(passed.group(1))
     numerator, denominator = int(ratio.group(1)), int(ratio.group(2))
-    assert (min_passed, numerator, denominator) == (2798, 1, 3)
+    assert (min_passed, numerator, denominator) == (3431, 1, 3)
     for rel in ("README.md", "README.zh-CN.md"):
         blocks = [b for b in re.split(r"\n\s*\n", _read(rel))
                   if "`ci.yml`" in b and "passed >=" in b and "skipped <=" in b]

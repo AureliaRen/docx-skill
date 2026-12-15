@@ -399,11 +399,22 @@ jobs:
           python - "$log" "$collect_log" <<'PY'
           import pathlib, re, sys
 
-          MIN_PASSED = 2798                        # monotone floor, measured on a clean clone
-                                                   # 2026-12-10 PR#17 four legs: ubuntu 2798/953
-                                                   # (both pythons), windows 2815/936 (both);
-                                                   # accounted == collected == 3751 on every leg.
-                                                   # The floor is the WEAKEST leg (ubuntu).
+          MIN_PASSED = 3431                        # monotone floor, measured on a clean clone
+                                                   # 2026-12-15 PR#18 four legs: ubuntu 3431/1004
+                                                   # (both pythons; accounted == collected == 4435),
+                                                   # windows 3451/988 (both; accounted == collected
+                                                   # == 4439). The floor is the WEAKEST leg (ubuntu).
+                                                   # +633 on the weakest leg = ubuntu collected
+                                                   # 3751 -> 4435 (+684) minus extra skips
+                                                   # 953 -> 1004 (+51). Windows moved +636 passed
+                                                   # = collected 3751 -> 4439 (+688) minus skips
+                                                   # 936 -> 988 (+52). Local tree moved to 4195
+                                                   # passed / 244 skipped / 4439 collected; that is
+                                                   # a separate run, never the source of the floor.
+                                                   # Previous floor 2798 (2026-12-10 PR#17):
+                                                   # ubuntu 2798/953 (both pythons), windows
+                                                   # 2815/936 (both); accounted == collected == 3751
+                                                   # on every leg.
                                                    # +96 on the weakest leg = 96 newly collected
                                                    # minus 0 that skip: every P43-P45 test is pure
                                                    # XML / spec construction and runs on a bare
