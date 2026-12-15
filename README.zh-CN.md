@@ -30,9 +30,9 @@
 
 上面那几个硬骨头不是唯一一类"最后一句话往往是『于是我打开 Word 点了一下』"的活儿。另有六项能力覆盖剩下的部分——五项修复，加一条导出通道：
 
-- **`fix_fonts`**——扛得住中英混排的字体统一。`w:rPr` 上有两条硬约束：每个子元素最多出现一次，且 `w:rFonts` 必须是第一个子元素。中文字体要绑到 `eastAsia` 槽，不是 `ascii`，否则 Word 会静默替换掉，不告诉你。
-- **`merge_docs`**——把一份文档接在另一份后面，动手检查结果之前值得先知道三条裁定：页面设置取 `base` 的，`src` 的 `sectPr` 被丢掉；`numbering` 按 `w:numId` 取并集；`styles` 按 `w:styleId` 取并集，`base` 已有的样式绝不覆盖。
-- **`fix_zoom`**——python-docx 会写出 `<w:zoom w:val="bestFit"/>`，没有 `w:percent`；严格 XSD 校验器直接拒收，Word 的缩放控件打开是一片空白。`docx_create` 已经自己打补丁了，所以这个 CLI 是给别处来的文档用的，一遍就改好。
+- **`fix_fonts`**——扛得住中英混排的字体统一。`w:rPr` 上有两条硬约束：每个子元素最多出现一次，且 `w:rFonts` 必须是第一个子元素。中文字体要绑到 `eastAsia` 槽，不是 `ascii`，否则 Word 会静默替换掉，不告诉你。run 遍历也覆盖超链接、修订插入、内容控件、简单域等包装层，同时把嵌套段落与文本框留给内层段落自己处理。
+- **`merge_docs`**——把一份文档接在另一份后面，动手检查结果之前值得先知道三条裁定：页面设置取 `base` 的，`src` 的 `sectPr` 被丢掉；`numbering` 按 `w:numId` 取并集；`styles` 按 `w:styleId` 取并集，`base` 已有的样式绝不覆盖。搬移内容的关系在写盘前先校验，支持的外部超链接用新 id 复制，不支持的关系直接拒绝且不动已有输出。
+- **`fix_zoom`**——python-docx 会写出 `<w:zoom w:val="bestFit"/>`，没有 `w:percent`；严格 XSD 校验器直接拒收，Word 的缩放控件打开是一片空白。`docx_create` 已经自己打补丁了，所以这个 CLI 是给别处来的文档用的。匹配改为命名空间感知的 XML 解析，认别名前缀、保留已有 `percent`，畸形输入单行报错且不写盘。
 - **`minidom_compat` + `_bootstrap`**——`defusedxml` 能加固 XML 解析，但多数随包解释器里没有它，于是每个脚本都死在 **import 阶段**。`minidom_compat` 提供 stdlib 兜底，`_bootstrap` 则是把 `sys.path`、这个兜底和 UTF-8 stdio 串起来的那一行。
 - **`encoding`**——Windows 下把 stdout/stderr 切到 UTF-8：默认控制台代码页会把中文输出揉成谁也读不了的字节。
 
@@ -253,28 +253,30 @@ python scripts/docx_create.py spec.json report.docx
 | 文件 | 作用 |
 |---|---|
 | `docx_create.py` | 按 JSON spec 生成 `.docx`（`page` / `styles` / `header` / `footer` / `blocks`） |
-| `docx_read.py` | 读回文档：`--text` / `--structure` / `--styles` / `--images DIR` / `--revisions` / `--blocks` / `--runs`（逐段落 run 清单）/ `--md` |
-| `docx_edit.py` | `replace` / `set-cell` / `insert` / `delete` / `style` / `normalize` / `toc` / `page-numbers` / `char-format` |
+| `docx_read.py` | 读回文档：`--text` / `--structure` / `--styles` / `--images DIR` / `--revisions` / `--blocks` / `--runs`（统一按可见 run 的 XML 顺序产出，含超链接/简单域/插入等包装层，排除删除内容与域指令）/ `--md` |
+| `docx_edit.py` | `replace` / `set-cell` / `insert` / `insert-many` / `delete` / `style` / `normalize` / `toc` / `page-numbers` / `char-format` / `meta` |
 | `docx_validate.py` | 包级健康检查，`ok:false` 时 exit 1 |
 | `docx_comments.py` | 批注 `list` / `add --target` / `delete --id`（**id 从 `0` 起**） |
 | `docx_revisions.py` | 修订 `list` / `accept-all` / `reject-all` / `accept` / `reject` |
 | `docx_common.py` | 共享段落遍历：`iter_all_paragraphs` / `iter_part_roots` / `replace_in_paragraph`；`--api` 打印导出面 |
-| `docx_template.py` | `extract` / `apply`（`-o` 需 node + docx-js，`--to` 打回现有文档，`--fix-formulas` 透传 mathify 的退出码）/ `fill`（`{{token}}`） |
+| `docx_template.py` | `extract` / `apply`（`-o` 需 node + docx-js，`--to` 打回现有文档，`--fix-formulas` 透传 mathify 的退出码；marker 拆分保留完整 run 格式并跳过非纯文本 run）/ `fill`（`{{token}}`） |
 | `docx_numbering.py` | 自动编号 `list` / `define` / `apply` / `detach` / `restart` |
-| `docx_crossref.py` | 交叉引用与题注 `caption` / `ref`（`--static` 把编号写成纯文本而非 REF 域）/ `bookmark` / `renumber` / `list` |
+| `docx_crossref.py` | 交叉引用与题注 `caption` / `ref`（`--static` 写纯文本；可重复字面 `--target` 或逗号 `--targets`；`--merge-contiguous` 只收无前导零的 ASCII 十进制整数）/ `bookmark` / `renumber` / `list` |
 | `docx_toc.py` | 静态目录 `build_static_toc` / `collect_outline` / `drop_existing_toc` |
 | `docx_section.py` | 分节 `list` / `break` / `pagenum` / `pagenums` / `header` / `footer` / `cols` |
-| `docx_mathify.py` | 批量把线性公式换成 OMML（`--report` / `--tex` / `--dry-run` / `--no-merged-script-fix`）；`--dry-run` 与 `-o` 同传是 exit `2` |
+| `docx_mathify.py` | 批量把线性公式换成 OMML（`--report` / `--tex` / `--number-align` / `--dry-run` / `--no-merged-script-fix`）；编号需空白分隔且余下为完整公式，对齐编号可解析前向引用，输出/报告/TeX/备份路径冲突 exit `2` 零写盘 |
 | `insert_formula.py` | 解包目录插单条 LaTeX 公式（`--after` / `--before` / `--display` / `--dump`） |
-| `table_width.py` | 表宽 `report` / `set --widths` / `sync` / `auto --content-width` / `check --page-width`（溢出检查，`--json`） |
-| `fix_fonts.py` | 字体统一：样式层 + run 层 + 手动放大标题（`--heading-threshold`） |
-| `fix_zoom.py` | 给 `<w:zoom>` 补 schema 强制的 `w:percent`（`--percent`） |
-| `merge_docs.py` | 合并两份 docx（样式/编号/图片关系/sectPr，`base src out`） |
-| `docx_preview.py` | 渲染并自检版面：`--pdf` / `--pages DIR`（每页 PNG，`--dpi`）/ `--lint`（填充率、半空页与空白页、超宽图、跨页表、孤字末行）/ `--gaps`（页尾留白毫米数，`--max-tail-gap` / `--skip-last-page-gap` / `--no-header-band`）/ `--json` |
+| `table_width.py` | 表宽 `report` / `set --widths` / `sync`（按 gridSpan 展开并跨行校验正整数 dxa，坏表跳过、全跳过 exit `1`）/ `auto --content-width` / `check --page-width`（溢出检查，`--json`） |
+| `fix_fonts.py` | 字体统一：样式层 + run 层（含超链接/控件/域等包装 run，跳过嵌套段落与文本框）+ 手动放大标题（`--heading-threshold`） |
+| `fix_zoom.py` | 用命名空间感知的 XML 解析补 `<w:zoom>` 缺失的 `w:percent`；已有值不动，畸形文件原样报错（`--percent`） |
+| `merge_docs.py` | 合并两份 docx（样式/编号/媒体；安全复制被引用的外部超链接关系，不支持或悬空的关系在写盘前拒绝，`base src out`） |
+| `docx_preview.py` | 渲染并自检版面：`--pdf`（指向输入文件或任何别名时在转换前与移动前都拒绝）/ `--pages DIR`（每页 PNG，`--dpi`）/ `--lint`（填充率、半空页与空白页、超宽图、跨页表、孤字末行）/ `--gaps`（页尾留白毫米数，`--max-tail-gap` / `--skip-last-page-gap` / `--no-header-band`）/ `--json` |
 | `docx_footer.py` | 只读页脚体检，stdout 出 JSON：`check` / `--section` —— 页脚形状、文本框宽度、页码到底放不放得下 |
 | `pdf_scrub.py` | 洗掉导出 PDF 上的出处（Info 键、XMP 包、时间戳）：`--check` 只报不写（配 `--json`）、`-o` 写到别处、裸跑原地清洗。`--check` 的 exit `3` 表示指纹还在。**不被任何其它文件调用**，见 [清洗导出的 PDF](SKILL.zh-CN.md#清洗导出的-pdf) |
 
-第 30 个文件不是 `.py`：`pdf_export.ps1` 是 PowerShell 导出通道——Word COM、`ExportAsFixedFormat(17)`、以 `ReadOnly` 打开（`-DocxPath` / `-PdfPath`）。详见 [导出 PDF](SKILL.zh-CN.md#pdf-导出附加能力)。
+P47 还给编辑链路加固：`docx_edit replace` 对原文 run 快照一次非重叠跨 run 扫描，返回原文出现次数；`insert-many` 在写入前逐码点校验 XML 1.0 合法字符（非法即 exit `2` 零写盘），批插意外失败会回滚；静态 `docx_template` marker 拆 run 保留完整格式；段落 `bottom_border: false` 现在会显式压掉继承底边；交叉引用 spec 拒绝非布尔真值，`--merge-contiguous` 只接受无前导零的 ASCII 十进制整数；动态目录删旧目录前取真实 body 块级邻接锚点并原位插回；组合数学重音包住完整原子。
+
+第 30 个文件不是 `.py`：`pdf_export.ps1` 是 PowerShell 导出通道——Word COM、`ExportAsFixedFormat(17)`、默认以 `ReadOnly` 打开（`-DocxPath` / `-PdfPath`）；`-UpdateFields` 以可写方式打开、更新正文与其它 story 的域并原地保存原 `.docx` 后再导出。详见 [导出 PDF](SKILL.zh-CN.md#pdf-导出附加能力)。
 
 **库与自述模块（7 个）**——按裸模块名 import；前六个带一行 `__main__` 自述，`fix_phasor_dot` 跑的是自检。`_bootstrap.py` 是唯一的纯库，单独列在最后。
 
@@ -338,9 +340,9 @@ python -X utf8 -m pytest tests -q
 | GitHub Actions，ubuntu-latest（py3.10 与 py3.12 同值），2026-11-25 在 PR #6 上实测，早于本轮 68 条新用例 | **2233 passed / 545 skipped / 0 failed**（collected 2778） |
 | GitHub Actions，windows-latest（py3.10 与 py3.12 同值），同一次跑 | **2236 passed / 542 skipped / 0 failed**（collected 2778） |
 
-开发机那一行与两条 runner 行**不是同一次跑**：runner 那两行是上表标注日期下的历史读数，开发机那行每轮都在动，两者相减没有意义。差别确实来自那一批「需要 `latex2mathml` **加** `MML2OMML.XSL`」以及「要读 `_smoke/` 基线」的用例，但只有同一次运行的两个数才谈得上条数。任何一行都不是拿来改常数追平的——`ci.yml` 的门禁是 `passed >= 2233`（取两条 runner 腿里低的那个）与 `skipped <= collected / 4`。门禁数是实测量，只有新用例真的在 runner 上**跑起来**才会抬；在 runner 上 skip 的用例不改变它。
+开发机那一行与两条 runner 行**不是同一次跑**：runner 那两行是上表标注日期下的历史读数，开发机那行每轮都在动，两者相减没有意义。差别确实来自那一批「需要 `latex2mathml` **加** `MML2OMML.XSL`」以及「要读 `_smoke/` 基线」的用例，但只有同一次运行的两个数才谈得上条数。任何一行都不是拿来改常数追平的——`ci.yml` 的门禁是 `passed >= 2798`（取两条 runner 腿里低的那个）与 `skipped <= collected / 3`。门禁数是实测量，只有新用例真的在 runner 上**跑起来**才会抬；在 runner 上 skip 的用例不改变它。
 
-`tests/` 里是 111 个 `test_*.py` 模块加两个共享助手 `_helpers.py` 与 `_omml.py`。`pypdfium2` 用于导出 PDF 后断言文本层，`pytest` 是测试运行器，两者都不是运行期依赖。没有 Word 的机器上，涉及 COM 的用例同样自动 skip。
+`tests/` 里是 132 个 `test_*.py` 模块加两个共享助手 `_helpers.py` 与 `_omml.py`（共 134 个 `.py` 文件）。`python -X utf8 -m pytest --collect-only -q` 当前在这棵工作树收集到 4439 条测试。`pypdfium2` 用于导出 PDF 后断言文本层，`pytest` 是测试运行器，两者都不是运行期依赖。没有 Word 的机器上，涉及 COM 的用例同样自动 skip。
 
 ## 授权
 

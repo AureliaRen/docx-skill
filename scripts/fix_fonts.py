@@ -173,6 +173,27 @@ def _para_is_heading(p) -> bool:
     return val.startswith("heading") or val == "title"
 
 
+def _owned_runs(p):
+    """产出归属于段落 ``p`` 的全部 ``w:r``：按「最近的 ``w:p`` 归属」判定。
+
+    旧写法 ``p.findall(w:r)`` 只拿直接子 run，``w:hyperlink`` / ``w:ins`` /
+    ``w:smartTag`` / ``w:sdt`` / ``w:fldSimple`` 等包装层里的 run 静默漏改、
+    也不计数。这里改用后代遍历，包装层不再是边界。
+
+    嵌套段落（典型是文本框 ``w:txbxContent`` 里的 ``w:p``）的 run 也是外层
+    段落后代，但归内层段落管：祖先链上先碰到 ``w:p`` 或 ``w:txbxContent``
+    就说明不归 ``p``。每个 run 只由它最近的段落处理一次，不双计。
+    """
+    for r in p.iter(q("r")):
+        anc = r.getparent()
+        while anc is not None and anc is not p:
+            if anc.tag == q("p") or anc.tag == q("txbxContent"):
+                break
+            anc = anc.getparent()
+        if anc is p:
+            yield r
+
+
 def _apply_run_layers(root, threshold_half_pt: int,
                       counts: dict[str, int]) -> None:
     """对**一个部件**的根元素跑公式层 + run 层（v2）+ 手动大标题（v3）。
@@ -235,12 +256,12 @@ def _apply_run_layers(root, threshold_half_pt: int,
             fix_math_run(mr)
             counts["math_runs"] += 1
 
-    # ---- run 层（v2）+ 手动大标题（v3）----
+    # ---- run 层（v2）+ 手动大标题（v3）：段内所有后代 w:r，含包装层内 run ----
     for p in root.iter(q("p")):
         head = _para_is_heading(p)
         ppr = p.find(q("pPr"))
         has_style = ppr is not None and ppr.find(q("pStyle")) is not None
-        for r in p.findall(q("r")):
+        for r in _owned_runs(p):
             rpr = r.find(q("rPr"))
             if rpr is None:
                 rpr = etree.Element(q("rPr"))

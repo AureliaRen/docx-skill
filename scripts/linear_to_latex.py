@@ -504,36 +504,119 @@ SP = "\x01"
 
 
 def _escape_unicode(s: str) -> str:
-    for comb, cmd in COMBINING.items():
-        s = re.sub(r"(\\[A-Za-z]+|[A-Za-z0-9\)\]}])" + re.escape(comb),
-                   lambda m, c=cmd: "\\" + c + "{" + m.group(1) + "}", s)
-    # 连续上下标先合并成 run（`⁻⁷` → `^{-7}`），再逐字符处理余下的单个字符。
-    # 不合并的话 `10⁻⁷` 会拆成 `10^{-}^{7}`（非法 LaTeX），见 _SUPER_RUN_RE 处的说明。
+    # 连续上下标先合并成 run（⁻⁷ → ^{-7}），再逐字符处理余下的单个字符。
+    # 不合并的话 10⁻⁷ 会拆成 10^{-}^{7}（非法 LaTeX），见 _SUPER_RUN_RE 处的说明。
     s = _SUPER_RUN_RE.sub(
         lambda m: "^{" + "".join(_SUPER[c] for c in m.group(0)) + "}", s)
     s = _SUB_RUN_RE.sub(
         lambda m: "_{" + "".join(_SUB[c] for c in m.group(0)) + "}", s)
-    out = []
-    for ch in s:
-        if ch in _SUPER:
-            out.append("^{" + _SUPER[ch] + "}")     # 字面上标 ² → ^{2}
-        elif ch in _SUB:
-            out.append("_{" + _SUB[ch] + "}")       # 字面下标 ₁ → _{1}
-        elif ch in GREEK:
-            out.append(GREEK[ch] + SP)
+
+    # --- Unicode → 命令（token 栈） -------------------------------------
+    # 组合标记（U+20D7 矢量箭头、U+0307 点、U+0302 帽 …）不是独立字符：
+    # 它修饰的是**前面那个完整的数学原子**。旧实现用只认 ASCII 的正则事后替换，
+    # 裸希腊字母（ω/Δ/α）匹配不上，随后 continue 又把它当成「已处理」丢掉。
+    # 这里改成在翻译的同时维护 token：
+    #   * 字母/数字/命令/语法分组各自是 token，括号/方括号/花括号成对时合成一个
+    #     完整的 group token（[v]、(a+b)），所以 [v]⃗ 包的是整组；
+    #   * 命令紧跟花括号参数、底数紧跟上下标时并回同一个原子（\omega_{0}、
+    #     x^{2}），组合标记永远只包它前面那个完整原子；
+    #   * 遇组合标记就弹出栈顶原子并按 COMBINING 映射包成 \vec{…}/\dot{…} 等；
+    #     没有可附着的原子（孤立组合符、或 COMBINING 表外的组合字符）一律原样
+    #     保留在输出里，绝不静默吞掉。
+    tokens: list[tuple[str, str]] = []       # (kind, text)，kind ∈ atom/scriptop/open/raw
+    open_stack: list[tuple[str, int]] = []   # (开括号, 它在 tokens 里的下标)
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    closers = {v: k for k, v in pairs.items()}
+
+    def _push_atom(text: str, absorb_script: bool = True) -> None:
+        tokens.append(("atom", text))
+        # 不带花括号的上下标 x^2：底数、^/_、指数并成一个原子（文本不变）
+        if (absorb_script and len(tokens) >= 3
+                and tokens[-2][0] == "scriptop" and tokens[-3][0] == "atom"):
+            rhs = tokens.pop()[1]
+            op = tokens.pop()[1]
+            base = tokens.pop()[1]
+            tokens.append(("atom", base + op + rhs))
+
+    i, n = 0, len(s)
+    while i < n:
+        ch = s[i]
+        if ch in COMBINING:
+            if tokens and tokens[-1][0] == "atom":
+                base = tokens.pop()[1]
+                # 命令后的 SP 只是分词哨兵；放进花括号里会变成多余空格。
+                if base.endswith(SP):
+                    base = base[:-1]
+                tokens.append(("atom", "\\" + COMBINING[ch] + "{" + base + "}"))
+            else:
+                tokens.append(("raw", ch))    # 无可附着原子：原样保留
+            i += 1
+            continue
+        if ch == "\x00":                      # \text{} / \mathrm{} 占位符：整块一个原子
+            j = s.find("\x00", i + 1)
+            if j > i:
+                tokens.append(("atom", s[i:j + 1]))
+                i = j + 1
+                continue
+        if ch == "\\":
+            m = re.match(r"\\[A-Za-z]+", s[i:])
+            if m:
+                _push_atom(m.group(0), absorb_script=False)
+                i += m.end()
+                continue
+            tokens.append(("raw", ch))
+            i += 1
+            continue
+        if ch in pairs:
+            tokens.append(("open", ch))
+            open_stack.append((ch, len(tokens) - 1))
+            i += 1
+            continue
+        if ch in closers and open_stack and open_stack[-1][0] == closers[ch]:
+            open_ch, start = open_stack.pop()
+            text = "".join(t for _, t in tokens[start:]) + ch
+            del tokens[start:]
+            tokens.append(("atom", text))
+            if open_ch == "{":
+                # \frac{a}{b} / \sqrt{x}：命令后面的花括号参数属于同一原子
+                if (len(tokens) >= 2 and tokens[-2][0] == "atom"
+                        and len(tokens[-2][1]) > 1
+                        and tokens[-2][1][0] == "\\"
+                        and tokens[-2][1][1].isascii()
+                        and tokens[-2][1][1].isalpha()):
+                    grp = tokens.pop()[1]
+                    cmd = tokens.pop()[1]
+                    tokens.append(("atom", cmd + grp))
+                # x^{2} / \omega_{0}：底数 + ^/_ + 花括号脚本并回同一原子
+                elif (len(tokens) >= 3 and tokens[-2][0] == "scriptop"
+                      and tokens[-3][0] == "atom"):
+                    grp = tokens.pop()[1]
+                    op = tokens.pop()[1]
+                    base = tokens.pop()[1]
+                    tokens.append(("atom", base + op + grp))
+            i += 1
+            continue
+        if ch in "^_":
+            tokens.append(("scriptop", ch))
+            i += 1
+            continue
+        if ch in GREEK:
+            _push_atom(GREEK[ch] + SP)
         elif ch in VULGAR_FRAC:
-            # 结构性输出：`\frac{n}{d}` 的花括号自带边界，不能再补 SP 哨兵
+            # 结构性输出：\frac{n}{d} 的花括号自带边界，不能再补 SP 哨兵
             # （补了会在分母闭合后多出一个空格，落进下一个 token）。
             num, den = VULGAR_FRAC[ch]
-            out.append(r"\frac{" + str(num) + "}{" + str(den) + "}")
+            _push_atom(r"\frac{" + str(num) + "}{" + str(den) + "}")
         elif ch in SYMBOL:
             rep = SYMBOL[ch]
-            out.append(rep + (SP if _LETTER_CMD.match(rep) else ""))
-        elif ch in COMBINING:
-            continue                      # 已处理
+            _push_atom(rep + (SP if _LETTER_CMD.match(rep) else ""))
+        elif ch.isalnum():
+            # 普通拉丁字母 / 数字各自一个原子：AB⃗ 仍沿用旧口径 A\vec{B}
+            _push_atom(ch)
         else:
-            out.append(ch)
-    s = "".join(out)
+            tokens.append(("raw", ch))
+        i += 1
+    s = "".join(t for _, t in tokens)
     # 命令与上下标之间不能有空格：\omega_{0L}
     s = re.sub(r"(\\[A-Za-z]+)" + SP + r"(?=[_^])", r"\1", s)
     return re.sub(re.escape(SP) + r"{2,}", SP, s)
@@ -634,7 +717,12 @@ _CHEM_FORMULA_RE = re.compile(
 # （旧实现把 `×` 当普通 atom，得到 \frac{\frac{1}{2\times 1}}{2}）。
 # `×`/`·`/`⋅` 在 _fracify 之前已被 _escape_unicode 改写成命令（\times 等），
 # 所以这两个命令名也必须在分词时被当成 op，否则修不到实际代码路径。
-_OP_SPLIT = set("+=<>±∓,;|/÷×·⋅*")
+# 加减号也是运算符，但分二元/一元两种角色（见 _bind_unary_signs）：
+#   * 二元 + / - 与乘号同级，是操作数边界：y=a-b/c → y=a-\frac{b}{c}；
+#   * 一元负号（串首、或紧跟另一个运算符）只附着在紧跟其后的因子上：
+#     -b/c → \frac{-b}{c}，a/(-b) → \frac{a}{-b}，-(a+b)/c 的分子是 -(a+b)。
+# U+2212 在 _escape_unicode 已规范成 ASCII '-'；这里也收它，方便直接调用分词层。
+_OP_SPLIT = set("+-=<>±∓,;|/÷×·⋅*\u2212")
 _OP_CMD_NAMES = {"\\times", "\\cdot", "\\ast", "\\div"}   # 乘除法的命令形态
 # 双字符间距命令的第二字符：`\,` `\;` `\:` `\!` `\ `。它们不携带字母，
 # `_CMD_RE` 认不出，必须在 `_split_atoms` 里单独收成一个 space token。
@@ -726,6 +814,35 @@ def _split_atoms(s: str) -> list[tuple[str, str]]:
             else:
                 out.append(("atom", ch))
                 i += 1
+    return _bind_unary_signs(out)
+
+
+def _bind_unary_signs(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    r"""把一元 \+/- 附着到紧跟其后的原子上，二元 +/- 保留为 op。
+
+    一元的位置：前面没有非空白 token（串首），或前一个非空白 token 是 op
+    （如 =、+、-、*、, 之后）。此时若下一个非空白 token 是 atom，就把符号
+    并进它的文本：-b/c → atom("-b"), op("/"), atom("c")；跟随其后的空格保留，
+    但不影响 _fracify 的邻接判断。后面没有 atom 时按普通 op 留原样。
+    """
+    out: list[tuple[str, str]] = []
+    for idx, (kind, text) in enumerate(tokens):
+        if kind == "op" and text in ("+", "-", "\u2212"):
+            prev = None
+            for t in reversed(out):
+                if t[0] != "space":
+                    prev = t
+                    break
+            unary = prev is None or prev[0] == "op"
+            if unary:
+                j = idx + 1
+                while j < len(tokens) and tokens[j][0] == "space":
+                    j += 1
+                if j < len(tokens) and tokens[j][0] == "atom":
+                    sign = "-" if text in ("-", "\u2212") else "+"
+                    tokens[j] = ("atom", sign + tokens[j][1])
+                    continue
+        out.append((kind, text))
     return out
 
 

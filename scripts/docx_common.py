@@ -64,65 +64,60 @@ def iter_part_roots(doc):
 def replace_in_paragraph(para, old: str, new: str) -> int:
     """Replace `old` with `new` in a paragraph, preserving run formatting.
 
-    Strategy: first replace occurrences fully contained in a single run
-    (formatting fully preserved). Then handle needles that span runs; those runs
-    are collapsed and the replacement inherits the formatting of the run where
-    the match starts.
+    Every occurrence is located once in a snapshot of the run texts taken
+    before anything is edited. Occurrences are non-overlapping and scanned
+    left to right, the same rule as ``str.replace``. Edits are then written
+    right to left inside each run, so a replacement never shifts the offsets
+    still to be edited and never creates a fresh match of its own.
 
-    Returns the number of replacements made.
+    An occurrence wholly inside one run is rewritten in place, keeping that
+    run's formatting. An occurrence spanning runs is collapsed: `new` goes
+    into the run where the match starts (inheriting its formatting) and the
+    matched slice is removed from every other run it touches.
 
-    The total is budgeted from the occurrence count in the *original* text. That
-    matters when `new` contains `old` ("cat" -> "catcat", or a template token
-    whose value is the token itself): rewriting creates fresh matches, so any
-    loop driven by "does the needle still appear?" never terminates. Budgeting
-    up front makes the operation finite and idempotent in intent.
+    Returns the number of replacements made, which is the occurrence count in
+    the original text. Budgeting from the snapshot makes the operation finite
+    when `new` contains `old` ("cat" -> "catcat"), and `old == new` still
+    reports every occurrence it covered.
     """
     if not old or old not in para.text:
         return 0
 
-    original_count = para.text.count(old)
+    runs = para.runs
+    texts = [run.text for run in runs]
+    full = "".join(texts)
+
+    # edits[i] holds (start, end, replacement) in run i's original text.
+    edits: list[list[tuple[int, int, str]]] = [[] for _ in runs]
     count = 0
-
-    # Pass 1: replacements fully inside a single run.
-    for run in para.runs:
-        if old in run.text:
-            hits = run.text.count(old)
-            run.text = run.text.replace(old, new)
-            count += hits
-
-    # Pass 2: occurrences split across run boundaries.
-    budget = original_count - count
-    while budget > 0:
-        budget -= 1
-        runs = para.runs
-        full = "".join(r.text for r in runs)
-        start = full.find(old)
+    pos = 0
+    while True:
+        start = full.find(old, pos)
         if start < 0:
             break
         end = start + len(old)
-        # If this match sits wholly inside one run, Pass 1 would have taken it.
-        # Skip ahead rather than re-collapsing the same text forever.
-        pos = 0
-        spans = []
-        for i, r in enumerate(runs):
-            r_start, r_end = pos, pos + len(r.text)
-            if r_end > start and r_start < end:
-                spans.append((i, max(start, r_start) - r_start,
-                              min(end, r_end) - r_start))
-            pos = r_end
-        single = len(spans) == 1
-        if single:
-            # Should not happen after Pass 1, but guard against a rewrite loop.
-            break
+        pos = end  # advance past this hit: matches never overlap
+
+        # Attribute this original hit to the original run slices it covers.
+        run_start = 0
         first = True
-        for i, cs, ce in spans:
-            t = runs[i].text
-            if first:
-                runs[i].text = t[:cs] + new + t[ce:]
+        for i, text in enumerate(texts):
+            run_end = run_start + len(text)
+            if run_end > start and run_start < end:
+                cs = max(start, run_start) - run_start
+                ce = min(end, run_end) - run_start
+                edits[i].append((cs, ce, new if first else ""))
                 first = False
-            else:
-                runs[i].text = t[:cs] + t[ce:]
+            run_start = run_end
         count += 1
+
+    # Apply each run's edits from right to left so offsets stay valid.
+    for run, text, run_edits in zip(runs, texts, edits):
+        if not run_edits:
+            continue
+        for cs, ce, replacement in reversed(run_edits):
+            text = text[:cs] + replacement + text[ce:]
+        run.text = text
 
     return count
 

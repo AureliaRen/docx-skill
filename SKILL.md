@@ -170,6 +170,7 @@ anything is written. The refused shapes, each one exercised by the test suite:
 | Set a table cell | `python scripts/docx_edit.py set-cell in.docx --table 0 --row 1 --col 2 --text X -o out.docx` |
 | Set a cell, dropping all its formatting | `python scripts/docx_edit.py set-cell in.docx --table 0 --row 1 --col 2 --text X --replace-cell -o out.docx` |
 | Insert a paragraph | `python scripts/docx_edit.py insert in.docx --index 3 --text "..." -o out.docx` |
+| Insert several paragraphs in one call | `python scripts/docx_edit.py insert-many in.docx --index 3 --texts '["A", "B"]' -o out.docx` |
 | Delete a paragraph | `python scripts/docx_edit.py delete in.docx --index 3 -o out.docx` |
 | Apply a paragraph style | `python scripts/docx_edit.py style in.docx --index 0 --style "Heading 1" -o out.docx` |
 | Merge adjacent identical runs | `python scripts/docx_edit.py normalize in.docx -o out.docx` |
@@ -192,7 +193,7 @@ anything is written. The refused shapes, each one exercised by the test suite:
 `table_width.py check` annotates the page-width source in human output:
 `(from document sectPr)` when auto-detected from `<w:sectPr>`, or
 `(from --page-width)` when passed explicitly. `--page-width` is optional;
-omitting it tries auto-detection (`table_width.py:499–504`).
+omitting it tries auto-detection (`_print_check`, `scripts/table_width.py:703-713`).
 | Batch linear formulas → Office Math | `python scripts/docx_mathify.py in.docx -o out.docx --report conv.md` |
 | Insert one LaTeX formula | `python scripts/insert_formula.py unpacked/ "\frac{-b}{2a}" --display` |
 | Inspect numbering definitions | `python scripts/docx_numbering.py list in.docx` |
@@ -202,6 +203,8 @@ omitting it tries auto-detection (`table_width.py:499–504`).
 | Strip numbering | `python scripts/docx_numbering.py detach in.docx --index 3:9` |
 | Make a numbered caption | `python scripts/docx_crossref.py caption in.docx --index 42 --label 图 --text "架构"` |
 | Insert a cross-reference | `python scripts/docx_crossref.py ref in.docx --index 70 --target 图_1 --prefix "如图" --suffix 所示` |
+| Insert several cross-references at once | `python scripts/docx_crossref.py ref in.docx --index 70 --targets fig_1,tab_2 --prefix "见" --suffix "。" -o out.docx` |
+| Merge contiguous numeric references | `python scripts/docx_crossref.py ref in.docx --index 12 --static --targets ref_8,ref_9,ref_10 --merge-contiguous -o out.docx` |
 | Put a bookmark on a paragraph | `python scripts/docx_crossref.py bookmark in.docx --index 12 --name 图_1 -o out.docx` |
 | Refresh all field results | `python scripts/docx_crossref.py renumber in.docx -o out.docx` |
 | List bookmarks / fields | `python scripts/docx_crossref.py list in.docx` |
@@ -211,7 +214,7 @@ omitting it tries auto-detection (`table_width.py:499–504`).
 | Unify fonts (CJK body / Latin Times New Roman) | `python scripts/fix_fonts.py in.docx [more.docx ...]` |
 | Merge two documents | `python scripts/merge_docs.py base.docx src.docx out.docx` |
 | Add the missing `w:percent` to `<w:zoom>` | `python scripts/fix_zoom.py in.docx [-o out.docx] [--percent 120]` |
-| Export to PDF with the text layer intact | `pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf]` |
+| Export to PDF with the text layer intact | `pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf] [-UpdateFields]` |
 | Render + lint the layout (PDF, page PNGs, page-fill report) | `python scripts/docx_preview.py in.docx --pdf out.pdf --pages png/ --lint --json` |
 | Check / strip the provenance an exported PDF carries | `python scripts/pdf_scrub.py out.pdf --check` (exit 3 if dirty), then `python scripts/pdf_scrub.py out.pdf -o clean.pdf` |
 
@@ -240,7 +243,7 @@ two extra keys, `changed` and `already_present`, so a script can tell "added" fr
 | `docx_edit delete` / `style` | body paragraphs | exit `2`, message names the legal range |
 | `docx_edit toc` | body paragraphs | exit `2`, message names the legal range |
 | `docx_crossref` | body paragraphs | exit `2`, message names the legal range |
-| `docx_numbering` | body **and table** paragraphs, in document order; `lo:hi` is half-open and `--index` is repeatable | exit `1`, "selection matched no paragraphs" |
+| `docx_numbering` | body **and table** paragraphs: all body paragraphs are counted first, then table-cell paragraphs in table traversal order (not XML document order); indices include both; `lo:hi` is half-open and `--index` is repeatable | exit `1`, "selection matched no paragraphs" |
 | `docx_toc --insert-at` | body paragraphs | exit `2`, message names the legal range |
 
 Every one of those refusals is decided **before the document is touched**: no
@@ -251,6 +254,18 @@ value you passed, and the range that would have worked
 A negative index is refused on the same footing rather than read through Python's
 negative indexing: `-1` is not "the last paragraph" in any durable sense — add or
 delete one paragraph and the same argument means a different one.
+
+**With a table in the document, `docx_numbering` and `docx_crossref` count
+different paragraphs.** `docx_crossref caption` / `ref` / `bookmark` resolve
+`--index` against `doc.paragraphs` (body paragraphs only), while
+`docx_numbering`'s `apply` / `detach` / `restart` resolve it against body
+**and** table paragraphs (`iter_paragraphs`); the same number can therefore
+name different paragraphs. When the document has tables and
+`docx_numbering apply` / `detach` / `restart` is given `--index`, it prints
+one `warning:` line to stderr giving `total = body + table` and the body-only
+count `docx_crossref` uses; the JSON and exit code do not change. The
+`--index` help of `docx_crossref caption` / `ref` / `bookmark` states body
+only.
 
 `docx_toc`'s `inserted_at` in its report is a different thing: it is where the
 TOC was actually written, measured after insertion, not an input.
@@ -318,6 +333,16 @@ file to the caller as finished, so `apply` now returns exactly what mathify
 returned: `1` and `2` unchanged, and `3` as `3`. Only `0` collapses back to `0`.
 `--no-fix-formulas` never calls mathify, so it behaves as before.
 
+**The marker channel keeps a run's full formatting when it splits it.** Each
+fragment receives a deep copy of the original `w:rPr` (fonts, bold/italic, size,
+colour, language, and so on); marker fragments remove any old `w:vertAlign` and
+insert the single subscript/superscript value in schema order (after `fitText`,
+before `rtl`), while non-marker fragments keep their original properties
+unchanged. Fragment `w:t` elements copy the source attributes such as
+`xml:space`, adding `xml:space="preserve"` only when a fragment starts or ends
+with a space. Runs carrying tabs, breaks, drawings or other non-plain-text
+content are skipped, not rewritten, and excluded from the repaired count.
+
 ## Creating a document
 
 `docx_create.py` takes a JSON spec. Top-level keys: `page`, `styles`, `header`,
@@ -370,7 +395,7 @@ bold".)
 | `numbered_list` | `items`; optional `num_id` (reuse an existing counter), `num_text` (default `%1.`), `num_fmt`, `start`, `ilvl`, `indent_left`, `hanging` |
 | `caption` | `label` (default `图`), `text`, optional `bookmark` — inserts `图 N  题注` with a `SEQ` counter + bookmark |
 | `table_caption` | the same fields as `caption`, for a table |
-| `crossref` | `target` (a bookmark), optional `prefix`, `suffix`, `format` (`default`/`full`/`above-below`/`page`/`number`/`paragraph-number`/`relative-context`/`full-context`), `cached`, `own_paragraph`, `superscript` / `vert_align`, `hyperlink`, `static`, `no_mergeformat` |
+| `crossref` | `target` (a bookmark), optional `prefix`, `suffix`, `format` (`default`/`full`/`above-below`/`page`/`number`/`paragraph-number`/`relative-context`/`full-context`), `cached`, `own_paragraph`, `superscript` / `vert_align`, `hyperlink` (default `false`; `true` wraps the field in `<w:hyperlink>`), `static`, `no_mergeformat`. Single `target` only — `targets` is not a spec field |
 | `table` | `header`, `rows`, optional `style` (default `Table Grid`), `header_bold`, `keep_together` |
 | `image` | `path`, and `width_mm` **or** `width_frac` (mutually exclusive) |
 | `page_break` | — |
@@ -401,11 +426,30 @@ object, and those read it with `getattr(args, "name", default)` — an idiom tha
 cannot distinguish "absent" from "false". A mismatched name is therefore a
 **silent no-op**: measured before it was fixed, `{"type": "crossref", "target":
 "g1", "hyperlink": false}` still produced a document containing
-`<w:hyperlink>`, with `exit 0` and `{"ok": true}`. The spec says `hyperlink`
-(positive, default true); `cmd_ref` reads `no_hyperlink` (negative), so the
-builder translates rather than forwards. `tests/test_create_crossref_args.py`
-guards the whole set by parsing the `getattr` names out of `docx_crossref.py`
-and failing if the builder stops supplying one.
+`<w:hyperlink>`, with `exit 0` and `{"ok": true}`, because the spec's
+positive `hyperlink` key was never read and `cmd_ref` consulted only the
+negative `no_hyperlink`.
+
+That history fixes the current rule. The spec's `hyperlink` key is a positive
+opt-in and defaults to **false**, matching the CLI: an omitted key or an
+explicit `false` writes the bare field / bare static run, and only explicit
+`"hyperlink": true` wraps the reference in `<w:hyperlink>`. The builder sets
+the negative alias `no_hyperlink` only when the spec explicitly spells out
+`"hyperlink": false`; an omitted key leaves both flags false, which is still the
+bare default. `cmd_ref` reads the positive switch and rejects both flags being
+set at once. `tests/test_create_crossref_args.py` still guards the whole set by
+parsing the `getattr` names out of `docx_crossref.py` and failing if the
+builder stops supplying one.
+
+**Spec types are checked, not truth-tested.** `hyperlink`, `static`, `no_mergeformat`, `superscript` and `own_paragraph` must be real JSON booleans; strings such as `"false"`, numbers, `null` and other truthy/falsy values are rejected. `format` must be one of the eight strings below and `vert_align` one of `normal`, `baseline`, `superscript`, `subscript`. Spec validation reports the offending key at exit `2` with `ok: false`, without writing an output file. On the CLI, `ref --format` may be omitted (or `None` uses the default); an explicit empty, wrong-case or unknown value is a usage error, not a silent fallback. Static references declared in a `docx_create` batch are resolved after every block has been built, against the final bookmark set and in source order (so a static reference may precede its caption in the same or an earlier paragraph). They count in the final dangling/resolved report. An auto-derived empty static display value raises a usage error (exit `2`, `ok: false`, no save); a missing target with an explicit `cached` value is caught by final validation (exit `1` and no output). Field-mode and direct single-reference calls remain immediate. Numeric `header` / `footer` values of `0`, `0.0` or a negative number are now written as their text; only an absent or `null` key omits that header/footer part.
+
+**`bottom_border: false` is an explicit suppression, not a no-op.** On a
+paragraph it removes any direct `w:pBdr`; the style chain is then inspected
+nearest-first, and if an inherited style would still paint a bottom border, an
+explicit `<w:pBdr><w:bottom w:val="nil"/></w:pBdr>` is written in schema order
+to stop it. An inherited `nil`/`none` already suppresses the line, and an
+ordinary paragraph with no inherited bottom border gains no empty `pBdr`.
+`true` and the other border settings behave as before.
 
 `styles[]` entries take `font`, `font_east_asia`, `size_pt`, `bold`, `italic`,
 `color`, `base`, and `outline_level` — the last one writes
@@ -744,6 +788,28 @@ puts a named bookmark on one paragraph so a later `ref` — or a `crossref` bloc
 in a spec — has something to point at. The name has to be unique; a second run
 with the same name exits `1` with `bookmark already exists`.
 
+### `define`: level run properties, and the `--index` basis
+
+`docx_numbering define` always writes `<w:rPr><w:rFonts w:hint="default"/></w:rPr>`
+after `pPr` in each `lvl` (at its schema position in `CT_Lvl`), matching the
+shape Word writes. Two options add fonts: `--font NAME` writes NAME into all
+four `rFonts` slots (`ascii`, `hAnsi`, `eastAsia`, `cs`), and
+`--east-asia-font NAME` overrides only `eastAsia`, winning over `--font` on
+that slot. The JSON report carries `rPr` (`true`), `font`,
+`east_asia_font`, and `rFonts` (the attributes actually written; `hint` is
+always `"default"`).
+
+**`--index` for `apply` / `detach` / `restart` counts body and table
+paragraphs** (`iter_paragraphs`): all body paragraphs come first, then the
+table-cell paragraphs in table traversal order (tables → rows → cells →
+paragraphs), never interleaved by XML document position; indices include both
+groups. This differs from `docx_crossref`'s `--index`, which counts
+`doc.paragraphs` only. In a document with tables the same number can
+name different paragraphs, so those three subcommands print a one-line warning
+to stderr whenever tables exist and `--index` is given, naming
+`total = body + table` and the body-only count. The JSON and exit code are
+unchanged; see the `--index` table in Quick reference.
+
 ### `ref --format`: the eight values, and the field each one writes
 
 `--format` picks which Word field the reference becomes. There are eight legal
@@ -753,7 +819,7 @@ that only appear when a document needs them.
 | `--format` | Writes | Reads as |
 |---|---|---|
 | `number` | a bare `REF <bookmark>` number | `3` |
-| `default` | `\h` — a hyperlink to the bookmark | `3`, clickable |
+| `default` | a bare `REF <bookmark> \h` field — `\h` is a field switch, not a wrapper element | `3` |
 | `full` | the whole caption text (needs the bookmark to span the paragraph) | `图 3 一张…` |
 | `above-below` | `\p` — the relative-position word | `上图` / `下图` |
 | `page` | `PAGEREF` — the page the bookmark falls on | `7` |
@@ -766,8 +832,76 @@ can act on": `\p` answers *where*, `PAGEREF` answers *on which page*, `\n`
 answers *which numbered item*, `\r` answers *relative to what*. Pick the field by
 the question the sentence asks, not by which output looks tidiest.
 
+**Bare field by default; `--hyperlink` opts in to the wrapper.** `--format
+default` writes a bare five-run `REF <bookmark> \h ...` complex field — the
+shape Word itself writes for an ordinary cross-reference. `\h` is a field
+switch that tells Word to treat the recalculated result as a hyperlink; it is
+not a `<w:hyperlink>` element in the package. `--hyperlink` additionally
+wraps the whole field in `<w:hyperlink w:anchor="...">`, providing a real
+clickable shell that does not depend on a field update. Measured through Word
+COM: the bare default leaves `Document.Hyperlinks.Count` at `0`, while the
+opted-in wrapper reports each reference with `SubAddress` equal to its bookmark
+name. `--no-hyperlink` remains a compatibility alias for the bare default and
+is mutually exclusive with `--hyperlink`; passing both is a usage error (exit
+`2`). `--static` follows the same rule: one bare `<w:r>` by default,
+`<w:hyperlink>` around it only with `--hyperlink`.
+
+> **Numbered bibliography entries.** In a numbered reference list the number a
+> reader sees comes from the paragraph's list numbering (`w:numPr`), not from
+> the bookmark text. A `--format default` or `--format full` reference over a
+> bookmark spanning the whole entry returns the entry body, not `[1]`. To cite
+> an entry from its reference-list paragraph, use `--format relative-context`
+> (`\r`) or `--format paragraph-number` (`\n`); those formats carry the
+> list number (`[1]`) as their cached result.
+
 `--format full` needs the bookmark span. `--format page` cannot be combined with
 `--static` (see below): the page number does not exist until pagination does.
+
+### Empty auto-derived cached results: the `empty-cached` warning
+
+When `ref` runs without an explicit `--cached` and the value it derives is
+empty for a format that normally has a readable result, the field would render
+blank until Word updates fields. In **field mode**, `ref` prints one
+`warning: empty cached result for <target> ...` line to stderr and adds
+`"warning": "empty-cached"` to its JSON. With `--targets`, the top-level
+`warning` is `"empty-cached"` when any target warned, and each affected
+`references[i]` also carries `"warning": "empty-cached"`. `page` and
+`above-below` have `CACHED_KIND == "word"` — Word decides the value — so an
+empty derived value is by design and does not warn. An explicit `--cached ""`
+is the caller's choice and stays silent. In **static mode** there is no later
+field update: an auto-derived empty value raises a usage error instead (exit
+`2`, single-line error, paragraph and file untouched), saying to supply
+`--cached` or drop `--static`. Explicit `--cached ""` remains allowed and
+silent, and `page` / `above-below` remain unsupported by `--static`.
+
+### Several references in one call: repeated `--target` or `ref --targets`
+
+`ref` takes either `--target BOOKMARK` or `--targets NAMES`, never both and
+never neither (exit `2`). `--target` is repeatable (`action=append`): every
+occurrence is one literal bookmark name, so commas and spaces in a name are
+part of that name. The older `--targets` spelling still splits on commas,
+strips surrounding whitespace (an empty piece is a usage error), and may
+itself be repeated. Both forms keep the given order and remove duplicates by
+keeping the first occurrence. Field mode and
+`--static` both accept it. Every target is validated before the paragraph is
+touched: if any bookmark is missing the command exits `1` and leaves the file
+unchanged. `--allow-missing` skips that check for forward references — the
+spec builder uses it and verifies anchors once the whole document exists.
+
+`--prefix` is written once before the first reference and `--suffix` once after
+the last: both are batch-level, not repeated per target. Each target gets its
+own field (`REF` / `PAGEREF` in field mode) or its own plain run
+(`--static`), in order. An explicit `--cached` value applies to every target
+in the batch.
+
+The JSON report keeps the legacy single-target keys (`target`, `cached`,
+`switch`, `field`, `anchor`, `hyperlink`, …) mirroring the **first** target,
+and adds `references`: one object per target in output order with `target`,
+`cached`, `switch`, `field`, `anchor` and `hyperlink` (plus
+`warning: "empty-cached"` when applicable). Under `--static`, `switch` and
+`field` are `null`; `anchor` is the target name only when `--hyperlink`
+wrapped the reference, otherwise `null`. `docx_create`'s `crossref` block
+still accepts a single `target` only — `targets` is not a spec field.
 
 ### Superscript references: field or static, and what each one costs
 
@@ -778,13 +912,14 @@ survives to the PDF depends on which of two shapes you asked for.
 
 | | `ref` (default, a field) | `ref --static` |
 |---|---|---|
-| Markup | `<w:hyperlink>` around a 5-run `REF` field | `<w:hyperlink>` around **one** `<w:r>` holding the number as `<w:t>` |
+| Markup | a bare 5-run `REF` field; `--hyperlink` wraps it in `<w:hyperlink>` | **one** bare `<w:r>` holding the number as `<w:t>`; `--hyperlink` wraps it in `<w:hyperlink>` |
 | Number tracks its caption | yes — F9 / print recomputes it | **no** — frozen at write time |
 | Survives `Fields.Update()` | yes, **but only with `\* MERGEFORMAT`** | yes, unconditionally: there is no field to re-render |
 | Needs F9 before it reads right | no (cached result written) | never |
 | Add a figure above it | renumbering is automatic | re-run the command |
 
-The middle row is the one that bites. Measured on Word 16.0, full
+Both shapes are bare by default; `--hyperlink` is the opt-in wrapper for either
+one. The middle row is the one that bites. Measured on Word 16.0, full
 `Fields.Update()` then PDF export, spans read back with PyMuPDF:
 
 ```
@@ -816,6 +951,57 @@ Both modes report which one they used — `"mode": "field"` with
 `"needs_field_update": false` — so a build script can assert it got the shape it
 asked for instead of inferring it from the markup.
 
+### Merging contiguous numeric references: `--static --targets … --merge-contiguous`
+
+`--merge-contiguous` compresses a sorted run of static numeric citations into
+one plain-text display. It is legal only with `--static` and at least **two
+distinct** bookmark names supplied through `--target` (repeatable) or
+`--targets` (comma-separated or repeated); the two options are mutually
+exclusive. `--cached` and `--hyperlink` cannot be combined with it, and each
+other misuse is a usage error (exit `2`). Field mode cannot merge: one `REF`
+field resolves to the complete result of one bookmark and cannot display a
+range assembled from several bookmarks.
+
+Every target's auto-derived cached value must be zero or more wrapper
+characters followed by an ASCII decimal integer matching `[0-9]+` and a
+matching wrapper around the whole value (`pre + digits + post`). Wrapper
+characters must be Unicode category P (punctuation) or Z (whitespace), with
+`#`, `§`, ASCII hyphen/comma, fullwidth comma and the Unicode minus sign
+U+2212 explicitly rejected, and all dash punctuation (`Pd`) excluded. Thus
+square brackets, Chinese parentheses and spaces are allowed, while `"图 1"`,
+`"Fig. 1"`, `#1` and `§1` are rejected. All targets must share the same
+`(pre, post)` wrapper. Non-ASCII digits (Arabic-Indic, fullwidth, Devanagari)
+are rejected, and a multi-digit value with a leading zero is rejected. Valid
+padded or CJK-wrapped forms such as `[ 8 ]`, `（8）` and `[8]` are preserved;
+empty, non-numeric or badly wrapped values are usage errors with an ASCII
+explanation, exit `2`, and nothing written. Numbers are sorted ascending
+regardless of
+the order the targets were given. Consecutive runs of **three or more** collapse
+to `a-b`; a run of **two** stays `a,b`; a singleton stays `a`; groups are
+joined with commas and the shared wrapper is applied once around the joined
+result:
+
+| Cached values | Merged text |
+|---|---|
+| `[8]`, `[9]`, `[10]` | `[8-10]` |
+| `[11]`, `[12]` | `[11,12]` |
+| `[1]`, `[2]`, `[3]`, `[5]`, `[6]`, `[7]` | `[1-3,5-7]` |
+| `[8]`, `[9]`, `[10]`, `[12]` | `[8-10,12]` |
+| `[10]`, `[8]`, `[9]` (unordered input) | `[8-10]` |
+
+The paragraph receives up to three runs in this mode, each emitted once:
+prefix when given, the merged text, suffix when given. The merged run is one
+plain `<w:r>` with no field; it carries the requested `vert_align` (for
+example `superscript` from `--superscript`), while prefix and suffix keep the
+paragraph's base formatting. The JSON report has `mode: "static"`,
+`merge_contiguous: true`, `merged: true`, `text` (the full merged display,
+e.g. `[8-10,12]`), and `groups`: one entry per output group in display order
+with `text` (the inner fragment without the shared wrapper, e.g. `8-10`),
+`targets`, `numbers` and `cached` (the original cached strings), all in
+ascending numeric order. `references` still lists one entry per requested
+target in request order, with `switch`, `field` and `anchor` null and
+`hyperlink: false`.
+
 ## Formula conversion (LaTeX → native Office Math)
 
 Two entry points share one engine (`math_omml.py`):
@@ -833,6 +1019,35 @@ Two entry points share one engine (`math_omml.py`):
   never created.
 - **`insert_formula.py` — single.** Takes LaTeX and drops one equation into an
   unpacked document at an anchor.
+
+**P47 batch and linear-conversion behaviour.** Equation numbering requires at
+least one non-newline whitespace separator before the trailing `(N)`, and the
+remaining stripped text must be a complete formula (balanced groups, actual
+operands and operators, no trailing operator or backslash). Thus `y=sin(2)` and
+`f(x)=log(2)` are formulas, not accidental numbered equations; tabs, NBSP and
+fullwidth spaces count as separators. `--number-align` pre-scans untagged
+`align`/`gather` rows to assign their numbers before the second pass rewrites,
+so forward `\eqref`/`\ref` resolve during that same run; genuinely unresolved
+references remain `?` and are reported. Outside an `align`/`gather`
+environment, a prefix before the environment goes into the first row's left
+column and a suffix after it into the last row's right column (with no right
+column, the suffix follows on the left); spacing is preserved. Splices add a
+space only where a letter meets a digit or two digits meet, without discarding
+source spaces. Mathify now checks at entry that source, output, report, TeX
+output and `--inplace` backup paths do not collide (using same-file identity
+for existing paths and normalised absolute paths otherwise); a collision is a
+single-line `error: 输出路径冲突：…` exit `2` before any directory or file is
+written. `--inplace` alone still has its independent backup. The
+`_mark_commands` guard is at `scripts/docx_mathify.py:570`.
+
+`linear_to_latex.py` now treats both ASCII `-` and Unicode minus U+2212 as
+binary operators at the right boundary; unary `+`/`-` start an expression or
+follow an operator and bind only to the immediately following factor (so
+`a-b/c` keeps the fraction and `-b/c` puts the sign on the numerator).
+Combining vector/dot/double-dot/bar/hat marks wrap a complete atom: a bare
+Unicode Greek letter becomes its command under the accent, and bracketed or
+parenthesised groups stay whole. Unattached or unknown combining marks are
+preserved rather than swallowed.
 
 `insert_formula.py` has three rules, and each one exists to stop a silent
 misfire rather than to be polite:
@@ -1566,7 +1781,7 @@ Two details worth knowing before you edit a formula:
 
 **`\label`, `\eqref` and `\ref`: know which entry point the guard is for.** In the
 whole-document chain `docx_mathify` strips these three before the LaTeX is
-analysed (`_mark_commands`, `scripts/docx_mathify.py:526`, runs before `_analyze`),
+analysed (`_mark_commands`, `scripts/docx_mathify.py:570`, runs before `_analyze`),
 so they become numbering atoms and never reach the converter — layer 1 neither
 sees them nor needs to. The guard is the **single-formula** defence:
 `insert_formula` and a `latex` block in `docx_create` have no such pre-pass, and
@@ -1751,7 +1966,15 @@ python scripts/docx_read.py in.docx --runs
 which prints, per paragraph, a `mixed_format` flag and one row per run with
 `text` / `vert_align` / `bold` / `italic` / `size_pt` / `font` / `is_field` /
 `is_drawing`, plus a `path` such as `table[0].r0.c0` so you can find the cell in
-the output. `mixed_format: true` means "a flat string cannot express this cell"
+the output. For `--runs`, the run list, `text` and `mixed_format` all come from
+the same XML-order walk of visible runs, including runs inside `hyperlink`,
+`fldSimple`, `ins`, `moveTo`, `smartTag` and inline content controls. Deleted
+and moved-from runs (`w:del`, `w:moveFrom`) and field instruction text
+(`w:instrText`) are excluded; complex-field control runs remain listed as
+fields with empty text and their result runs are kept. `text` always equals
+the concatenated visible run texts. `--text`, `--blocks` and `--md` are
+unchanged and may not see text hidden inside non-hyperlink wrappers.
+`mixed_format: true` means "a flat string cannot express this cell"
 — either pass `--replace-cell` on purpose, or rewrite the cell contents through
 `python-docx` with a deep copy of the run you want to keep (see
 `references/editing-traps.md`).
@@ -1759,6 +1982,58 @@ the output. `mixed_format: true` means "a flat string cannot express this cell"
 Anything the call could not keep is reported on stderr as a `warning:` line and
 in the JSON `warnings` array; `exit 0` alone does not mean the cell came out
 identical.
+
+## Batch-inserting paragraphs: `docx_edit insert-many`
+
+`insert-many` adds several paragraphs before the same body anchor in one call:
+
+```bash
+python scripts/docx_edit.py insert-many in.docx --index 3 --texts '["First", "Second"]' -o out.docx
+python scripts/docx_edit.py insert-many in.docx --index 0 --texts-file paras.json --style "Body Text" -o out.docx
+```
+
+`--texts` takes a JSON array of strings inline; `--texts-file` reads the same
+JSON from a UTF-8 file (a leading BOM is tolerated). The two are mutually
+exclusive and one is required. The payload must be valid JSON, a non-empty
+array, and every element a string. `--style`, when given, applies to every
+inserted paragraph.
+
+Everything is checked before the document is modified: the payload, the
+`--index` rule shared with `insert` (0-based body paragraphs only, table
+paragraphs excluded; on a non-empty body the legal range is `[0, N-1]`, so
+`index == N` is out of range rather than an append; on an empty body only `0`
+is legal), and the paragraph style. A bad payload or index exits `2` with a
+single `error:` line on stderr, empty stdout and nothing written. An unknown
+style fails exactly as `insert` does — python-docx raises `KeyError`, not
+converted into a usage error — before any paragraph is added.
+
+Paragraphs appear in array order before the original anchor. The JSON report
+has `inserted` (count), `inserted_at` (the body positions of the inserted
+paragraphs, each measured after insertion, in order) and `texts` (the inserted
+paragraph texts). On an empty body all paragraphs are added from index `0`
+onward.
+
+Every string from `--texts` / `--texts-file` is checked code point by code point
+against XML 1.0 before the index or style work: TAB, LF, CR and legal graphic
+characters (including astral characters such as emoji) pass, while NUL and
+other disallowed C0 controls, surrogates, U+FFFE and U+FFFF are refused. The
+first illegal character produces an ASCII `error: --texts...` line naming its
+code point and offset, exit `2`, empty stdout and no save. If an unexpected
+exception happens mid-batch, newly inserted body children are rolled back.
+Only `insert-many` has this validation and safety net.
+
+### Replacing text across runs
+
+`docx_edit replace` handles a hit spread across several runs of the same
+paragraph. It joins a snapshot of `para.runs` texts, scans the original text
+once from left to right for non-overlapping occurrences, attributes each hit to
+the original runs it touches, and applies edits from right to left within each
+run so offsets stay stable. Replacement text inherits the formatting of the
+run where the hit starts; breaks and tabs in the hit are preserved, and a
+replacement that contains the old text cannot consume the budget of a later
+hit. The returned count is the number of occurrences in the original snapshot
+(even when old and new are equal). Only direct `para.runs` participate;
+hyperlink or other wrapper runs are outside this replacement path.
 
 ## Character formatting: highlight / colour / bold / italic on an anchor
 
@@ -1946,14 +2221,30 @@ only `cell.width` silently yields equal columns. All three places have to agree:
 `tblW` + `gridCol` + `tcW`, in dxa (1 cm = 566.93 dxa).
 
 `table_width.py` keeps the three consistent. Use `report` first to see the
-current state, then `sync` to copy `tcW` values into the grid, `set --widths` to
-pin them explicitly, or `auto` to spread the columns over the usable text width
-(`--content-width`, default 14.6 cm = A4 minus 3.17 cm margins).
+current state, then `sync` to derive grid widths from the cell widths, `set
+--widths` to pin them explicitly, or `auto` to spread the columns over the
+usable text width (`--content-width`, default 14.6 cm = A4 minus 3.17 cm
+margins).
 
-`sync` without reading `report` first is the trap: it faithfully copies whatever
-`tcW` currently holds into the grid, wrong values included. And `set --widths`
-with more values than the table has columns is a usage error, exit `2` — it
-refuses to drop the extras:
+`sync` now checks the table's widths instead of copying the first `tcW` it
+sees. It expands every row across `gridSpan` and requires positive integer
+dxa `tcW` values covering all columns; rows are combined as prefix-sum
+constraints (allowing unequal widths when the rows genuinely agree).
+Contradictory rows and insufficient, short or non-dxa widths are reported.
+Only when **no** row has a dxa `tcW` does it fall back to `tblGrid`, which must
+contain exactly the right number of positive integers. A table that cannot be
+planned is skipped with `skip table N: <reason>` on stderr; other good tables
+are still written and the exit is `0`. When every table is skipped nothing is
+written, stdout stays empty and the exit is `1`. A width shared between
+columns splits into dxa integers with the remainder distributed one twip to
+the earlier columns (6001 over two columns is 3001 + 3000).
+
+Width arguments are validated before the package is opened: `--content-width`
+must be a finite positive number in cm, `--widths` values must each be finite,
+positive and produce a positive integer dxa count. Bad values exit `2` with a
+single error line and leave the file unchanged. `set --widths` with more values
+than columns is likewise exit `2` and refuses to drop extras; too few values
+still pads the last column with a warning:
 
 ```
 error: table 1: --widths has 5 values but the table has 3 columns; refusing to drop the extra 2
@@ -2003,6 +2294,13 @@ passed.
    tree and an illegal `w:rPr`, and Word rejects it. That line is
    `set_fonts(rpr, ea)`.
 
+When collecting ordinary run properties `fix_fonts` uses `_owned_runs(p)`:
+it walks all descendant `w:r` elements in XML order, including runs wrapped in
+`hyperlink`, `ins`, `sdt`, `smartTag`, `fldSimple`, `customXml`, `dir` or
+`bdo`, but skips nested paragraphs and text-box content (`w:txbxContent`) so
+the inner paragraph applies its own rule. Counts include those wrapper runs;
+plain documents with only direct runs stay byte-identical in behaviour.
+
 ```
 python scripts/fix_fonts.py in.docx [more.docx ...] [--heading-threshold 14]
 ```
@@ -2048,6 +2346,13 @@ Three things the script gets right that a naive patch does not:
 - A `<w:zoom>` that already carries `w:percent` is returned untouched. Adding a
   second `percent` would be a duplicate attribute — malformed XML, worse than
   missing. It is idempotent: a second run reports `zoom element already valid`.
+- Detection is namespace-aware lxml parsing, not a regular expression: single
+  or double quotes, extra whitespace, self-closing or paired tags and alternate
+  namespace prefixes all work. An existing expanded `percent` (including
+  Word's `bestFit` + `percent` mixed state) is left alone; missing percent is
+  added under the real namespace, and foreign-namespace lookalikes are ignored.
+  Malformed `settings.xml` raises; the CLI prints one error line, returns `1`
+  and writes nothing. An unchanged document is returned byte-for-byte.
 - Rewriting the zip reuses the original `ZipInfo` entries, so part order and
   compression survive the round trip.
 - A package with no `word/settings.xml` is legal, not broken: the script reports
@@ -2073,6 +2378,18 @@ before you inspect the result:
   relationship entry, since those are what actually make the part reachable.
 - **Styles are deduplicated by `w:styleId`**; a style that already exists in
   `base` is never overwritten, so the base document's look wins.
+- **Relationships referenced by moved content are copied safely.** Before any
+  output or progress message, the merger checks source relationship ids for
+  missing, duplicate or dangling references, missing or external image parts,
+  internal hyperlink relationships and unsupported body-referenced relationship
+  types (such as OLE objects, altChunk, charts/diagrams or footnote-like parts).
+  Such input is refused with one error line, exit `1`, unchanged existing output
+  and no artifact. Body-referenced external hyperlinks are copied with fresh
+  unique relationship ids and reported as `hyperlinks: 新增 N 个`; existing
+  internal images are remapped and unchanged. An unsupported `r:*` reference in
+  moved content is rejected before disk writes rather than becoming a dangling
+  id. Unreferenced source hyperlink relationships are not copied. Input and
+  usage errors retain their existing exit codes.
 
 Self-checks after a merge: paragraph count equals `base × 2 + 1` (the extra
 paragraph carries the page break), the `word/media/*` count is conserved, and
@@ -2093,7 +2410,7 @@ Word's own exporter keeps the layer intact, so the second prerequisite is
 script is not the right tool.
 
 ```powershell
-pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf]
+pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf] [-UpdateFields]
 ```
 
 It drives Word COM: `Documents.Open($path, $false, $true)` — the third argument
@@ -2105,6 +2422,25 @@ is `ReadOnly`, so the source file is not held open and picks up no
 directory is much harder to diagnose than an error message. Pass absolute paths;
 COM resolves relative ones against the process working directory, which is not
 the shell's.
+
+**By default the export is read-only.** It opens with `ReadOnly = $true`, does
+not update fields, does not `Save()`, and leaves the original `.docx`
+byte-for-byte unchanged. The flip side is that stale caches travel into the PDF:
+a table of contents, `REF` / `PAGEREF` or `SEQ` result that was never refreshed
+is exported as whatever the file currently caches.
+
+**`-UpdateFields` refreshes and saves the source document first.** It opens the
+document writable (`ReadOnly = $false`), fails early if Word still reports
+`$doc.ReadOnly`, runs `$doc.Fields.Update()` on the body, then walks
+`$doc.StoryRanges` and each story's `NextStoryRange` chain to update fields in
+headers, footers and other stories, and calls `$doc.Save()` **in place on the
+original `.docx`** before `ExportAsFixedFormat`. Saving with Word can rewrite
+the OOXML serialization and metadata and changes the file's modification time;
+keep a backup of anything you care about. If updating or saving throws, no
+export runs and the error propagates; if the save succeeded and the later export
+fails, the updated `.docx` stays updated. `finally` still closes the document,
+quits Word and releases the COM objects. The `Close($false)` in `finally` does
+not save again — the explicit `Save()` is what persists the update.
 
 Do not route a document with OMML through WPS.
 
@@ -2259,7 +2595,35 @@ sound? It catches an **empty `<w:drawing/>`** (Word refuses to open the file),
 checks: a floating footer box too narrow to hold its line
 (`footer-textbox-overflow` — measured on a 4.56 pt box asked to carry 121 pt of
 text), a footer with no PAGE field (`footer-no-page-field`), an unreadable footer
-part.
+part. Cross-reference anchors add two warnings, `dangling-ref` and
+`orphan-ref-bookmark`, described next.
+
+**Cross-reference anchor warnings.** Neither changes `ok` or the exit code: the
+package opens and the cached text still renders.
+
+- `dangling-ref` — a `REF` / `PAGEREF` field instruction (from body
+  `w:instrText`, including instructions nested inside `w:hyperlink`) or a
+  `w:hyperlink/@w:anchor` names a bookmark that does not exist in the body. One
+  aggregated issue lists every missing target in `targets`, with `count`
+  (total references) and per-target REF/PAGEREF-field / hyperlink-anchor
+  occurrence counts in `detail`.
+- `orphan-ref-bookmark` — a bookmark named `_Ref` followed by optional digits
+  (Word's caption cross-reference bookmarks) is not referenced by any `REF` /
+  `PAGEREF` field or hyperlink anchor in the body. Aggregated into one issue
+  with `count` (total bookmark occurrences) and `targets`. `_Toc*`,
+  `_Reference` and ordinary custom bookmarks are not in this family and stay
+  silent.
+
+Both scans cover the body only — the same scope as
+`docx_crossref.check_crossref_anchors`. As of P47 both use the shared
+`collect_ref_field_targets` scanner: complex fields are followed as a stack of
+`w:fldChar` frames, `w:instrText` contributes only to the top frame, `separate`
+ends the instruction phase and `end` pops a complete frame for parsing.
+Instructions split across several runs, multiple fields and nested fields are
+handled independently; self-contained `w:fldSimple/@w:instr` fields are
+included. Stray or unclosed fields are ignored. Relationship ids (`r:id`,
+`r:embed`) are not touched by either check; they remain `unresolved-reference`'s
+business.
 
 ### `invalid-run-property` and `nonstandard-run-property`
 
@@ -2397,7 +2761,7 @@ python scripts/docx_preview.py in.docx --lint --json
 
 | Flag | Effect |
 |---|---|
-| `--pdf OUT.pdf` | write the converted PDF here (default: a temporary file, deleted afterwards) |
+| `--pdf OUT.pdf` | write the converted PDF here (default: a temporary file, deleted afterwards). Naming the input document itself or any alias of it — relative/absolute spelling, case variant, symlink, junction or hard link — is refused before conversion and again before moving the result into place: exit `2`, one `error:` line on stderr, empty stdout and no write. A normal different path is unchanged |
 | `--pages DIR` | one `page-%03d.png` per page into `DIR`, at `--dpi` (default 110) |
 | `--lint` | report the layout: fill ratio, half-empty pages, blank pages, oversized images, split tables, orphaned last lines |
 | `--min-fill RATIO` | pages below this share of ink are "sparse" (default `0.40`) |
@@ -2535,7 +2899,7 @@ lists, schema quotes — lives in `references/`, loaded only when you need it.
 scripts/     flat, imported by bare module name — 29 .py + 1 .ps1 = 30 files (28 CLIs, 1 pure library)
 references/  longer how-to notes, loaded on demand — 7 files
 tools/       Word COM acceptance helper; --page-probe lives here, in word_accept.py
-tests/       pytest suite — 113 .py (111 test_*.py + _helpers.py and _omml.py helpers)
+tests/       pytest suite — 134 .py (132 test_*.py + _helpers.py and _omml.py helpers)
 ```
 
 ## Where a write lands, and what protects it
@@ -2545,7 +2909,7 @@ because it decides whether a mistake costs you the original.
 
 **`-o` defaults to overwriting the input.** Every editing CLI takes `-o` /
 `--output`, and leaving it off means "write back over the file you gave me":
-`docx_edit` (all ten subcommands), `docx_section`, `docx_crossref`,
+`docx_edit` (all eleven subcommands), `docx_section`, `docx_crossref`,
 `docx_toc`, `docx_comments`, `docx_revisions`. The help text says so — `output
 path (default: overwrite input)` or `(default: overwrite)` — and it is the
 reason to pass `-o` explicitly whenever a human may have the file open in Word

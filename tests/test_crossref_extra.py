@@ -92,7 +92,7 @@ def ref(d, index, target, **kw):
 # ---------------------------------------------------------------------------
 def test_ref_wraps_field_in_real_hyperlink(doc):
     r = caption(doc, 1, text="架构")
-    out = ref(doc, 3, r["bookmark"])
+    out = ref(doc, 3, r["bookmark"], hyperlink=True)
     hs = hyperlinks(P(doc, 3))
     assert len(hs) == 1, P(doc, 3)._p.xml
     assert out["hyperlink"] is True and out["anchor"] == r["bookmark"]
@@ -106,7 +106,7 @@ def test_ref_wraps_field_in_real_hyperlink(doc):
 def test_ref_anchor_is_the_bookmark_and_history_is_on(doc):
     r = caption(doc, 1, text="架构")
     cmd_ref(doc, Args(index=3, target=r["bookmark"], prefix="", suffix="",
-                      format="default", cached=None))
+                      format="default", cached=None, hyperlink=True))
     h = hyperlinks(P(doc, 3))[0]
     assert h.get(qn("w:anchor")) == r["bookmark"]
     assert h.get(qn("w:history")) == "1"
@@ -117,7 +117,7 @@ def test_ref_anchor_is_the_bookmark_and_history_is_on(doc):
 def test_hyperlink_wrapper_keeps_the_inner_ref_h_switch(doc):
     r = caption(doc, 1, text="架构")
     cmd_ref(doc, Args(index=3, target=r["bookmark"], prefix="", suffix="",
-                      format="default", cached=None))
+                      format="default", cached=None, hyperlink=True))
     instr = "".join(i.text or ""
                     for i in P(doc, 3)._p.iter(qn("w:instrText")))
     assert "REF" in instr and r["bookmark"] in instr and "\\h" in instr
@@ -135,7 +135,7 @@ def test_hyperlink_survives_save_and_reload(tmp_path, doc):
     r = caption(doc, 1, text="架构")
     before = P(doc, 3).text
     cmd_ref(doc, Args(index=3, target=r["bookmark"], prefix="如图", suffix="所示",
-                      format="default", cached=None))
+                      format="default", cached=None, hyperlink=True))
     out = tmp_path / "x.docx"
     doc.save(out)
     again = Document(out)
@@ -158,7 +158,7 @@ def superscripts(runs) -> list:
 
 def test_ref_superscript_marks_every_field_run(doc):
     r = caption(doc, 1, text="架构")
-    out = ref(doc, 3, r["bookmark"], vert_align="superscript")
+    out = ref(doc, 3, r["bookmark"], vert_align="superscript", hyperlink=True)
     assert out["vert_align"] == "superscript"
     inner = list(hyperlinks(P(doc, 3))[0])
     assert len(inner) == 5
@@ -167,8 +167,8 @@ def test_ref_superscript_marks_every_field_run(doc):
 
 def test_superscript_shorthand_matches_vert_align_flag(doc):
     r = caption(doc, 1, text="架构")
-    ref(doc, 3, r["bookmark"], superscript=True)
-    ref(doc, 4, r["bookmark"], vert_align="superscript")
+    ref(doc, 3, r["bookmark"], superscript=True, hyperlink=True)
+    ref(doc, 4, r["bookmark"], vert_align="superscript", hyperlink=True)
     for i in (3, 4):
         inner = list(hyperlinks(P(doc, i))[0])
         assert superscripts(inner) == ["superscript"] * 5
@@ -176,15 +176,15 @@ def test_superscript_shorthand_matches_vert_align_flag(doc):
 
 def test_ref_subscript_and_baseline(doc):
     r = caption(doc, 1, text="架构")
-    ref(doc, 3, r["bookmark"], vert_align="subscript")
-    ref(doc, 4, r["bookmark"], vert_align="baseline")
+    ref(doc, 3, r["bookmark"], vert_align="subscript", hyperlink=True)
+    ref(doc, 4, r["bookmark"], vert_align="baseline", hyperlink=True)
     assert superscripts(list(hyperlinks(P(doc, 3))[0])) == ["subscript"] * 5
     assert superscripts(list(hyperlinks(P(doc, 4))[0])) == ["baseline"] * 5
 
 
 def test_normal_vert_align_adds_no_element(doc):
     r = caption(doc, 1, text="架构")
-    out = ref(doc, 3, r["bookmark"])
+    out = ref(doc, 3, r["bookmark"], hyperlink=True)
     assert out["vert_align"] == "normal"
     assert superscripts(list(hyperlinks(P(doc, 3))[0])) == [None] * 5
 
@@ -192,8 +192,8 @@ def test_normal_vert_align_adds_no_element(doc):
 def test_normal_ref_after_superscript_ref_is_not_superscript(doc):
     """Inherited run properties must not leak an earlier superscript."""
     r = caption(doc, 1, text="架构")
-    ref(doc, 3, r["bookmark"], superscript=True)
-    ref(doc, 3, r["bookmark"])
+    ref(doc, 3, r["bookmark"], superscript=True, hyperlink=True)
+    ref(doc, 3, r["bookmark"], hyperlink=True)
     assert superscripts(list(hyperlinks(P(doc, 3))[1])) == [None] * 5
 
 
@@ -250,7 +250,7 @@ def test_renumber_rewrites_refs_inside_a_hyperlink(doc):
     r1 = caption(doc, 1)
     r2 = caption(doc, 2)
     cmd_ref(doc, Args(index=4, target=r2["bookmark"], prefix="如图", suffix="",
-                      format="default", cached="9"))
+                      format="default", cached="9", hyperlink=True))
     assert hyperlinks(P(doc, 4)), "reference must be wrapped"
     corrupt_numbers(doc, [1, 2, 4])
     fixed = cmd_renumber(doc, Args())
@@ -263,7 +263,7 @@ def test_renumber_rewrites_refs_inside_a_hyperlink(doc):
 def test_renumber_is_still_idempotent_with_wrappers(doc):
     r = caption(doc, 1)
     cmd_ref(doc, Args(index=3, target=r["bookmark"], prefix="", suffix="",
-                      format="default", cached=None))
+                      format="default", cached=None, hyperlink=True))
     first = cmd_renumber(doc, Args())
     second = cmd_renumber(doc, Args())
     assert first["seq_updated"] == 0 and first["ref_updated"] == 0
@@ -272,8 +272,8 @@ def test_renumber_is_still_idempotent_with_wrappers(doc):
 
 def test_renumber_ignores_pageref_and_above_below(doc):
     r = caption(doc, 1)
-    ref(doc, 3, r["bookmark"], format="page", cached="7")
-    ref(doc, 4, r["bookmark"], format="above-below", cached="above")
+    ref(doc, 3, r["bookmark"], format="page", cached="7", hyperlink=True)
+    ref(doc, 4, r["bookmark"], format="above-below", cached="above", hyperlink=True)
     fixed = cmd_renumber(doc, Args())
     assert fixed["ref_updated"] == 0
     assert fixed["ref_skipped"] == 2
@@ -287,7 +287,7 @@ def test_renumber_refreshes_a_paragraph_number_from_the_list(doc):
     for i in (1, 2, 3):
         set_numpr(P(doc, i), nid, 0)
     cmd_bookmark(doc, Args(index=2, name="ref_2"))
-    ref(doc, 4, "ref_2", format="paragraph-number", cached="9")
+    ref(doc, 4, "ref_2", format="paragraph-number", cached="9", hyperlink=True)
     fixed = cmd_renumber(doc, Args())
     assert fixed["ref_updated"] == 1
     assert wrapped_texts(P(doc, 4)) == ["[2]"]
@@ -295,7 +295,7 @@ def test_renumber_refreshes_a_paragraph_number_from_the_list(doc):
 
 def test_renumber_refreshes_a_wide_caption_cache(doc):
     r = caption(doc, 1, text="架构", bookmark_span="paragraph")
-    ref(doc, 3, r["bookmark"], format="full", cached="99")
+    ref(doc, 3, r["bookmark"], format="full", cached="99", hyperlink=True)
     fixed = cmd_renumber(doc, Args())
     assert fixed["ref_updated"] == 1
     assert wrapped_texts(P(doc, 3)) == ["图 1  架构"]
@@ -305,7 +305,7 @@ def test_renumber_of_a_ref_k_bookmark_keeps_the_declared_number(doc):
     """ref_3 names reference 3; renumber must not paste the item's prose."""
     P(doc, 1).add_run("盛万兴. 电力系统分析.")
     cmd_bookmark(doc, Args(index=1, name="ref_3"))
-    ref(doc, 4, "ref_3", cached="9")
+    ref(doc, 4, "ref_3", cached="9", hyperlink=True)
     fixed = cmd_renumber(doc, Args())
     assert fixed["ref_updated"] == 1
     assert wrapped_texts(P(doc, 4)) == ["3"]
@@ -351,7 +351,7 @@ def test_ref_cached_inferred_from_a_ref_k_suffix(doc):
 
 def test_ref_cached_is_overridable(doc):
     cmd_bookmark(doc, Args(index=1, name="ref_1"))
-    out = ref(doc, 4, "ref_1", cached="[1]", superscript=True)
+    out = ref(doc, 4, "ref_1", cached="[1]", superscript=True, hyperlink=True)
     assert out["cached"] == "[1]"
     assert wrapped_texts(P(doc, 4)) == ["[1]"]
 
@@ -424,7 +424,7 @@ def test_caption_inherits_first_run_properties(doc):
 
 def test_caption_inherits_rpr_from_a_run_inside_a_hyperlink(doc):
     r = caption(doc, 1, text="架构")
-    ref(doc, 2, r["bookmark"])                  # wrapper run, no rPr
+    ref(doc, 2, r["bookmark"], hyperlink=True)  # wrapper run, no rPr
     cmd_caption(doc, Args(index=2, label="表", text="表题", bookmark=None))
     xml = P(doc, 2)._p.xml
     assert "SEQ 表" in xml and "fldCharType=\"separate\"" in xml
@@ -494,7 +494,7 @@ def test_caption_rejects_an_unknown_bookmark_span(doc):
 # ---------------------------------------------------------------------------
 def test_list_reports_hyperlink_anchors(doc):
     r = caption(doc, 1, text="架构")
-    ref(doc, 3, r["bookmark"])
+    ref(doc, 3, r["bookmark"], hyperlink=True)
     ref(doc, 4, r["bookmark"], no_hyperlink=True)
     listing = cmd_list(doc)
     assert listing["hyperlinks"] == 1
@@ -510,7 +510,8 @@ def test_reference_list_citation_is_superscript_and_clickable(doc):
     P(doc, 1).add_run("盛万兴. 电力系统分析.")
     P(doc, 2).add_run("Krausman A. Radar.")
     cmd_bookmark(doc, Args(index=1, name="ref_1"))
-    out = ref(doc, 3, "ref_1", format="paragraph-number", superscript=True)
+    out = ref(doc, 3, "ref_1", format="paragraph-number", superscript=True,
+              hyperlink=True)
     assert out["cached"] == "[1]"
     h = hyperlinks(P(doc, 3))[0]
     assert h.get(qn("w:anchor")) == "ref_1"
@@ -562,7 +563,7 @@ def test_mergeformat_is_added_to_pageref_and_above_below(doc):
 def test_renumber_parses_codes_that_carry_mergeformat(doc):
     r1 = caption(doc, 1)
     r2 = caption(doc, 2)
-    ref(doc, 4, r2["bookmark"])
+    ref(doc, 4, r2["bookmark"], hyperlink=True)
     assert "MERGEFORMAT" in P(doc, 4)._p.xml
     corrupt_numbers(doc, [1, 2, 4])
     fixed = cmd_renumber(doc, Args())
@@ -572,7 +573,8 @@ def test_renumber_parses_codes_that_carry_mergeformat(doc):
 
 def test_renumber_skips_above_below_that_carries_mergeformat(doc):
     r = caption(doc, 1)
-    ref(doc, 3, r["bookmark"], format="above-below", cached="above")
+    ref(doc, 3, r["bookmark"], format="above-below", cached="above",
+        hyperlink=True)
     fixed = cmd_renumber(doc, Args())
     assert fixed["ref_updated"] == 0 and fixed["ref_skipped"] == 1
     assert wrapped_texts(P(doc, 3)) == ["above"]

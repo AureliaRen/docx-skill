@@ -71,6 +71,7 @@ class Args:
         self.cached = kw.get("cached")
         self.vert_align = kw.get("vert_align", "normal")
         self.superscript = kw.get("superscript", False)
+        self.hyperlink = kw.get("hyperlink", False)
         self.no_hyperlink = kw.get("no_hyperlink", False)
         self.no_mergeformat = kw.get("no_mergeformat", False)
         self.allow_missing = kw.get("allow_missing", False)
@@ -133,7 +134,7 @@ def test_static_writes_literal_text_and_no_field():
 def test_static_keeps_superscript_on_the_run_carrying_the_number():
     """The vertAlign must sit on the run that holds the digits."""
     doc, BM = _doc_with_caption()
-    cmd_ref(doc, Args(index=1, target=BM, static=True,
+    cmd_ref(doc, Args(index=1, target=BM, static=True, hyperlink=True,
                       superscript=True))
     xml = _hyperlink_xml(doc)
     assert 'w:val="superscript"' in xml
@@ -151,7 +152,7 @@ def test_static_keeps_superscript_on_the_run_carrying_the_number():
 def test_static_number_still_clickable():
     """A static reference stays a real internal link (that half is unchanged)."""
     doc, BM = _doc_with_caption()
-    result = cmd_ref(doc, Args(index=1, target=BM, static=True))
+    result = cmd_ref(doc, Args(index=1, target=BM, static=True, hyperlink=True))
     assert result["hyperlink"] is True
     assert result["anchor"] == BM
     h = next(doc.element.body.iter(qn("w:hyperlink")))
@@ -222,7 +223,7 @@ def test_static_unknown_bookmark_still_refused():
 def test_static_allow_missing_writes_forward_reference():
     doc, BM = _doc_with_caption()
     result = cmd_ref(doc, Args(index=1, target="ref_9", static=True,
-                               allow_missing=True))
+                               allow_missing=True, hyperlink=True))
     assert result["text"] == "9"     # name-derived, the project's convention
     h = next(doc.element.body.iter(qn("w:hyperlink")))
     assert h.get(qn("w:anchor")) == "ref_9"
@@ -244,11 +245,11 @@ def test_field_mode_still_reports_needs_field_update():
 def test_field_mode_write_is_byte_identical_to_before_static_existed():
     """The static branch must not have moved the field branch's markup.
 
-    Pins the shape the module docstring documents: hyperlink wrapping five runs
+    Pins the opted-in hyperlink shape: the wrapper holds five runs
     (begin / instr / separate / result / end), every one carrying vertAlign.
     """
     doc, BM = _doc_with_caption()
-    cmd_ref(doc, Args(index=1, target=BM, superscript=True))
+    cmd_ref(doc, Args(index=1, target=BM, superscript=True, hyperlink=True))
     h = next(doc.element.body.iter(qn("w:hyperlink")))
     runs = list(h.iter(qn("w:r")))
     assert len(runs) == 5, f"field form should keep five runs, got {len(runs)}"

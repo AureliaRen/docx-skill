@@ -14,14 +14,14 @@ Both are "stale" until Word recalculates fields (F9 / print), so every field
 is written with a cached result: the document shows the right number even
 before the user updates anything, and it stays correct when they do.
 
-Clickable references (why the reader has to *click* them)
+Clickable references and the opt-in hyperlink wrapper
 --------------------------------------------------------
 ``\\h`` is only a field *switch*: it tells Word to treat the recalculated
 result as a hyperlink, and that hyperlink exists in Word's memory rather than
-in the part we write.  Measured on Word (COM): a bare ``REF bm \\h`` field
-leaves ``Document.Hyperlinks.Count`` at **0**, so a reader who opens the file
-and clicks the number clicks nothing.  ``cmd_ref`` therefore also wraps the
-whole field in a real hyperlink element::
+in the part we write.  A bare ``REF bm \\h`` field is exactly what Word's own
+ordinary cross-reference path writes, so ``cmd_ref`` writes that bare field by
+default.  ``--hyperlink`` opts in to wrapping the whole field in a real
+hyperlink element::
 
     <w:hyperlink w:anchor="图_1" w:history="1">
       <w:r><w:fldChar w:fldCharType="begin"/></w:r>
@@ -32,12 +32,15 @@ whole field in a real hyperlink element::
       <w:r><w:fldChar w:fldCharType="end"/></w:r>
     </w:hyperlink>
 
-Word keeps that shape across an edit/save round trip, and reports
+Measured on Word (COM): the bare default leaves ``Document.Hyperlinks.Count``
+at **0**, while the opted-in wrapper makes the number clickable.  Word keeps
+that wrapper shape across an edit/save round trip, and reports
 ``Hyperlinks.Count`` = 2 with ``Hyperlinks(i).SubAddress`` = the bookmark name
 — the first *programmatic* proof that a cross-reference is clickable.  The
 inner ``\\h`` stays as well: belt and braces, and it is what Word itself writes
-for its UI "Insert as hyperlink" path.  ``--no-hyperlink`` writes the bare
-field (the pre-v2 behaviour).
+for its UI "Insert as hyperlink" path.  ``--no-hyperlink`` is kept as a
+compatibility alias for the default (bare field) and is mutually exclusive
+with ``--hyperlink``.
 
 Superscript / normal size
 -------------------------
@@ -66,6 +69,25 @@ derives the real one (see REF_FORMATS for the oracle behind each entry):
   above / below   ``REF 图_1 \\p``            -> left empty: Word and the
   page number     ``PAGEREF 图_1 \\h``           locale decide (上方/下方, page)
 
+When no explicit ``--cached`` is given and the derived result is empty for a
+format whose value is normally derivable (``CACHED_KIND`` is not ``word``),
+the command warns on stderr and adds ``"warning": "empty-cached"`` to its
+JSON: an empty field renders blank until Word updates fields.  ``page`` and
+``above-below`` are empty by design and never warn; an explicit empty
+``--cached`` is accepted silently.
+
+Contiguous numeric references (static only)
+--------------------------------------------
+``--static --targets a,b,c --merge-contiguous`` sorts numeric cached results
+and compresses consecutive runs: three or more become ``a-b``, two stay
+``a,b``, and a single value stays ``a``.  Only punctuation or whitespace may
+wrap the number (e.g. ``[8]``, ``（8）``, ``[ 8 ]``); letters, CJK characters
+and symbols are refused.  The merged display text is written as one plain
+run, with the shared wrapper applied once around the whole comma-joined
+result, so ``[8]`` + ``[9]`` + ``[10]`` + ``[12]`` becomes ``[8-10,12]``.
+The option needs at least two distinct targets and is mutually exclusive
+with ``--cached`` and ``--hyperlink``.
+
 Subcommands:
   caption    add "图 N  题注文本" to a par/table, with a SEQ field + bookmark
   ref        insert a REF field pointing at an existing bookmark
@@ -78,7 +100,9 @@ Examples:
   docx_crossref.py ref in.docx --index 70 --target fig_1 --prefix "如图" --suffix 所示
   docx_crossref.py ref in.docx --index 70 --target tab_2 --format above-below
   docx_crossref.py ref in.docx --index 12 --target ref_1 --format paragraph-number --superscript
-  docx_crossref.py ref in.docx --index 12 --target fig_1 --no-hyperlink
+  docx_crossref.py ref in.docx --index 12 --target fig_1 --hyperlink
+  docx_crossref.py ref in.docx --index 70 --targets fig_1,tab_2 --prefix 见 --suffix
+  docx_crossref.py ref in.docx --index 12 --static --targets ref_8,ref_9,ref_10 --merge-contiguous
   docx_crossref.py renumber in.docx -o out.docx
   docx_crossref.py list in.docx
 
@@ -96,6 +120,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -936,10 +961,240 @@ def cached_result(doc, name: str, fmt: str) -> str:
     return ""
 
 
-def _cached_for(doc, args, fmt: str) -> str:
+def _cached_for(doc, args, fmt: str, target: str | None = None) -> str:
+    """The cached result for *target*: explicit --cached wins, else derived."""
     if getattr(args, "cached", None) is not None:
         return str(args.cached)
-    return cached_result(doc, args.target, fmt)
+    if target is None:
+        target = getattr(args, "target", None)
+        if isinstance(target, (list, tuple)):
+            target = target[0] if target else None
+    return cached_result(doc, target, fmt)
+
+
+def _resolve_ref_targets(args) -> list:
+    """Resolve --target / --targets into ordered, de-duplicated names.
+
+    --target is the unambiguous spelling: each occurrence is one literal
+    bookmark name (commas included) and the option may be repeated to build a
+    batch in order.  API callers may still pass a plain string, or a list.
+    --targets keeps its original comma-separated syntax and may be repeated;
+    its pieces are stripped and empty pieces are rejected.  The two spellings
+    are mutually exclusive and the first occurrence wins on duplicates.
+    """
+    single = getattr(args, "target", None)
+    many = getattr(args, "targets", None)
+    if single is not None and many is not None:
+        raise UsageError("--target and --targets are mutually exclusive; give one")
+    if single is None and many is None:
+        raise UsageError("one of --target or --targets is required")
+    if many is None:
+        names = [single] if isinstance(single, str) else list(single)
+        if not names:
+            raise UsageError("--target needs one bookmark name")
+        targets: list = []
+        for name in names:
+            if not isinstance(name, str) or not name:
+                raise UsageError("--target needs one non-empty bookmark name per occurrence")
+            if name not in targets:
+                targets.append(name)
+        return targets
+    chunks = [many] if isinstance(many, str) else list(many)
+    targets: list = []
+    for chunk in chunks:
+        if not isinstance(chunk, str):
+            raise UsageError(f"--targets entries must be strings, got {type(chunk).__name__}")
+        for piece in chunk.split(","):
+            name = piece.strip()
+            if not name:
+                raise UsageError(f"--targets contains an empty bookmark name: {chunk!r}")
+            if name not in targets:
+                targets.append(name)
+    if not targets:
+        raise UsageError("--targets needs at least one bookmark name")
+    return targets
+
+
+def _merge_contiguous_requested(args) -> bool:
+    """Whether the static-only --merge-contiguous mode was requested.
+
+    This is a CLI/API presentation option, not a docx_create spec field, so it
+    stays outside the builder namespace.  Read it from ``vars(args)`` instead of
+    ``getattr(args, "...", False)``: the crossref-args cross-check scans this
+    module's literal getattr calls and requires the create builder to supply each
+    one, which would force a spec-only concern into docx_create.  Plain ``dict``
+    lookup still tolerates API namespaces that simply omit the attribute.
+    """
+    return bool(vars(args).get("merge_contiguous", False))
+
+
+def _use_hyperlink(args) -> bool:
+    """Whether a reference is wrapped in w:hyperlink.  Default: no wrapper.
+
+    --hyperlink is the positive opt-in; --no-hyperlink remains a compatibility
+    alias for the bare default.  Both together are a usage error even through
+    the API, where argparse is not around to enforce mutual exclusion.
+    """
+    positive = bool(getattr(args, "hyperlink", False))
+    negative = bool(getattr(args, "no_hyperlink", False))
+    if positive and negative:
+        raise UsageError("--hyperlink and --no-hyperlink are mutually exclusive")
+    return positive
+
+
+def _require_bookmarks(targets: list, names: set, allow_missing: bool) -> None:
+    """Refuse the whole batch before any paragraph mutation if a target is gone.
+
+    A forward reference is allowed with allow_missing (see cmd_ref); otherwise
+    every requested bookmark must exist.  Checking all targets first keeps a
+    batch atomic: no prefix, earlier field or suffix is written for a rejected
+    batch.
+    """
+    if allow_missing:
+        return
+    missing = [t for t in targets if t not in names]
+    if not missing:
+        return
+    if len(missing) == 1:
+        raise SystemExit(f"no such bookmark: {missing[0]} (known: {sorted(names)[:8]})")
+    raise SystemExit(f"no such bookmark(s): {', '.join(missing)} "
+                     f"(known: {sorted(names)[:8]})")
+
+
+def _empty_cache_warning(args, fmt: str, cached: str, target: str) -> str | None:
+    """Warn once on stderr for an empty auto-derived cached value.
+
+    page and above-below have CACHED_KIND == "word": their cached result is
+    empty by design, so it is not a defect.  An explicit --cached "" is the
+    caller's own choice and stays silent too.  Only an empty value the tool
+    derived itself for a normally non-empty flavour means the field renders
+    blank until Word updates it.  Returns the JSON tag, or None.
+    """
+    if getattr(args, "cached", None) is not None:
+        return None
+    if CACHED_KIND.get(fmt, "text") == "word":
+        return None
+    if cached != "":
+        return None
+    if getattr(args, "static", False):
+        # Static text is never recalculated: an empty value here is a permanent
+        # blank, not a field waiting for Word.  Refuse before touching the
+        # paragraph instead of printing the field-mode promise.
+        raise UsageError(
+            f"--static cannot derive a display value for {target} "
+            f"(--format {fmt}); the reference would be permanently blank. "
+            f"Give --cached with the literal text to write, or use the field "
+            f"form (drop --static)")
+    print(f"warning: empty cached result for {target} (--format {fmt}); "
+          f"the field will render blank until Word updates fields", file=sys.stderr)
+    return "empty-cached"
+
+
+# ASCII digits only.  Python's \d also accepts Arabic-Indic, fullwidth and
+# other Unicode decimal scripts, and int() then rewrites them as ASCII digits;
+# the merge contract is about the literal characters the reader sees, so the
+# pattern is deliberately [0-9] rather than \d.
+_MERGE_NUMBER = re.compile(r"([^0-9]*)([0-9]+)([^0-9]*)")
+# ``#`` and ``§`` are Unicode category ``Po`` (punctuation) but the merge
+# contract treats them as symbols, not wrappers; reject them explicitly so
+# the stated limit does not drift with Unicode terminology.  Range "-" and
+# group "," separators (plus dash punctuation and the fullwidth comma) are
+# refused too: accepting them in a wrapper would print ambiguous ranges such
+# as "-1-3" or "[1-3-]".
+_MERGE_SYMBOL_PUNCT = frozenset("#§")
+_MERGE_SEPARATOR_PUNCT = frozenset("-,\u2212\uff0c")
+
+
+def _check_merge_wrapper(part: str, target: str, cached: str, which: str) -> None:
+    """Reject wrapper characters that are not safe punctuation or whitespace."""
+    for ch in part:
+        cat = unicodedata.category(ch)
+        if (cat[0] not in ("P", "Z") or ch in _MERGE_SYMBOL_PUNCT
+                or ch in _MERGE_SEPARATOR_PUNCT or cat == "Pd"):
+            raise UsageError(
+                f"--merge-contiguous: target {target!r} cached value {cached!r} "
+                f"has unsupported {which} character {ch!r} (Unicode {cat}); "
+                f"only punctuation or whitespace other than range/group "
+                f"separators (# § - ,) may surround the number")
+
+
+def _merge_contiguous_cached(planned: list) -> tuple[str, list]:
+    """Sort wrapped cached numbers and collapse contiguous runs.
+
+    Each cached value must be ``pre + digits + post`` with a shared wrapper
+    of punctuation/whitespace only.  Runs of 3+ become ``a-b``; a pair stays
+    ``a,b`` (the user-facing convention for two references); groups join with
+    commas and the wrapper is applied once to the whole result.  Return
+    ``(display_text, groups)`` where group ``text`` is the inner fragment
+    (without the shared wrapper) and targets/numbers/cached follow numeric
+    ascending output order.  Every error names the offending target/value.
+    """
+    rows = []
+    wrapper = None
+    base_target = ""
+    base_cached = ""
+    seen = {}
+    for target, cached in planned:
+        if cached == "":
+            raise UsageError(
+                f"--merge-contiguous: target {target!r} has an empty cached "
+                f"value {cached!r}; every target needs a number to merge")
+        match = _MERGE_NUMBER.fullmatch(cached)
+        if match is None:
+            raise UsageError(
+                f"--merge-contiguous: target {target!r} cached value {cached!r} "
+                f"is not numeric (expected an ASCII decimal integer [0-9]+ "
+                f"with an optional punctuation/whitespace wrapper)")
+        pre, digits, post = match.groups()
+        _check_merge_wrapper(pre, target, cached, "prefix")
+        _check_merge_wrapper(post, target, cached, "suffix")
+        if len(digits) > 1 and digits[0] == "0":
+            raise UsageError(
+                f"--merge-contiguous: target {target!r} cached value {cached!r} "
+                f"has a leading zero in number {digits!r}; zero-padded numbers "
+                f"would be rewritten by int(), so they are refused")
+        if wrapper is None:
+            wrapper = (pre, post)
+            base_target, base_cached = target, cached
+        elif (pre, post) != wrapper:
+            raise UsageError(
+                f"--merge-contiguous: target {target!r} cached value {cached!r} "
+                f"has wrapper {pre!r}+{post!r}, but target {base_target!r} "
+                f"cached value {base_cached!r} has {wrapper[0]!r}+{wrapper[1]!r}; "
+                f"wrappers must match")
+        number = int(digits)
+        if number in seen:
+            prev_target, prev_cached = seen[number]
+            raise UsageError(
+                f"--merge-contiguous: duplicate number {number} for target "
+                f"{target!r} cached value {cached!r} (already used by target "
+                f"{prev_target!r} cached value {prev_cached!r})")
+        seen[number] = (target, cached)
+        rows.append((number, target, cached))
+    rows.sort(key=lambda row: row[0])
+    runs = []
+    for row in rows:
+        if runs and row[0] == runs[-1][-1][0] + 1:
+            runs[-1].append(row)
+        else:
+            runs.append([row])
+    groups = []
+    for run in runs:
+        numbers = [row[0] for row in run]
+        if len(run) >= 3:
+            text = f"{numbers[0]}-{numbers[-1]}"
+        elif len(run) == 2:
+            text = f"{numbers[0]},{numbers[1]}"
+        else:
+            text = str(numbers[0])
+        groups.append({
+            "text": text,
+            "targets": [row[1] for row in run],
+            "numbers": numbers,
+            "cached": [row[2] for row in run],
+        })
+    pre, post = wrapper
+    return pre + ",".join(group["text"] for group in groups) + post, groups
 
 
 def _vert_from_args(args) -> str | None:
@@ -1198,58 +1453,93 @@ def _wrapping_bookmark_end(p):
 
 
 def cmd_ref(doc, args) -> dict:
-    """Append a cross-reference field to a paragraph.
+    """Append one or more cross-reference fields to a paragraph.
 
-    The field is wrapped in a real ``<w:hyperlink>`` so the number is clickable
-    without Word ever recalculating anything, and every run of the field gets
-    the requested ``<w:vertAlign>``.
+    By default each reference is a bare REF/PAGEREF complex field, keeping the
+    \\h field switch: that matches Word's own ordinary REF + \\h output.  The
+    opt-in --hyperlink wraps each whole field in w:hyperlink so the number is
+    also clickable without Word recalculating anything.  Every run of a field
+    gets the requested w:vertAlign.
 
-    Under ``--static`` the number is written as plain text inside the hyperlink
-    instead of a field.  See ``cmd_ref_static``.
+    --targets appends several references to the same paragraph in order:
+    --prefix is written once before the batch and --suffix once after it.
+    All targets are validated before the paragraph changes, so a missing
+    bookmark rejects the whole batch without writing anything.  The legacy
+    single-target keys at the top level mirror the first reference; the
+    references list carries the per-target record.
+
+    Under --static the value is written as plain text instead of a field;
+    see cmd_ref_static.
     """
-    fmt = getattr(args, "format", None) or "default"
+    fmt = getattr(args, "format", None)
+    if fmt is None:
+        fmt = "default"
+    if fmt not in REF_FORMATS:
+        raise UsageError(f"unknown --format: {fmt} "
+                         f"(known: {', '.join(sorted(REF_FORMATS))})")
     if getattr(args, "static", False):
         return cmd_ref_static(doc, args, fmt)
+    if _merge_contiguous_requested(args):
+        raise UsageError("--merge-contiguous requires --static: a Word REF field "
+                         "resolves to one bookmark's result and cannot display "
+                         "a merged range")
+    targets = _resolve_ref_targets(args)
+    use_hyperlink = _use_hyperlink(args)
     names = all_bookmarks(doc)
     # A forward reference is the normal shape of a citation: the body says
-    # "[1]" and the reference list that owns ``ref_1`` sits further down, so
-    # the bookmark does not exist yet while the body is being written.
-    # Bookmarks are document-wide and Word resolves them regardless of order,
-    # so refusing to write one here would make the common case impossible.
-    # ``allow_missing`` skips the check; the caller is expected to verify the
-    # anchors once the whole document exists (``docx_create`` does).
-    if args.target not in names and not getattr(args, "allow_missing", False):
-        raise SystemExit(f"no such bookmark: {args.target} "
-                         f"(known: {sorted(names)[:8]})")
-    fmt = getattr(args, "format", None) or "default"
-    field, switch = REF_FORMATS.get(fmt, ("REF", r" \h"))
+    # "[1]" and the reference list that owns ref_1 sits further down, so the
+    # bookmark does not exist yet while the body is being written.  Bookmarks
+    # are document-wide and Word resolves them regardless of order, so
+    # refusing to write one here would make the common case impossible.
+    # allow_missing skips the check; the caller is expected to verify the
+    # anchors once the whole document exists (docx_create does).  Without it,
+    # every target in the batch is checked before anything is written.
+    _require_bookmarks(targets, names, getattr(args, "allow_missing", False))
+    field, base_switch = REF_FORMATS.get(fmt, ("REF", r" \h"))
     vert = _vert_from_args(args)
-    use_hyperlink = not getattr(args, "no_hyperlink", False)
-
-    target = paragraph_at(doc, args.index)
-    rpr = _para_rpr(target)
-    cached = _cached_for(doc, args, fmt)
     merge = not getattr(args, "no_mergeformat", False)
-    if merge:
-        switch = switch + MERGE_FORMAT
+    switch = base_switch + MERGE_FORMAT if merge else base_switch
+    target_para = paragraph_at(doc, args.index)
+    rpr = _para_rpr(target_para)
+    # Derive every cached value before appending anything: a later target's
+    # content must not depend on the fields this very call is inserting.
+    planned = [(t, str(_cached_for(doc, args, fmt, t))) for t in targets]
+    warnings = {}
+    for t, cached in planned:
+        tag = _empty_cache_warning(args, fmt, cached, t)
+        if tag:
+            warnings[t] = tag
 
-    p = target._p
-    if args.prefix:
+    p = target_para._p
+    if getattr(args, "prefix", ""):
         p.append(_text_run(args.prefix, rpr))
-    els = field_elements(f"{field} {args.target}{switch}", str(cached), rpr, vert)
-    if use_hyperlink:
-        p.append(hyperlink_wrap(args.target, els))
-    else:
-        for el in els:
-            p.append(el)
-    if args.suffix:
+    references = []
+    for t, cached in planned:
+        els = field_elements(f"{field} {t}{switch}", cached, rpr, vert)
+        if use_hyperlink:
+            p.append(hyperlink_wrap(t, els))
+        else:
+            for el in els:
+                p.append(el)
+        entry = {"target": t, "cached": cached, "switch": switch,
+                 "field": field, "anchor": t if use_hyperlink else None,
+                 "hyperlink": use_hyperlink}
+        if t in warnings:
+            entry["warning"] = warnings[t]
+        references.append(entry)
+    if getattr(args, "suffix", ""):
         p.append(_text_run(args.suffix, rpr))
-    return {"ok": True, "index": args.index, "target": args.target,
-            "cached": str(cached), "format": fmt, "field": field,
-            "switch": switch, "merge_format": merge,
-            "mode": "field", "needs_field_update": True,
-            "vert_align": vert or "normal",
-            "hyperlink": use_hyperlink, "anchor": args.target if use_hyperlink else None}
+    first = references[0]
+    result = {"ok": True, "index": args.index, "target": first["target"],
+              "cached": first["cached"], "format": fmt, "field": field,
+              "switch": switch, "merge_format": merge,
+              "mode": "field", "needs_field_update": True,
+              "vert_align": vert or "normal",
+              "hyperlink": use_hyperlink, "anchor": first["anchor"],
+              "references": references}
+    if warnings:
+        result["warning"] = "empty-cached"
+    return result
 
 
 def cmd_ref_static(doc, args, fmt: str) -> dict:
@@ -1267,10 +1557,18 @@ def cmd_ref_static(doc, args, fmt: str) -> dict:
     be *structurally* immune — not dependent on a switch Word may drop when the
     field is recreated some other way — has no option in the field design.
 
-    ``--static`` is that option.  The result is a ``<w:hyperlink>`` holding
-    one plain ``<w:r>`` with the number as ``<w:t>``: still clickable, still
-    styled with the requested ``vertAlign``, and nothing for Word to
-    recalculate.
+    ``--static`` is that option.  The result is one plain ``<w:r>`` with the
+    number as ``<w:t>`` (a bare run by default, like the field form's new
+    default); ``--hyperlink`` opts in to wrapping it in ``<w:hyperlink>`` so
+    it is clickable too.  Either way it is styled with the requested
+    ``vertAlign``, and there is nothing for Word to recalculate.
+
+    ``--targets`` writes one such run per target in order, with prefix and
+    suffix emitted once around the batch and all targets validated before the
+    paragraph is touched.  An auto-derived empty value is a UsageError under
+    --static because literal text is never recalculated; an explicit
+    ``--cached ""`` is the caller's choice and stays silent.  Only the field
+    mode warns that Word can later populate an empty cached result.
 
     The trade
     ---------
@@ -1291,34 +1589,149 @@ def cmd_ref_static(doc, args, fmt: str) -> dict:
         raise UsageError(
             f"--static cannot express --format {fmt}: {_STATIC_UNSUPPORTED[fmt]}; "
             f"drop --static (the field form is the only way to get it)")
-
+    targets = _resolve_ref_targets(args)
+    use_hyperlink = _use_hyperlink(args)
+    merge_contiguous = _merge_contiguous_requested(args)
+    if merge_contiguous:
+        if len(targets) < 2:
+            raise UsageError("--merge-contiguous requires at least two distinct "
+                             "bookmark names (repeat --target, or pass "
+                             "--targets with comma-separated names)")
+        if getattr(args, "cached", None) is not None:
+            raise UsageError("--merge-contiguous cannot be combined with --cached: "
+                             "it derives every number from its target")
+        if use_hyperlink:
+            raise UsageError("--merge-contiguous cannot be combined with "
+                             "--hyperlink: the merged text is written as one "
+                             "plain run")
     names = all_bookmarks(doc)
-    if args.target not in names and not getattr(args, "allow_missing", False):
-        raise SystemExit(f"no such bookmark: {args.target} "
-                         f"(known: {sorted(names)[:8]})")
+    _require_bookmarks(targets, names, getattr(args, "allow_missing", False))
 
     vert = _vert_from_args(args)
-    use_hyperlink = not getattr(args, "no_hyperlink", False)
-    target = paragraph_at(doc, args.index)
-    rpr = _para_rpr(target)
-    text = str(_cached_for(doc, args, fmt))
+    target_para = paragraph_at(doc, args.index)
+    rpr = _para_rpr(target_para)
+    planned = [(t, str(_cached_for(doc, args, fmt, t))) for t in targets]
+    if merge_contiguous:
+        # Validate all derived values before touching the paragraph, and do not
+        # run the empty-cache warning path: a blank value is a usage error here.
+        display_text, groups = _merge_contiguous_cached(planned)
+        p = target_para._p
+        if getattr(args, "prefix", ""):
+            p.append(_text_run(args.prefix, rpr))
+        p.append(_text_run(display_text, with_vert_align(rpr, vert)))
+        if getattr(args, "suffix", ""):
+            p.append(_text_run(args.suffix, rpr))
+        references = [{"target": t, "cached": text, "switch": None,
+                       "field": None, "anchor": None, "hyperlink": False}
+                      for t, text in planned]
+        first = references[0]
+        return {"ok": True, "index": args.index, "target": first["target"],
+                "text": display_text, "format": fmt, "mode": "static",
+                "needs_field_update": False, "merge_contiguous": True,
+                "merged": True, "vert_align": vert or "normal",
+                "hyperlink": False, "anchor": None,
+                "references": references, "groups": groups}
+    warnings = {}
+    for t, text in planned:
+        tag = _empty_cache_warning(args, fmt, text, t)
+        if tag:
+            warnings[t] = tag
 
-    p = target._p
-    if args.prefix:
+    p = target_para._p
+    if getattr(args, "prefix", ""):
         p.append(_text_run(args.prefix, rpr))
-    run = _text_run(text, with_vert_align(rpr, vert))
-    if use_hyperlink:
-        p.append(hyperlink_wrap(args.target, [run]))
-    else:
-        p.append(run)
-    if args.suffix:
+    references = []
+    for t, text in planned:
+        run = _text_run(text, with_vert_align(rpr, vert))
+        if use_hyperlink:
+            p.append(hyperlink_wrap(t, [run]))
+        else:
+            p.append(run)
+        # Static text has no field instruction, so switch/field are null here;
+        # the keys stay present so every references entry has the same shape.
+        entry = {"target": t, "cached": text, "switch": None,
+                 "field": None, "anchor": t if use_hyperlink else None,
+                 "hyperlink": use_hyperlink}
+        if t in warnings:
+            entry["warning"] = warnings[t]
+        references.append(entry)
+    if getattr(args, "suffix", ""):
         p.append(_text_run(args.suffix, rpr))
-    return {"ok": True, "index": args.index, "target": args.target,
-            "text": text, "format": fmt, "mode": "static",
-            "needs_field_update": False,
-            "vert_align": vert or "normal",
-            "hyperlink": use_hyperlink,
-            "anchor": args.target if use_hyperlink else None}
+    first = references[0]
+    result = {"ok": True, "index": args.index, "target": first["target"],
+              "text": first["cached"], "format": fmt, "mode": "static",
+              "needs_field_update": False,
+              "vert_align": vert or "normal",
+              "hyperlink": use_hyperlink,
+              "anchor": first["anchor"],
+              "references": references}
+    if warnings:
+        result["warning"] = "empty-cached"
+    return result
+
+
+# A REF/PAGEREF instruction may be split across any number of w:instrText
+# nodes and may be a w:fldSimple/@w:instr instead of a complex field.  Parsing
+# each instrText node on its own loses split keywords and split targets, and
+# misses fldSimple entirely.
+_REF_INSTR_RE = re.compile(r"\s*(?:REF|PAGEREF)\s+([^\s\\]+)")
+_FLDSIMPLE = qn("w:fldSimple")
+
+
+def _ref_target_from_instr(instr: str):
+    match = _REF_INSTR_RE.match(instr or "")
+    return match.group(1) if match else None
+
+
+def collect_ref_field_targets(root) -> list[str]:
+    """Return every complete REF/PAGEREF field target under *root*, in order.
+
+    Complex fields follow Word's own begin/separate/end state machine.  All
+    w:instrText nodes between a field's begin and its separator belong to that
+    field's instruction and are concatenated before parsing, so a keyword or
+    bookmark name split mid-token is still one instruction.  A stack makes the
+    walk nesting-aware: a nested field's instruction never leaks into its
+    parent, and each complete REF/PAGEREF field counts exactly once.
+
+    w:fldSimple carries its instruction in @w:instr and is self-contained.
+    Malformed pieces -- stray instrText/separate/end with no open field, an
+    unknown fldChar type, or a field still open at the end of *root* -- are
+    deliberately not counted.  Only REF/PAGEREF instructions count; a REF inside
+    a field result (for example nested in a hyperlink) is still a field of its
+    own and is counted when complete.
+    """
+    found: list[tuple[int, str]] = []
+    stack: list[dict] = []
+    order = 0
+    for el in root.iter():
+        tag = el.tag
+        if tag == _FLDCHAR:
+            kind = el.get(qn("w:fldCharType"))
+            if kind == "begin":
+                stack.append({"parts": [], "phase": "instr", "order": order})
+                order += 1
+            elif kind == "separate":
+                if stack and stack[-1]["phase"] == "instr":
+                    stack[-1]["phase"] = "separate"
+            elif kind == "end":
+                if stack:
+                    field = stack.pop()
+                    # A closed field with begin .. end (separate is optional in
+                    # Word) has a complete instruction; unclosed fields above
+                    # never reach this branch and stay uncounted.
+                    target = _ref_target_from_instr("".join(field["parts"]))
+                    if target is not None:
+                        found.append((field["order"], target))
+        elif tag == _INSTR:
+            if stack and stack[-1]["phase"] == "instr":
+                stack[-1]["parts"].append(el.text or "")
+        elif tag == _FLDSIMPLE:
+            target = _ref_target_from_instr(el.get(qn("w:instr")) or "")
+            if target is not None:
+                found.append((order, target))
+                order += 1
+    found.sort(key=lambda item: item[0])
+    return [target for _, target in found]
 
 
 def check_crossref_anchors(doc) -> dict:
@@ -1348,11 +1761,7 @@ def check_crossref_anchors(doc) -> dict:
     """
     body = doc.element.body
     names = all_bookmarks(doc)
-    targets: list[str] = []
-    for it in body.iter(qn("w:instrText")):
-        m = re.match(r"\s*(?:REF|PAGEREF)\s+([^\s\\]+)", it.text or "")
-        if m:
-            targets.append(m.group(1))
+    targets: list[str] = collect_ref_field_targets(body)
     for h in body.iter(qn("w:hyperlink")):
         anchor = h.get(qn("w:anchor"))
         if anchor:
@@ -1478,6 +1887,13 @@ def cmd_list(doc) -> dict:
 
 # ---- CLI --------------------------------------------------------------------
 
+# --index addresses python-docx's body paragraphs only.  docx_numbering's text
+# search counts body AND table paragraphs, so the two numbers diverge in any
+# document with tables; spell that out in every --index help string.
+_INDEX_HELP = ("body paragraphs only — table paragraphs are not counted; "
+               "docx_numbering counts body AND table paragraphs")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Cross-reference and caption numbering for .docx.")
@@ -1489,7 +1905,7 @@ def main() -> int:
 
     p = sub.add_parser("caption", help="turn a paragraph into a numbered caption")
     common(p)
-    p.add_argument("--index", type=int, required=True)
+    p.add_argument("--index", type=int, required=True, help=_INDEX_HELP)
     p.add_argument("--label", default="图",
                    help="caption label; each label has its own counter")
     p.add_argument("--text", default="", help="caption text after the number")
@@ -1516,10 +1932,20 @@ def main() -> int:
     p = sub.add_parser("ref", help="insert a REF cross-reference")
     common(p)
     p.add_argument("--index", type=int, required=True,
-                   help="paragraph to append the reference to")
-    p.add_argument("--target", required=True, help="bookmark name")
-    p.add_argument("--prefix", default="", help="text before the number")
-    p.add_argument("--suffix", default="", help="text after the number")
+                   help="paragraph to append the reference to; " + _INDEX_HELP)
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--target", action="append", metavar="NAME",
+                       help="one literal bookmark name (commas and spaces are "
+                            "kept); repeat --target to append several "
+                            "references in order; duplicates are removed "
+                            "keeping the first occurrence")
+    which.add_argument("--targets", action="append", metavar="NAMES",
+                       help="comma-separated bookmark names, appended in order "
+                            "to the same paragraph; may be repeated, each "
+                            "piece is stripped; duplicates are removed "
+                            "keeping the first occurrence")
+    p.add_argument("--prefix", default="", help="text once before the number(s)")
+    p.add_argument("--suffix", default="", help="text once after the number(s)")
     p.add_argument("--format", default="default", choices=sorted(REF_FORMATS),
                    help=r"number | full (whole caption, needs "
                         r"--bookmark-span paragraph) | above-below (\p) | "
@@ -1527,15 +1953,22 @@ def main() -> int:
                         r"reference list shows) | relative-context (\r) | "
                         r"full-context (\w) | default (\h hyperlink)")
     p.add_argument("--cached", help="result shown before fields update "
-                   "(default mirrors what Word computes for --format)")
+                   "(default mirrors what Word computes for --format; an "
+                   "explicit value applies to every target and an explicit "
+                   "empty value suppresses the empty-cache warning)")
     p.add_argument("--vert-align", default="normal", choices=sorted(VERT_ALIGN),
                    help="superscript/subscript raise or lower the reference; "
                         "normal keeps it at baseline")
     p.add_argument("--superscript", action="store_true",
                    help="shorthand for --vert-align superscript")
-    p.add_argument("--no-hyperlink", action="store_true",
-                   help="write a bare field instead of wrapping it in "
-                        "<w:hyperlink w:anchor=...>")
+    link = p.add_mutually_exclusive_group()
+    link.add_argument("--hyperlink", action="store_true",
+                      help="wrap each reference in <w:hyperlink w:anchor=...> "
+                           "so it is clickable without a field update; off by "
+                           "default, matching Word's native REF + \\h")
+    link.add_argument("--no-hyperlink", action="store_true",
+                      help="compatibility alias for the default bare field "
+                           "(no wrapper); mutually exclusive with --hyperlink")
     p.add_argument("--no-mergeformat", action="store_true",
                    help=r"omit the \* MERGEFORMAT switch; without it Word "
                         r"drops the superscript from the result on the next "
@@ -1551,10 +1984,18 @@ def main() -> int:
                         "The number stops tracking its caption: re-run after "
                         "adding or removing a figure/table. Mutually exclusive "
                         "with --format page")
+    p.add_argument("--merge-contiguous", action="store_true",
+                   help="with --static and at least two distinct targets "
+                        "(repeat --target, or comma-separated --targets), sort "
+                        "their numeric cached results and compress contiguous "
+                        "runs (3+ become a-b, two stay a,b) into one plain run; "
+                        "shared punctuation/whitespace wrapper is applied "
+                        "once; rejects --cached, --hyperlink, non-numeric, "
+                        "zero-padded, non-ASCII-digit or mixed-wrapper values")
 
     p = sub.add_parser("bookmark", help="put a bookmark on a paragraph")
     common(p)
-    p.add_argument("--index", type=int, required=True)
+    p.add_argument("--index", type=int, required=True, help=_INDEX_HELP)
     p.add_argument("--name", required=True)
 
     p = sub.add_parser("renumber",

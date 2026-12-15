@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""merge_docs.py —— 合并两份 docx 为一份（保留 OMML 公式、样式、编号、图片关系）
+r"""merge_docs.py —— 合并两份 docx 为一份（保留 OMML 公式、样式、编号、图片与超链接关系）
 
 解决什么问题
 ------------
@@ -16,8 +16,11 @@ python-docx 做不了跨包合并（styles/numbering/media 关系各自独立）
    ``w:abstractNumId`` 找齐，连带递归依赖）。**base 没有 numbering.xml 而 src 有
    → 整个文件直接搬**，同时补 [Content_Types] 的 Override 与 document.xml.rels
    的关系条目。src 有而 base 无的 ``w:numPr`` 引用因此不再错乱/静默丢失。
-3. **media 关系重映射**：src 的图片复制进 base（文件名撞了就 ``_1`` 后缀去重），
-   ``r:embed`` 等 r: 属性撞号的新分配 rId，搬 body 时按映射改写。
+3. **关系重映射**：src 的图片复制进 base（文件名撞了就 ``_1`` 后缀去重）；
+   搬入正文实际引用的外部超链接关系也复制，并分配不冲突的新 rId。
+   ``r:embed`` / ``r:id`` 等 r: 属性搬 body 时按映射改写。其他暂不支持的
+   正文关系（oleObject / altChunk / headerReference 等）明确拒绝合并，
+   不留下指向 base 错误目标或悬空的旧 rId。
 4. **搬 body**：src 的块级元素（w:p/w:tbl…）逐个 deepcopy 进 base body，
    途中完成 rId 重映射。
 5. **分页符**：在 src 内容前插一个带 ``<w:br w:type="page"/>`` 的段落，让并入的
@@ -80,6 +83,98 @@ def load(path: str):
         names = z.namelist()
         blobs = {n: z.read(n) for n in names}
     return names, blobs
+
+
+class MergeError(Exception):
+    """源文档正文关系不受支持或已损坏；拒绝合并，不落半成品。"""
+
+
+def _attr_local(attr: str) -> str:
+    return attr.rsplit("}", 1)[-1]
+
+
+def _ref_label(el, attr: str) -> str:
+    return f"{etree.QName(el).localname}/@r:{_attr_local(attr)}"
+
+
+def _body_rel_refs(body):
+    """按文档序产出搬入正文里每个 r:* 属性引用：(元素, 属性名, rId)。
+
+    源 body 末尾的 sectPr 会被丢弃，不算搬入内容；段落级 sectPr 仍算。
+    """
+    for child in body:
+        if etree.QName(child).localname == "sectPr":
+            continue
+        for el in child.iter():
+            for attr, value in el.attrib.items():
+                if attr.startswith(f"{{{R}}}"):
+                    yield el, attr, value
+
+
+def _src_media_part(target: str) -> str:
+    """图片关系的 Target 相对 word/document.xml 解析成包内部件名。"""
+    return "word/" + target.lstrip("./")
+
+
+def _validate_source_relationships(src_body, src_rels, sb):
+    """先只读校验搬入正文实际引用的源关系，返回 Id -> Relationship 映射。
+
+    只支持能完整搬运的两类正文引用：内部图片、外部超链接（TargetMode=External）。
+    其余关系（oleObject / altChunk / header / footer / chart 等）或源内悬空引用
+    在动 base、打印进度、写输出之前一律抛 MergeError，绝不原样保留旧 rId。
+    """
+    src_by_id = {}
+    for rel in src_rels:
+        rid = rel.get("Id")
+        if not rid:
+            raise MergeError("源文档 word/_rels/document.xml.rels 存在缺少 Id 的关系；拒绝合并")
+        if rid in src_by_id:
+            raise MergeError(f"源文档 document.xml.rels 中关系 Id {rid!r} 重复；拒绝合并")
+        src_by_id[rid] = rel
+
+    for el, attr, rid in _body_rel_refs(src_body):
+        where = _ref_label(el, attr)
+        rel = src_by_id.get(rid)
+        if rel is None:
+            raise MergeError(
+                f"源文档正文 {where} 引用了不存在的关系 {rid!r}；拒绝合并，避免输出悬空引用")
+        rtype = rel.get("Type") or ""
+        mode = rel.get("TargetMode") or ""
+        target = rel.get("Target") or ""
+        if rtype.endswith("/hyperlink"):
+            if mode != "External":
+                raise MergeError(
+                    f"源文档正文 {where} 的超链接关系 {rid!r} 不是 TargetMode=\"External\"；"
+                    "暂不支持该关系，拒绝合并")
+            if not target:
+                raise MergeError(f"源文档外部超链接关系 {rid!r} 缺少 Target；拒绝合并")
+        elif rtype.endswith("/image"):
+            if mode == "External":
+                raise MergeError(
+                    f"源文档正文 {where} 引用了外部图片关系 {rid!r}；暂不支持该关系，拒绝合并")
+            if mode not in ("", "Internal"):
+                raise MergeError(
+                    f"源文档正文 {where} 的图片关系 {rid!r} TargetMode={mode!r} 无法识别；"
+                    "暂不支持该关系，拒绝合并")
+            if not target or _src_media_part(target) not in sb:
+                raise MergeError(
+                    f"源文档正文 {where} 引用的图片关系 {rid!r} 找不到部件 {target!r}；"
+                    "拒绝合并，避免输出悬空引用")
+        else:
+            raise MergeError(
+                f"源文档正文 {where} 引用了暂不支持合并的关系 {rid!r}"
+                f"（Type={rtype or '缺失'}）；拒绝合并，避免 r:id 碰撞或悬空")
+    return src_by_id
+
+
+def _allocate_rel_id(used: set[str]) -> str:
+    """分配 package 内未占用的关系 Id；used 含 base 旧 Id、src 旧 Id 与新分配。"""
+    n = 1
+    while f"rId{n}" in used:
+        n += 1
+    new_rid = f"rId{n}"
+    used.add(new_rid)
+    return new_rid
 
 
 def merge_styles(base: bytes, add: bytes) -> bytes:
@@ -170,9 +265,6 @@ def merge_numbering(bn: list[str], bb: dict, sn: list[str], sb: dict) -> None:
 
 
 def main(base_path: str, src_path: str, out_path: str) -> None:
-    print(f"基底: {Path(base_path).name}")
-    print(f"并入: {Path(src_path).name}")
-
     bn, bb = load(base_path)
     sn, sb = load(src_path)
 
@@ -182,6 +274,14 @@ def main(base_path: str, src_path: str, out_path: str) -> None:
     base_body = base_doc.find(q("body"))
     src_body = src_doc.find(q("body"))
 
+    rels_name = "word/_rels/document.xml.rels"
+    src_rels = etree.fromstring(sb[rels_name])
+    # 先只读校验源正文实际引用的关系；不支持/悬空时在打印进度前明确拒绝。
+    src_by_id = _validate_source_relationships(src_body, src_rels, sb)
+
+    print(f"基底: {Path(base_path).name}")
+    print(f"并入: {Path(src_path).name}")
+
     # 1. 样式合并
     if "word/styles.xml" in bb and "word/styles.xml" in sb:
         bb["word/styles.xml"] = merge_styles(bb["word/styles.xml"], sb["word/styles.xml"])
@@ -189,13 +289,12 @@ def main(base_path: str, src_path: str, out_path: str) -> None:
     # 2. 编号合并（裁定 3：补实现）
     merge_numbering(bn, bb, sn, sb)
 
-    # 3. 媒体关系：把 src 的 media 复制进 base，重映射 r:embed id
-    rels_name = "word/_rels/document.xml.rels"
+    # 3. 关系重映射：图片复制部件；正文实际引用的外部超链接复制关系属性。
+    #    两份包的旧 Id 都先占位，新 Id 不与任何旧 Id 或彼此碰撞。
     base_rels = etree.fromstring(bb[rels_name])
-    src_rels = etree.fromstring(sb[rels_name])
 
     base_rid = {rel.get("Id") for rel in base_rels}
-    next_n = 1
+    used_rids = set(base_rid) | set(src_by_id)
     rid_map: dict[str, str] = {}
     media_added = 0
 
@@ -207,7 +306,10 @@ def main(base_path: str, src_path: str, out_path: str) -> None:
         rtype = rel.get("Type") or ""
         if not rtype.endswith("/image"):
             continue
-        src_media = "word/" + tgt.lstrip("./")
+        if (rel.get("TargetMode") or "") == "External":
+            # 被搬入正文引用的外部图片关系已在上面明确拒绝；未引用的不用复制。
+            continue
+        src_media = _src_media_part(tgt)
         if src_media not in sb:
             continue
         # 目标文件名去重
@@ -220,11 +322,7 @@ def main(base_path: str, src_path: str, out_path: str) -> None:
         bb[f"word/media/{newname}"] = sb[src_media]
         base_media.add(f"word/media/{newname}")
         media_added += 1
-        # 新 rId
-        while f"rId{next_n}" in base_rid:
-            next_n += 1
-        new_rid = f"rId{next_n}"
-        base_rid.add(new_rid)
+        new_rid = _allocate_rel_id(used_rids)
         rid_map[rel.get("Id")] = new_rid
         nrel = etree.SubElement(base_rels, f"{{{PR}}}Relationship")
         nrel.set("Id", new_rid)
@@ -233,7 +331,28 @@ def main(base_path: str, src_path: str, out_path: str) -> None:
 
     print(f"  media: 新增 {media_added} 个")
 
-    # 4. 搬 body 元素（先重映射 r:embed）
+    # 为搬入正文实际引用的外部超链接复制关系（同号不同目标时各得新 Id）。
+    hyperlinks_added = 0
+    for el, attr, old in _body_rel_refs(src_body):
+        if old in rid_map:
+            continue
+        rel = src_by_id[old]  # 上方已逐条校验存在且受支持
+        rtype = rel.get("Type") or ""
+        if not rtype.endswith("/hyperlink"):
+            # 引用图片却不在 rid_map 只可能是校验后又被改动；同样明确拒绝。
+            raise MergeError(
+                f"源文档正文 {_ref_label(el, attr)} 的关系 {old!r} 无法重映射；拒绝合并")
+        new_rid = _allocate_rel_id(used_rids)
+        nrel = etree.SubElement(base_rels, f"{{{PR}}}Relationship")
+        nrel.set("Id", new_rid)
+        nrel.set("Type", rtype)
+        nrel.set("Target", rel.get("Target") or "")
+        nrel.set("TargetMode", "External")
+        rid_map[old] = new_rid
+        hyperlinks_added += 1
+    print(f"  hyperlinks: 新增 {hyperlinks_added} 个")
+
+    # 4. 搬 body 元素（重映射全部 r:* 属性，不只 r:embed / r:id）
     moved = 0
     for child in list(src_body):
         tag = etree.QName(child).localname
@@ -246,8 +365,10 @@ def main(base_path: str, src_path: str, out_path: str) -> None:
             for attr in list(el.attrib):
                 if attr.startswith(f"{{{R}}}"):
                     old = el.attrib[attr]
-                    if old in rid_map:
-                        el.attrib[attr] = rid_map[old]
+                    if old not in rid_map:
+                        raise MergeError(
+                            f"源文档正文 {_ref_label(el, attr)} 的关系 {old!r} 未能重映射；拒绝合并")
+                    el.attrib[attr] = rid_map[old]
         base_body.append(new_el)
         moved += 1
     print(f"  body: 搬入 {moved} 个块级元素")
@@ -325,7 +446,12 @@ def main_cli() -> int:
     except InputError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    main(args.base, args.src, args.out)
+    try:
+        main(args.base, args.src, args.out)
+    except MergeError as exc:
+        # 输入是合法 Word 包但内容关系处理不了：退 1、单行 error、无产物。
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

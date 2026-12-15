@@ -15,10 +15,13 @@ That is not hypothetical.  Measured before the fix:
     out   word/document.xml contains one <w:hyperlink>   <- the flag was ignored
     exit  0,  stdout {"ok": true, "crossrefs": 2}
 
-The spec vocabulary says ``hyperlink`` (positive, default true); ``cmd_ref``
-reads ``no_hyperlink`` (negative).  Forwarding one to the other is a no-op by
-construction.  The builder now translates, and this file pins the translation so
-the next person who renames a switch gets a red test instead of a quiet no-op.
+The spec vocabulary says ``hyperlink`` (positive); it used to default true, and
+now defaults false (a bare REF field, matching Word's native REF and the CLI
+default).  ``cmd_ref`` used to read only ``no_hyperlink`` (negative), so
+forwarding one to the other was a no-op by construction.  The builder now
+supplies the positive opt-in plus the explicit-false compatibility alias, and
+this file pins the translation so the next rename gets a red test instead of a
+quiet no-op.
 
 The second half of the file asserts the *observable* end state for each switch,
 because "the attribute arrived" is not the same claim as "the document changed".
@@ -57,8 +60,9 @@ def test_builder_supplies_every_attribute_cmd_ref_reads():
     caption_only = {"bookmark_span", "ref_bookmark", "drop_text", "pstyle",
                     "label", "text", "bookmark"}
     wanted = names - caption_only
-    # ``hyperlink`` is the spec-side spelling; ``cmd_ref`` must never read it.
-    assert "hyperlink" not in wanted
+    # ``hyperlink`` is now the positive opt-in both the spec and cmd_ref read;
+    # the builder must supply it as well as the negative compatibility alias.
+    assert "hyperlink" in wanted
 
     args = _crossref_field_args({"target": "g1"}, 0, "")
     missing = sorted(n for n in wanted if not hasattr(args, n))
@@ -68,9 +72,11 @@ def test_builder_supplies_every_attribute_cmd_ref_reads():
 
 
 def test_builder_defaults_match_the_field_form():
-    """No spec keys at all -> the ordinary REF field, hyperlinked, tracked."""
+    """No spec keys at all -> the ordinary bare REF field, not wrapped, tracked."""
     args = _crossref_field_args({"target": "g1"}, 0, "")
-    assert args.no_hyperlink is False       # default: do wrap
+    assert args.hyperlink is False          # default: bare field, matching CLI
+    assert args.no_hyperlink is False       # negative alias not explicitly set
+    assert args.targets is None             # single-target spec keeps --target
     assert args.static is False             # default: a real field
     assert args.no_mergeformat is False     # default: keep MERGEFORMAT
     assert args.vert_align == "normal"
@@ -130,6 +136,14 @@ def test_hyperlink_false_really_removes_the_hyperlink(tmp_path):
     assert "<w:hyperlink" not in _xml(out)
 
 
+def test_default_crossref_is_a_bare_field_without_hyperlink(tmp_path):
+    """Omitted ``hyperlink`` now means false: bare REF, no wrapper element."""
+    out = _build(BASE + [{"type": "crossref", "target": "g1"}], tmp_path)
+    xml = _xml(out)
+    assert "<w:hyperlink" not in xml
+    assert "<w:instrText" in xml and "REF g1" in xml
+
+
 def test_hyperlink_true_keeps_it(tmp_path):
     out = _build(BASE + [{"type": "crossref", "target": "g1",
                           "hyperlink": True}], tmp_path)
@@ -145,6 +159,16 @@ def test_static_true_writes_no_field(tmp_path):
     # field instruction in the document belongs to the reference.
     assert "REF" not in xml or "instrText" not in xml
     assert "<w:fldChar" not in xml
+    # Static now follows the same bare-by-default rule as the field form.
+    assert "<w:hyperlink" not in xml
+
+
+def test_static_explicit_hyperlink_wraps_the_run(tmp_path):
+    out = _build(BASE + [{"type": "crossref", "target": "g1",
+                          "static": True, "hyperlink": True}], tmp_path)
+    xml = _xml(out)
+    assert "<w:hyperlink" in xml and 'w:anchor="g1"' in xml
+    assert "<w:fldChar" not in xml and "<w:instrText" not in xml
 
 
 def test_static_keeps_superscript(tmp_path):

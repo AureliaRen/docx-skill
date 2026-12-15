@@ -62,6 +62,7 @@ import _bootstrap  # noqa: F401 — UTF-8 stdio on Windows
 # --------------------------------------------------------------------------
 
 import argparse
+import os
 import re
 import shutil
 import sys
@@ -466,22 +467,65 @@ def _script_runs(latex: str, rpr):
 
 
 # 段末独立编号：(1) / (2-1) / (3.2)
-_EQNUM_RE = re.compile(r"[\s\t\u3000]*\((\d+(?:[-.]\d+)?)\)[\s\t\u3000]*$")
+#
+# P47-A：`(` 前必须有明确分隔（空格 / 制表符 / 全角空格 / NBSP 等非换行空白）。
+# 旧版允许零分隔，于是把 `y=sin(2)`、`y=2(3)`、`x=x(2)` 这类**函数调用 /
+# 隐式乘法**的右括号误当编号剥掉，留下缺参的 `y=\sin`。紧贴前项的括号
+# 属于表达式本身，不再是编号候选；另外 `_extract_eqnum` 还会校验剥后
+# 剩余部分是一个完整表达式（见 `_is_complete_formula`）。
+_EQNUM_RE = re.compile(r"[^\S\r\n]+\((\d+(?:[-.]\d+)?)\)[^\S\r\n]*$")
+
+# 剥掉结尾编号之后不允许以这些字符收尾（悬空运算符 = 半截公式）。
+_EQNUM_BAD_TAIL = set("=+-−×÷·/,;<>≈≤≥≠≡∝±∓→←⇒*^_&")
+
+
+def _is_complete_formula(rest: str) -> bool:
+    """*rest* 去掉尾部编号后是否仍像一个完整表达式（P47-A）。
+
+    只拦明显残缺的尾巴：空串、无操作数、括号不配对、以悬空运算符收尾。
+    仍然保持老口径的「至少有关系符 / 强符号」—— 没有这层的话，单靠
+    `y=` 之类残片也会被当成编号公式。
+    """
+    s = rest.strip()
+    if not s:
+        return False
+    if not (any(c in L.OP_CHARS for c in s) or any(c in L.STRONG for c in s)):
+        return False
+    if not any(ch.isalnum() or ch in L.GREEK for ch in s):
+        return False
+    if s[-1] in _EQNUM_BAD_TAIL or s.endswith("\\"):
+        return False
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for ch in s:
+        if ch in "([{":
+            stack.append(ch)
+        elif ch in pairs:
+            if not stack or stack[-1] != pairs[ch]:
+                return False
+            stack.pop()
+    return not stack
 
 
 def _extract_eqnum(seg: dict) -> tuple[str, str] | None:
-    """公式片段尾部若是独立编号 (n) → 剥出来，返回 (编号, 剥后公式原文)。
+    """公式片段尾部若是带明确分隔的独立编号 (n) → 剥出来。
 
-    剥掉编号后必须仍含关系符/强符号（否则不算「编号公式」，保守不动）。
+    返回 (编号, 剥后公式 LaTeX)；不满足条件时返回 None（整段按原公式保留）。
+    `orig` 里 `(` 前必须真有空白分隔，且剥完剩下的必须是完整表达式。
     """
     orig = "".join(a["ch"] for a in seg["atoms"])
     m = _EQNUM_RE.search(orig)
     if not m:
         return None
     rest = orig[:m.start()].rstrip()
-    if not (any(c in L.OP_CHARS for c in rest) or any(c in L.STRONG for c in rest)):
+    if not _is_complete_formula(rest):
         return None
-    tex = re.sub(r"\s*\(\d+(?:[-.]\d+)?\)$", "", seg["latex"]).strip()
+    raw_latex = seg["latex"]
+    # 只剥尾部的这一组编号；`~` 是 latex 里 NBSP 分隔的形态（orig 中是 \xa0）。
+    pattern = re.compile(r"(?:[\s~]+)?\(" + re.escape(m.group(1)) + r"\)$")
+    tex = pattern.sub("", str(raw_latex).strip()).strip()
+    if not tex or tex == str(raw_latex).strip():
+        return None          # latex 侧没找到对应编号 → 宁可不剥，别丢原公式
     return m.group(1), tex
 
 
@@ -576,16 +620,38 @@ def _split_env_rows(body: str) -> list[str]:
     return rows
 
 
+def _splice_math(left: str, right: str) -> str:
+    r"""把环境外的前缀 / 后缀无损拼回相邻列（P47-C）。
+
+    保留原来两边的空格（`E = ` + `a` → `E = a`）；仅当边界会把控制词或
+    字母数字粘成一个新 token 时补一个空格（`\alpha` + `a`）。
+    """
+    if not left:
+        return right
+    if not right:
+        return left
+    a, b = left[-1], right[0]
+    if a.isalpha() and b.isalnum():
+        return left + " " + right
+    if a.isdigit() and b.isdigit():
+        return left + " " + right
+    return left + right
+
+
 def _parse_align(latex: str) -> list[dict] | None:
     r"""`\begin{align} a &= b \tag{1} \\ c &= d \end{align}` → 行结构。
 
     ``search``, not ``match``: a formula often carries a leading fragment such
-    as ``A = `` before the environment, and only the environment itself is of
-    interest here.
+    as ``E = `` before the environment. P47-C: the prefix / suffix outside the
+    environment are NOT dropped — the prefix joins the first row's left cell
+    and the suffix joins the last row's right cell (or its left cell when the
+    row has no right column, e.g. ``gather``).
     """
     m = _ALIGN_RE.search(latex)
     if not m:
         return None
+    prefix = latex[:m.start()]
+    suffix = latex[m.end():]
     rows: list[dict] = []
     for raw in _split_env_rows(m.group(3)):
         tag = label = None
@@ -606,7 +672,19 @@ def _parse_align(latex: str) -> list[dict] | None:
             left, right = raw, ""
         rows.append({"left": left.strip(), "right": right.strip(),
                      "tag": tag, "label": label})
-    return rows or None
+    if not rows:
+        return None
+    # P47-C：环境外的前缀 → 首行左列；环境外的后缀 → 末行右列（无右列则并入左列）。
+    # 旧版 search 之后只遍历 group(3)，前缀 `E=` / 后缀 `+F` 被静默截掉仍 rc=0。
+    if prefix.strip():
+        rows[0]["left"] = _splice_math(prefix, rows[0]["left"])
+    if suffix.strip():
+        last = rows[-1]
+        if last["right"]:
+            last["right"] = _splice_math(last["right"], suffix)
+        else:
+            last["left"] = _splice_math(last["left"], suffix)
+    return rows
 
 
 def _bookmark_name(key: str) -> str:
@@ -1084,26 +1162,8 @@ def _analyze(atoms: list[dict], fix_merged: bool, stats: dict | None = None,
                 stats["script_fixes"].append(
                     {"p": idx, "before": before, "after": s["latex"], "pairs": fixes})
 
-    eqnum = None
-    if len(maths) == 1:
-        last = segs[-1]
-        tail_blank = (last["kind"] == "text"
-                      and not "".join(a["ch"] for a in last["atoms"]).strip())
-        if last is maths[0] or tail_blank:
-            got = _extract_eqnum(maths[0])
-            if got:
-                eqnum = {"num": got[0], "latex": got[1],
-                         "rpr": maths[0]["atoms"][0]["rpr"],
-                         "orig": "".join(a["ch"] for a in atoms)}
-                maths[0]["latex"] = got[1]
-        if eqnum is None and len(segs) >= 2 and segs[-1]["kind"] == "text":
-            m2 = _EQNUM_RE.fullmatch("".join(a["ch"] for a in segs[-1]["atoms"]))
-            if m2:
-                eqnum = {"num": m2.group(1), "latex": maths[0]["latex"],
-                         "rpr": segs[-1]["atoms"][0]["rpr"],
-                         "orig": "".join(a["ch"] for a in atoms)}
-                segs = segs[:-1]
-
+    # labels 从切分后的 text seg 收集（先于 eqnum 裁剪 segs，免得尾部编号后面
+    # 的 \label 被裁掉）。
     labels: list[str] = []
     for seg in segs:
         if seg["kind"] == "text":
@@ -1111,6 +1171,41 @@ def _analyze(atoms: list[dict], fix_merged: bool, stats: dict | None = None,
                 sp = a.get("special")
                 if sp and sp[0] == "label":
                     labels.append(sp[1])
+
+    def _blank_text(s: dict) -> bool:
+        return (s["kind"] == "text"
+                and not "".join(a["ch"] for a in s["atoms"]).strip())
+
+    eqnum = None
+    if len(maths) == 1:
+        m0 = maths[0]
+        midx = next(i for i, s in enumerate(segs) if s is m0)
+        before_segs = segs[:midx]
+        after_segs = segs[midx + 1:]
+        before_blank = all(_blank_text(s) for s in before_segs)
+        after_blank = all(_blank_text(s) for s in after_segs)
+        if before_blank:
+            # 情况 1：编号与公式同处一个数学 span（靠 span 内空白分隔）。
+            if after_blank:
+                got = _extract_eqnum(m0)
+                if got:
+                    eqnum = {"num": got[0], "latex": got[1],
+                             "rpr": m0["atoms"][0]["rpr"],
+                             "orig": "".join(a["ch"] for a in atoms)}
+                    m0["latex"] = got[1]
+            # 情况 2：编号是数学 span 之外的尾部纯文本（如 tab / 全角空格分隔）。
+            # 必须在唯一的数学 span 之后且中间只有空白；前面也不许有非空正文，
+            # 否则整段会被替换成只剩公式与编号（正文丢失）。
+            if eqnum is None and after_segs:
+                trail_atoms = [a for s in after_segs for a in s["atoms"]]
+                trail = "".join(a["ch"] for a in trail_atoms)
+                m2 = _EQNUM_RE.fullmatch(trail)
+                if m2 and trail_atoms:
+                    last_atoms = after_segs[-1]["atoms"] or trail_atoms
+                    eqnum = {"num": m2.group(1), "latex": m0["latex"],
+                             "rpr": last_atoms[0]["rpr"],
+                             "orig": "".join(a["ch"] for a in atoms)}
+                    segs = segs[:midx + 1]
     if eqnum is not None and labels:
         eqnum["label"] = labels[0]
 
@@ -1118,9 +1213,85 @@ def _analyze(atoms: list[dict], fix_merged: bool, stats: dict | None = None,
     return segs, maths, eqnum, labels, align_rows
 
 
+class OutputPathConflict(ValueError):
+    """输出角色（源文件/输出/报告/TeX/备份）指向了同一文件。"""
+
+
+def _target_key(path: Path | str) -> str:
+    """解析符号链接/相对路径/大小写后的规范路径键（目标可以尚不存在）。"""
+    return os.path.normcase(os.path.realpath(os.path.abspath(os.fspath(path))))
+
+
+def _same_target(a: Path | str, b: Path | str) -> bool:
+    """两个路径是否指向同一个文件。
+
+    两边都存在时交给 os.path.samefile（硬链接、符号链接、Windows 大小写/8.3
+    短名都能识破）；任一边不存在（或查询失败）时退回规范化真实路径比较。
+    不调用 stat 创建任何东西，纯只读。
+    """
+    pa, pb = os.fspath(a), os.fspath(b)
+    if os.path.exists(pa) and os.path.exists(pb):
+        try:
+            return os.path.samefile(pa, pb)
+        except OSError:
+            pass
+    return _target_key(pa) == _target_key(pb)
+
+
+def _role_conflicts(roles: list[tuple[str, Path | str]]) -> list[tuple[str, str, Path | str, Path | str]]:
+    """返回所有指向同一目标的角色对（只读，不创建目录/不探测写入）。"""
+    conflicts = []
+    for i in range(len(roles)):
+        label_a, path_a = roles[i]
+        for j in range(i + 1, len(roles)):
+            label_b, path_b = roles[j]
+            if _same_target(path_a, path_b):
+                conflicts.append((label_a, label_b, path_a, path_b))
+    return conflicts
+
+
+def _conflict_message(conflicts: list[tuple[str, str, Path | str, Path | str]]) -> str:
+    parts = [f"{a} 与 {b} 指向同一文件（{pa} ↔ {pb}）"
+             for a, b, pa, pb in conflicts]
+    return "输出路径冲突：" + "；".join(parts) + "。请为每个角色指定独立路径。"
+
+
+def _literal_same_path(a: Path | str, b: Path | str) -> bool:
+    """字面上是否就是用户给出的同一条路径（用于识别显式的原地输出）。
+
+    刻意不走 realpath/samefile：``-o`` 给一个指向源文件的符号链接或硬链接是
+    别名覆盖，不是显式原地输出，应按角色冲突拒绝。
+    """
+    return os.path.normcase(os.path.abspath(os.fspath(a))) == os.path.normcase(os.path.abspath(os.fspath(b)))
+
+
 def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
             fix_merged: bool = True, dry_run: bool = False,
             number_align: bool = False) -> dict:
+    # ---- 角色路径冲突闸门（在任何读文档/建目录/写盘之前，只读 stat/realpath）----
+    src = Path(src)
+    out = Path(out) if out is not None else None
+    report = Path(report) if report is not None else None
+    tex = Path(tex) if tex is not None else None
+    roles: list[tuple[str, Path | str]] = []
+    if out is not None and not dry_run:
+        if _literal_same_path(src, out):
+            # API 的显式原地输出（CLI --inplace 也走这里）：源与输出是同一角色。
+            roles.append(("源文件/输出（原地）", src))
+        else:
+            # -o 指向源文件的别名（含符号链接/硬链接）不算显式原地，按冲突拒。
+            roles.append(("源文件", src))
+            roles.append(("输出", out))
+    else:
+        roles.append(("源文件", src))
+    if report is not None:
+        roles.append(("报告", report))
+    if tex is not None:
+        roles.append(("TeX 清单", tex))
+    conflicts = _role_conflicts(roles)
+    if conflicts:
+        raise OutputPathConflict(_conflict_message(conflicts))
+
     doc = Document(str(src))
     body = doc.element.body
 
@@ -1132,7 +1303,9 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
              # 相量点修复：成功计数 / 失败明细（RT-001 补的两个键）。
              # 失败项刻意**不**并进 "failed"——那是「公式没转成」的语义，
              # 而相量点修不好时公式本身是好的，只影响观感。
-             "phasor_fixes": 0, "phasor_errors": []}
+             "phasor_fixes": 0, "phasor_errors": [],
+             # 没有找到对应编号的引用键（重建时会落成 (?)），报告单列。
+             "bad_refs": []}
     rows: list[dict] = []
 
     # 版心宽度（twips）：编号公式段的居中/右对齐制表位
@@ -1143,9 +1316,13 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
 
     paras = list(body.iter(qn("w:p")))
 
-    # ---- 第一遍：收集 \label → 编号（前向引用要能取到） ----
+    # ---- 第一遍：只读预扫描，收集 \label → 编号（前向引用要能取到）----
+    # --number-align 的自动行号必须在这里就定下来：第二遍是边重建边查表，
+    # 前面的段落先被写盘，后面 align 行才拿到的编号救不了前面的引用。
     label_map: dict[str, str] = {}
-    for p_el in paras:
+    align_plan: dict[int, list[str]] = {}
+    seq = 0
+    for idx, p_el in enumerate(paras):
         atoms = L.paragraph_atoms(p_el)
         if not atoms:
             continue
@@ -1154,11 +1331,23 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
         if eqnum1 is not None and labels1:
             for k in labels1:
                 label_map[k] = eqnum1["num"]
-        for r in (align1 or []):
+        if align1 is None:
+            continue
+        if number_align:
+            planned: list[str] = []
+            for r in align1:
+                if not r["tag"]:
+                    seq += 1
+                    r["tag"] = str(seq)
+                planned.append(r["tag"])
+            align_plan[idx] = planned
+        for r in align1:
             if r.get("label") and r.get("tag"):
                 label_map[r["label"]] = r["tag"]
+    if number_align:
+        stats["align_seq"] = seq
 
-    # ---- 第二遍：重建 ----
+    # ---- 第二遍：重建（复用第一遍已定下的编号，不再重新计数）----
     for idx, p_el in enumerate(paras):
         atoms = L.paragraph_atoms(p_el)
         if atoms is None or not atoms:
@@ -1174,13 +1363,12 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
 
         # —— 多行对齐环境 + 行编号 → 3 列表格（有 &）/ 逐行编号段落（无 &）——
         if align_rows is not None and (number_align or any(r["tag"] for r in align_rows)):
-            if number_align:
-                seq = stats.get("align_seq", 0)
-                for r in align_rows:
-                    if not r["tag"]:
-                        seq += 1
-                        r["tag"] = str(seq)
-                stats["align_seq"] = seq
+            if number_align and align_rows:
+                planned = align_plan.get(idx)
+                if planned is None or len(planned) != len(align_rows):
+                    raise RuntimeError("align 预扫描与重建的行数不一致，内部错误")
+                for r, tag in zip(align_rows, planned):
+                    r["tag"] = tag
                 for r in align_rows:
                     if r.get("label") and r.get("tag"):
                         label_map.setdefault(r["label"], r["tag"])
@@ -1415,24 +1603,52 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
+    # ---- 角色路径冲突闸门（P47-D）：必须排在 copy2 / mathify 任何写盘之前 ----
+    # 修复前 `--report src.docx` 会把源文件覆盖成 Markdown 仍退 0；`--report`
+    # 与 `-o` 同路径时两个角色互相覆盖。每个会落盘的角色各占一条路径，
+    # 指向同一文件（相对/绝对、符号链接、硬链接）即用法错误：退 2、零写盘。
+    report_path = Path(args.report) if args.report else None
+    tex_path = Path(args.tex) if args.tex else None
+    bak: Path | None = None
+    roles: list[tuple[str, Path | str]] = []
     if args.inplace and not args.dry_run:
         bak = src.with_suffix(".bak.docx")
-        shutil.copy2(src, bak)
         out = src
-        print(f"备份: {bak}")
+        # 原地替换是显式合法语义：源文件与输出是同一个角色，只登记一次；
+        # 备份仍是独立角色，必须与源/输出、报告、TeX 全部错开。
+        roles.append(("源文件/输出（--inplace）", src))
+        roles.append(("备份（--inplace）", bak))
     elif args.out:
         out = Path(args.out)
+        roles.append(("源文件", src))
+        roles.append(("输出（-o/--out）", out))
     elif args.dry_run:
         out = None
+        roles.append(("源文件", src))
     else:
         print("error: 需要 -o/--out、--inplace 或 --dry-run 之一", file=sys.stderr)
         return 2
+    if report_path is not None:
+        roles.append(("报告（--report）", report_path))
+    if tex_path is not None:
+        roles.append(("TeX 清单（--tex）", tex_path))
+    conflicts = _role_conflicts(roles)
+    if conflicts:
+        print(f"error: {_conflict_message(conflicts)}", file=sys.stderr)
+        return 2
 
-    stats = mathify(src, out, Path(args.report) if args.report else None,
-                    Path(args.tex) if args.tex else None,
-                    fix_merged=not args.no_merged_script_fix,
-                    dry_run=args.dry_run,
-                    number_align=args.number_align)
+    if bak is not None:
+        shutil.copy2(src, bak)
+        print(f"备份: {bak}")
+    try:
+        stats = mathify(src, out, report_path, tex_path,
+                        fix_merged=not args.no_merged_script_fix,
+                        dry_run=args.dry_run,
+                        number_align=args.number_align)
+    except OutputPathConflict as exc:
+        # mathify() 自带同一道闸门（直接调 API 也拦得住）；CLI 正常走不到这里。
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     # C-2：汇总行把两类失败分开说。``失败 N`` 是总数（退出码 3 的判据不变），
     # 后面跟一句拆解 —— 用户读到「拒收」知道该改源文本，读到「转换」知道该查环境。

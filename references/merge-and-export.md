@@ -43,6 +43,8 @@ base 是基底（页面设置与样式以它为准），src 整段追加。任�
 **3 media 重映射** —— src 图片复制进 base，文件名撞了加 `_1` 后缀；序列化的 r: 属性（不只
 `r:embed`）撞号的新分配 rId。去重必须查 base **全量** media——两份文档的 `rId1` 各指向不同图。
 
+**3b 关系复制与冲突校验（P47）** —— 在打印进度或写任何产物之前，`_validate_source_relationships()` 会查源关系 id 缺失/重复、被搬 body 内容里 `r:*` 指向不存在的 id、图片目标 part 缺失、图片关系写成 External、超链接关系却不是 External，以及不支持迁移的正文引用类型（如 OLE 对象、`altChunk`、图表/图示、脚注类、段落级页眉引用等）。失败抛 `MergeError`，CLI 在 stderr 单行 `error: ...`、exit `1`、stdout 为空、已有输出逐字节不变且无新产物；源文件缺失等输入错误仍是 exit `2`。被搬块引用的外部超链接关系才复制：Type 以 `/hyperlink` 结尾且 `TargetMode="External"`、Target 非空，新 id 由 `_allocate_rel_id` 从 `rId1` 起避开 base 已有、源旧 id 与新分配 id；成功在 stdout 报 `hyperlinks: 新增 N 个`。没人引用的源超链接不复制；已有内部图片关系沿用原 rId。搬完每个 `r:*` 都必须有映射，否则同样在写盘前拒绝。
+
 **4 搬 body / 5 分页符** —— 块级元素逐个 `deepcopy` 进 base body，途中改 rId；`sectPr` 丢弃。
 随后在 src 内容前插一个 `<w:br w:type="page"/>` 段落。
 

@@ -278,9 +278,9 @@ validate_bookmark_name("图\x07")       # ["name contains control characters, ..
   （旧版本本模块生成的、或用户明确要求替换 Word 生成的目录时用）。
   **删用户的目录不可恢复，所以默认关闭。**
 
-`insert_at` 的语义是"**旧目录删完之后**，在 `doc.paragraphs` 的第几个段落之前插入"。
-所以同一个 `insert_at` 值可以反复用；`insert_at=None` 时重建落在旧目录原来的位置
-（`drop_existing_toc` 会返回 `anchor`＝被删第一条的前一个段落），不会跑到文档末尾。
+P47 把自动归位改对了。`drop_existing_toc` 仍用 `list(doc.paragraphs)` 认出自己生成的目录段，但在删第一条之前先取 `element.getprevious()` 作为 `anchor`——那是**真实 body 块级兄弟**，可以是段落、表格，或目录本来就在最前面时的 `None`（不再取"前一个目录段落"）。随后删掉所有自己的段落；`insert_at=None` 时 `_body_insert_reference` 用 `anchor.getnext().addprevious(new_toc)`（`None` 时插到 body 第一个非 `sectPr` 内容之前）把新目录原位插回。整个判断靠 lxml 元素身份与兄弟关系，不依赖删后变化的段落下标。
+
+`insert_at` 非 `None` 的语义保持不变："**旧目录删完之后**，在 `doc.paragraphs` 的第几个段落之前插入"，所以同一个显式下标可以反复用。返回的 `inserted_at` 是插入**之后**按元素身份量得的从 0 起 `doc.paragraphs` 下标（不数表格）；目录前有表格也算得对，不再有"可能比预期小 1"的偏一问题。
 
 **`--insert-at` 越界或负数一律 exit `2`、零写盘、stdout 为空**，合法区间 `[0, N-1]`
 （`N` 是当前 body 段落数；空文档是唯一特例，只有 `0` 合法，代表追加）。
@@ -296,9 +296,7 @@ error: --insert-at 5 is out of range after the previous TOC was removed: legal r
 这里**刻意不退回"追加到末尾"**：那会把目录放到调用方从没要求的位置，而文档照样 exit `0`，
 是最难发现的一种错位。要么给一个落在缩短后 body 里的索引，要么干脆不传 `--insert-at`。
 
-> 一个实测到的边界：如果旧目录原本在文档最前面（`anchor is None`），
-> `_body_insert_reference()` 会退化成"插到 body 第一个非 `sectPr` 子元素之前"，
-> 结果落在原位——行为正确，但 `inserted_at` 可能比预期小 1，读返回值确认即可。
+> 旧边界已修：旧目录在最前面（`anchor is None`）时新目录仍插在 body 第一个非 `sectPr` 子元素之前，`inserted_at` 现在按插后段落身份实测为正确的 0 起下标；旧目录紧跟表格或前面本来有表格时也回到同一个块级兄弟之后。
 
 ## 7. 多节页码：`monotonic` 已分节
 

@@ -92,6 +92,7 @@ table-geometry.md``).  That padding is announced on stderr as
 import _bootstrap  # noqa: F401
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -207,28 +208,163 @@ def _apply_widths(tbl, widths_dxa):
             ci += span
 
 
+def _cell_tcw_value(tc):
+    """Raw ``w:tcW`` of one cell in dxa, or ``None`` when absent/non-dxa."""
+    tcPr = tc.find(wtag("tcPr"))
+    tcW = tcPr.find(wtag("tcW")) if tcPr is not None else None
+    if tcW is None or tcW.get(wtag("type")) not in (None, "dxa"):
+        return None
+    try:
+        return int(tcW.get(wtag("w")))
+    except (TypeError, ValueError):
+        return None
+
+
+def _split_width(value, span):
+    """Split *value* dxa over *span* grid columns without losing a twip.
+
+    ``divmod`` gives the quotient and the remainder; the remainder is handed
+    out one twip at a time to the leading columns.  For every integer *value*
+    and ``span >= 1`` the parts are integers and sum back to *value* exactly
+    (6001 over 2 -> [3001, 3000]; 6001 over 3 -> [2001, 2000, 2000]).
+    """
+    if span <= 1:
+        return [value]
+    base, rem = divmod(value, span)
+    return [base + 1] * rem + [base] * (span - rem)
+
+
+def _read_tcw_checked(tbl):
+    """Expand every row's ``tcW`` into per-grid-column integer widths.
+
+    Returns ``(widths, reason, had_tcw)``:
+
+      * ``(list[int], None, True)`` — every row supplied usable dxa widths and
+        all rows agree on one grid;
+      * ``(None, reason, True)`` — some tcW was present, but the rows were
+        insufficient or contradicted each other.  The caller skips the table;
+      * ``(None, reason, False)`` — no cell carries a dxa tcW at all; the
+        historical ``tblGrid`` fallback applies.
+
+    A cell with ``gridSpan=s`` covers ``s`` grid columns, so its width is
+    spread over them with :func:`_split_width` instead of being emitted as a
+    single ``v / s`` entry.  Rows are tied together through prefix sums: a
+    cell covering columns ``a..b-1`` with width ``v`` states
+    ``prefix[b] - prefix[a] = v``.  Boundaries pinned by any row fix the widths
+    between them; a run merged in every row is filled by an even split, which
+    is where the remainder lands in the leading columns.
+    """
+    rows = tbl.findall(wtag("tr"))
+    n = _col_count(tbl)
+    if not rows or n <= 0:
+        return None, "no rows to read tcW from", False
+
+    had_tcw = False
+    parsed_rows = []          # (row_number, [(start, end, value), ...] | None, problem)
+    for ri, tr in enumerate(rows, 1):
+        cells = []
+        ci = 0
+        problem = None
+        for cell_no, tc in enumerate(_row_cells(tr), 1):
+            span = max(1, _cell_span(tc))
+            v = _cell_tcw_value(tc)
+            if v is not None:
+                had_tcw = True
+            if v is None:
+                problem = ("insufficient tcW info: row %d cell %d has no"
+                           " usable dxa width" % (ri, cell_no))
+                break
+            if v <= 0:
+                problem = ("insufficient tcW info: row %d cell %d has"
+                           " non-positive tcW %d" % (ri, cell_no, v))
+                break
+            cells.append((ci, ci + span, v))
+            ci += span
+        if problem is None and ci != n:
+            problem = ("insufficient tcW info: row %d covers %d of %d grid"
+                       " columns" % (ri, ci, n))
+        parsed_rows.append((ri, cells if problem is None else None, problem))
+
+    if not had_tcw:
+        return None, "no usable tcW widths found", False
+    bad = next((problem for _, _, problem in parsed_rows if problem), None)
+    if bad is not None:
+        return None, bad, True
+
+    # Prefix sums p[0..n]: every cell adds p[b] - p[a] = v.
+    adj = [[] for _ in range(n + 1)]
+    for _ri, cells, _ in parsed_rows:
+        for a, b, v in cells:
+            adj[a].append((b, v))
+            adj[b].append((a, -v))
+    pot = [None] * (n + 1)
+    pot[0] = 0
+    stack = [0]
+    while stack:
+        a = stack.pop()
+        for b, delta in adj[a]:
+            want = pot[a] + delta
+            if pot[b] is None:
+                pot[b] = want
+                stack.append(b)
+            elif pot[b] != want:
+                return None, ("contradictory tcW widths: column boundary %d"
+                              " works out to both %d and %d dxa"
+                              " (rows disagree)" % (b, pot[b], want)), True
+    if pot[n] is None:
+        return None, ("insufficient tcW info: rows do not cover the whole"
+                      " grid"), True
+
+    widths = []
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and pot[j] is None:
+            j += 1
+        run = pot[j] - pot[i]
+        k = j - i
+        if run < k:
+            return None, ("contradictory tcW widths: %d dxa over %d columns"
+                          " leaves no positive integer width" % (run, k)), True
+        widths.extend(_split_width(run, k))
+        i = j
+    if (len(widths) != n or any(w <= 0 for w in widths)
+            or sum(widths) != pot[n]):
+        return None, ("contradictory tcW widths: derived column widths are"
+                      " not positive integers summing to the table total"), True
+    return widths, None, True
+
+
 def _read_tcw(tbl):
-    """Per-column widths from the first row's <w:tcW> (dxa or None).
+    """Per-column integer widths from the rows' ``<w:tcW>`` (dxa).
 
     This is what a python-docx author actually set with ``cell.width`` — the
-    value worth preserving when repairing a table.
+    value worth preserving when repairing a table.  A ``gridSpan=s`` cell is
+    expanded into ``s`` column entries whose integer sum equals its ``tcW``
+    exactly.  ``[]`` means the rows were insufficient or contradictory; callers
+    that write must use :func:`_read_tcw_checked` to get the reason.
     """
-    for tr in tbl.findall(wtag("tr")):
-        vals = []
-        for tc in _row_cells(tr):
-            span = _cell_span(tc)
-            tcPr = tc.find(wtag("tcPr"))
-            tcW = tcPr.find(wtag("tcW")) if tcPr is not None else None
-            v = None
-            if tcW is not None and tcW.get(wtag("type")) in (None, "dxa"):
-                try:
-                    v = int(tcW.get(wtag("w")))
-                except (TypeError, ValueError):
-                    v = None
-            vals.append(v if span == 1 else (v / span if v else None))
-        if any(vals):
-            return vals
-    return []
+    widths, _reason, _had_tcw = _read_tcw_checked(tbl)
+    return widths if widths is not None else []
+
+
+def _sync_widths(tbl, n):
+    """Widths ``sync`` may write, or ``(None, reason)`` to skip the table.
+
+    Cell widths win when every row supplies them consistently.  Only when no
+    cell carries a dxa tcW does the old fallback to ``tblGrid`` apply, and
+    then only if the grid covers all *n* columns with positive values.  The
+    short list is never padded with its last value.
+    """
+    widths, why, had_tcw = _read_tcw_checked(tbl)
+    if widths is not None:
+        return list(widths), None
+    if had_tcw:
+        return None, why
+    grid = _read_grid(tbl)
+    if not grid or len(grid) != n or any(w is None or w <= 0 for w in grid):
+        return None, "no usable widths to sync from"
+    return grid, None
 
 
 def _read_grid(tbl):
@@ -368,6 +504,78 @@ def _parse_page_width(text):
     if cm <= 0:
         return None, "must be greater than 0, got %r" % text
     return cm, None
+
+
+def _parse_positive_width_cm(text):
+    """One user-supplied width in cm -> ``(value, None)`` or ``(None, reason)``.
+
+    ``--content-width`` and every value of ``--widths`` go through this
+    single gate before anything is parsed into a document or written back.
+    Zero, negative, NaN/Inf and non-numbers are usage errors: a zero or
+    negative width would otherwise be written into ``gridCol`` / ``tcW`` /
+    ``tblW`` and silently ruin the table geometry.
+    """
+    raw = text.strip() if isinstance(text, str) else str(text)
+    if not raw:
+        return None, "empty value (expected a positive number in cm)"
+    try:
+        value = float(raw)
+    except ValueError:
+        return None, "not a number: %r (expected a positive number in cm)" % text
+    if not math.isfinite(value):
+        return None, "not a finite number: %r" % text
+    if value <= 0:
+        return None, "must be greater than 0, got %r" % text
+    return value, None
+
+
+def _parse_content_width(text):
+    """``--content-width``: finite, > 0, and representable as at least 1 dxa."""
+    value, why = _parse_positive_width_cm(text)
+    if value is None:
+        return None, why
+    try:
+        dxa = cm_to_dxa(value)
+    except (OverflowError, ValueError):
+        return None, "too large to convert to dxa: %r" % text
+    if not isinstance(dxa, int) or dxa <= 0:
+        return None, ("%r cm is too small: rounds to %s dxa; need a positive"
+                      " integer number of dxa" % (text, dxa))
+    return value, None
+
+
+def _parse_explicit_widths(text):
+    """``--widths`` list in cm -> ``(dxa_list, None)`` or ``(None, reason)``.
+
+    Blank entries between commas are ignored (``2.4,`` == ``2.4``), but a list
+    with no value at all is rejected.  Every value must pass
+    :func:`_parse_positive_width_cm` and convert to a positive integer dxa.
+    """
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    if not parts:
+        return None, "empty list (expected comma-separated widths in cm, e.g. 2.4,4.2)"
+    widths = []
+    for i, part in enumerate(parts, 1):
+        value, why = _parse_positive_width_cm(part)
+        if value is None:
+            return None, "value %d: %s" % (i, why)
+        try:
+            dxa = cm_to_dxa(value)
+        except (OverflowError, ValueError):
+            return None, "value %d: %r is too large to convert to dxa" % (i, part)
+        if not isinstance(dxa, int) or isinstance(dxa, bool) or dxa <= 0:
+            return None, ("value %d: %r cm rounds to %s dxa, not a positive"
+                          " integer" % (i, part, dxa))
+        widths.append(dxa)
+    return widths, None
+
+
+class _OneLineArgumentParser(argparse.ArgumentParser):
+    """argparse surface whose errors honour the one-line ``error:`` contract."""
+
+    def error(self, message):
+        print("error: %s" % message, file=sys.stderr)
+        self.exit(2)
 
 
 def _check_widths(tbl):
@@ -583,16 +791,21 @@ def _report(tbl, idx):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Fix table column widths in an unpacked docx")
+    ap = _OneLineArgumentParser(description="Fix table column widths in an unpacked docx")
     ap.add_argument("action", choices=["report", "set", "sync", "auto", "check"])
     ap.add_argument("unpacked_dir")
     ap.add_argument("--table", type=int, default=None,
                     help="1-based table index (default: all)")
     ap.add_argument("--all", action="store_true", help="apply to every table")
     ap.add_argument("--widths", default=None,
-                    help="comma-separated column widths in cm, e.g. 2.4,4.2,2.4,5.6")
-    ap.add_argument("--content-width", type=float, default=14.6,
-                    help="usable text width in cm for 'auto' (default 14.6 = A4 - 3.17cm margins)")
+                    help="comma-separated column widths in cm, e.g. 2.4,4.2,2.4,5.6 "
+                         "(each value must be a finite number > 0)")
+    # Kept as a string, not `type=float`: every value is checked by
+    # `_parse_content_width` so 0 / negative / nan / inf / "abc" all become the
+    # same one-line exit-2 usage error instead of a traceback or a written 0.
+    ap.add_argument("--content-width", default=None, metavar="CM",
+                    help="usable text width in cm for 'auto' (default 14.6 = A4 - 3.17cm margins; "
+                         "must be a finite number > 0)")
     # `check` only.  Kept as a string, not `type=float`: "16cm" is the spelling a
     # person actually types, and argparse's float would reject it with a usage
     # dump instead of the one-line error this script's exit-2 contract promises.
@@ -603,6 +816,20 @@ def main():
     ap.add_argument("--json", action="store_true",
                     help="'check': print one JSON object on stdout")
     args = ap.parse_args()
+
+    # ---- width arguments, validated before anything is read or written -----
+    content_width = 14.6
+    if args.content_width is not None:
+        content_width, why = _parse_content_width(args.content_width)
+        if content_width is None:
+            print(f"error: --content-width {why}", file=sys.stderr)
+            return 2
+    explicit = None
+    if args.widths is not None:
+        explicit, why = _parse_explicit_widths(args.widths)
+        if explicit is None:
+            print(f"error: --widths {why}", file=sys.stderr)
+            return 2
 
     # ---- `check`'s own arguments, validated before anything is read ---------
     # D-030: a bad argument is refused *before* the document is opened, so a
@@ -752,14 +979,10 @@ def main():
     elif args.all or not args.table:
         targets = tables
 
-    explicit = None
-    if args.widths:
-        try:
-            explicit = [cm_to_dxa(float(x)) for x in args.widths.split(",") if x.strip()]
-        except ValueError:
-            print("error: --widths must be comma-separated numbers in cm", file=sys.stderr)
-            return 1
-
+    # Plan first, write second: a bad argument or an unusable table must leave
+    # the tree (and therefore the file) untouched.  `explicit` / `content_width`
+    # were already validated before the document was opened.
+    plan = []  # (table_number, tbl, per-column dxa widths)
     for ti, tbl in enumerate(targets, 1):
         n = _col_count(tbl)
         # An explicit --widths list is per-column, and the two mismatches are
@@ -770,7 +993,7 @@ def main():
         #     convenience), but say so on stderr: an unannounced pad invents
         #     widths the caller never asked for.
         padded = 0
-        if explicit and args.action in ("set", "auto"):
+        if explicit is not None and args.action in ("set", "auto"):
             if len(explicit) > n:
                 print(f"error: table {ti}: --widths has {len(explicit)} values"
                       f" but the table has {n} columns; refusing to drop the"
@@ -789,19 +1012,36 @@ def main():
                 return 1
             widths = list(explicit) + [explicit[-1]] * padded
         elif args.action == "sync":
-            # prefer the widths the author set on cells; fall back to the grid
-            widths = _read_tcw(tbl) or _read_grid(tbl)
-            if not widths or any(w is None for w in widths):
-                print(f"skip table {ti}: no usable widths to sync from", file=sys.stderr)
+            # Copy the author's tcW values into the grid.  Merged cells are
+            # expanded by gridSpan; insufficient or contradictory rows are
+            # skipped and reported instead of being padded with the last value.
+            widths, why = _sync_widths(tbl, n)
+            if widths is None:
+                print(f"skip table {ti}: {why}", file=sys.stderr)
                 continue
-            widths = [int(w) for w in widths]
-            widths = widths[:n] + [widths[-1]] * max(0, n - len(widths))
         else:  # auto
-            if explicit:
+            if explicit is not None:
                 widths = list(explicit) + [explicit[-1]] * padded
             else:
-                each = cm_to_dxa(args.content_width / n)
+                try:
+                    each = cm_to_dxa(content_width / n)
+                except (OverflowError, ValueError):
+                    each = 0
+                if each <= 0:
+                    print(f"error: --content-width {content_width} cm is too"
+                          f" small for table {ti} ({n} columns): each column"
+                          f" would round to 0 dxa", file=sys.stderr)
+                    return 2
                 widths = [each] * n
+        plan.append((ti, tbl, widths))
+
+    if not plan:
+        # Every target was skipped: nothing was written, so exit 0 would claim
+        # the geometry had been pinned.
+        return 1
+
+    for ti, tbl, widths in plan:
+        n = len(widths)
         _apply_widths(tbl, widths)
         cm = ", ".join(f"{w / 1440 * 2.54:.2f}" for w in widths)
         print(f"table {ti}: set {n} cols -> {cm} cm (total "
