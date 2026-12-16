@@ -169,6 +169,9 @@ _PLAIN_CMD.update({
     r"\_": "_", r"\^": "^", r"\$": "$",
     r"\{": "{", r"\}": "}",
     r"\lvert": "|", r"\rvert": "|", r"\vert": "|",
+    # 字面反斜杠（LaTeX 的 \backslash）：映射结果是反斜杠字符本身，
+    # 不是未展开的控制词；任何残留命令检查都不能把它一起拒掉。
+    r"\backslash": "\\",
     r"\langle": "\u27e8", r"\rangle": "\u27e9",
     # `30^{\circ}` 里的 `\circ`：度符号是单字符，落成 ° 就够（它在上标里）
     r"\circ": "\u00b0",
@@ -194,15 +197,24 @@ for _fn in ("arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
 
 
 def _group_end(s: str, i: int) -> int:
-    """s[i] == '{'，返回配对 '}' 之后的下标；不配对返回 -1。"""
+    r"""s[i] == '{'，返回配对 '}' 之后的下标；不配对返回 -1。
+
+    转义控制符（``\{`` / ``\}``）是字面括号，不参与分组深度计数。
+    """
     depth = 0
-    for j in range(i, len(s)):
-        if s[j] == "{":
+    j = i
+    while j < len(s):
+        ch = s[j]
+        if ch == "\\":
+            j += 2                   # 反斜杠转义下一字符（含 \{ / \} / \\）
+            continue
+        if ch == "{":
             depth += 1
-        elif s[j] == "}":
+        elif ch == "}":
             depth -= 1
             if depth == 0:
                 return j + 1
+        j += 1
     return -1
 
 
@@ -253,10 +265,10 @@ def is_pure_script_detail(latex: str) -> tuple[bool, str]:
 
 
 def _latex_to_pieces(latex: str) -> list[tuple[str, str | None]] | None:
-    r"""LaTeX → ``[(文字, vertAlign 或 None)]``；遇到不认识的命令返回 None。
+    r"""LaTeX → [(文字, vertAlign 或 None)]；遇到不认识的命令返回 None。
 
-    *vert* 取 ``"superscript"`` / ``"subscript"`` / ``None``（基线）。
-    只处理一维内容 —— 调用方已用 `is_pure_script` 挡掉结构式。
+    *vert* 取 "superscript" / "subscript" / None（基线）。
+    只处理一维内容 —— 调用方已用 is_pure_script 挡掉结构式。
     """
     out: list[tuple[str, str | None]] = []
 
@@ -268,11 +280,60 @@ def _latex_to_pieces(latex: str) -> list[tuple[str, str | None]] | None:
         else:
             out.append((text, vert))
 
-    def walk(s: str, vert: str | None) -> bool:
+    def walk(s: str, vert: str | None) -> bool | None:
         i, n = 0, len(s)
+
+        def take_command(start: int, target: str | None) -> int | None:
+            r"""从 start（指向反斜杠）读一个控制序列，按 target 展开。
+
+            未加花括号的角标参数和基线命令共用这一套词法：控制词读完整
+            （\gamma 不是反斜杠 + gamma），控制词后的定界空格吞掉，控制符号
+            （\, / \{ / \^）按已有映射落字符。未知命令、缺参数或无法安全展开的
+            组命令返回 None，由 _latex_to_pieces 交还 OMML。
+            """
+            m = re.match(r"\\([A-Za-z]+|.)", s[start:])
+            if not m:
+                return None
+            name = "\\" + m.group(1)
+            j = start + m.end()
+            if name not in _PLAIN_CMD:
+                for _cand in _SPACING_ALIAS_CMDS:
+                    if name.startswith(_cand) and name[len(_cand):].isalpha():
+                        name = _cand
+                        j = start + len(_cand)
+                        break
+            if name in _PLAIN_GROUP_CMDS:
+                while j < n and s[j] == " ":
+                    j += 1
+                if j < n and s[j] == "{":
+                    end = _group_end(s, j)
+                    if end < 0:
+                        return None
+                    if not walk(s[j + 1:end - 1], target):
+                        return None
+                    j = end
+                elif j < n:                 # \mathrm m 这种无组写法
+                    if not walk(s[j], target):
+                        return None
+                    j += 1
+                else:
+                    return None             # 组命令缺参数：不静默吞掉
+            elif name in _PLAIN_CMD:
+                emit(_PLAIN_CMD[name], target)
+            else:
+                return None                 # 未知命令：交给 OMML
+            # ★ 控制字（纯字母命令，如 \times、\infty、\mathrm）后面的
+            #   空格是 TeX 的定界符，渲染时被吞掉，不是文字空格。
+            #   K=1.0\times 10^{2} 必须落成 K=1.0×10²，不能落成 K=1.0× 10²。
+            #   只对纯字母命令生效：\, / \  / \; 这些控制符号后面的空格有意义。
+            if m.group(1).isalpha():
+                while j < n and s[j] == " ":
+                    j += 1
+            return j
+
         while i < n:
             ch = s[i]
-            # —— 角标：^ / _ 后接 {组} 或单字符 ——
+            # —— 角标：^ / _ 后接 {组} 或单个参数 ——
             if ch in "^_":
                 want = "superscript" if ch == "^" else "subscript"
                 i += 1
@@ -286,8 +347,18 @@ def _latex_to_pieces(latex: str) -> list[tuple[str, str | None]] | None:
                         return False
                     i = end
                 else:
-                    emit(s[i], want)
-                    i += 1
+                    # 未加花括号的角标参数是一个 TeX 参数，不是一个字符：
+                    # PV^\gamma=C 若只吃反斜杠，会把 gamma =C 漏回基线。
+                    # 控制序列走与基线相同的词法；普通字符仍按原样单字符处理。
+                    if s[i] == "\\":
+                        i = take_command(i, want)
+                        if i is None:
+                            return None
+                    elif s[i] == "}":
+                        return False           # x^}：角标参数里多余闭合花括号
+                    else:
+                        emit(s[i], want)
+                        i += 1
                 continue
             # —— 分组：只是作用域，内容照常展开 ——
             if ch == "{":
@@ -300,47 +371,17 @@ def _latex_to_pieces(latex: str) -> list[tuple[str, str | None]] | None:
                 continue
             # —— 命令 ——
             if ch == "\\":
-                m = re.match(r"\\([A-Za-z]+|.)", s[i:])
-                if not m:
-                    return False
-                name = "\\" + m.group(1)
-                j = i + m.end()
-                if name not in _PLAIN_CMD:
-                    for _cand in _SPACING_ALIAS_CMDS:
-                        if name.startswith(_cand) and name[len(_cand):].isalpha():
-                            name = _cand
-                            j = i + len(_cand)
-                            break
-                if name in _PLAIN_GROUP_CMDS:
-                    while j < n and s[j] == " ":
-                        j += 1
-                    if j < n and s[j] == "{":
-                        end = _group_end(s, j)
-                        if end < 0:
-                            return False
-                        if not walk(s[j + 1:end - 1], vert):
-                            return False
-                        j = end
-                    elif j < n:                 # `\mathrm m` 这种无组写法
-                        if not walk(s[j], vert):
-                            return False
-                        j += 1
-                elif name in _PLAIN_CMD:
-                    emit(_PLAIN_CMD[name], vert)
-                else:
-                    return None                 # 未知命令：交给 OMML
-                # ★ 控制字（纯字母命令，如 `\times`、`\infty`、`\mathrm`）后面的
-                #   空格是 **TeX 的定界符**，渲染时被吞掉，不是文字空格。
-                #   `K=1.0\times 10^{2}` 必须落成 `K=1.0×10²`，不能落成 `K=1.0× 10²`。
-                #   只对纯字母命令生效：`\,` / `\ ` / `\;` 这些**控制符号**后面
-                #   的空格是有意义的，不能被吃掉。
-                if m.group(1).isalpha():
-                    while j < n and s[j] == " ":
-                        j += 1
-                i = j
+                i = take_command(i, vert)
+                if i is None:
+                    return None
                 continue
+            # —— 多余闭合花括号：不属于任何分组，拒绝文本降级交 OMML ——
+            # 已闭合组内的内容在上面递归处理；合法分组由 _group_end 校验。
+            # 字面 \} 走上一条反斜杠分支，不受这里影响。
+            if ch == "}":
+                return False
             # —— 裸 ~：LaTeX 的不换行空格（P36-A）——
-            # 查表而不是硬编码 NBSP：_PLAIN_CMD[r"~"] 此前是**死映射**
+            # 查表而不是硬编码 NBSP：_PLAIN_CMD[r"~"] 此前是死映射
             # （分片只认反斜杠命令），这里是它真正可达的唯一入口，也让它继续
             # 当两条链共用的唯一真源。
             if ch == "~":
@@ -773,7 +814,15 @@ def _number_els(tag: str, label: str | None, stats: dict) -> list:
     return els
 
 
-def _om_or_scripts(tex: str, rpr, stats: dict) -> list | None:
+def _bump_route(route_counts: dict | None, bucket: str) -> None:
+    """本次 mathify 调用的私有去向账本：不是 stats 字段，也不返回给调用方。"""
+    if route_counts is not None:
+        route_counts[bucket] += 1
+        route_counts["units"] += 1
+
+
+def _om_or_scripts(tex: str, rpr, stats: dict,
+                   route_counts: dict | None = None) -> list | None:
     r"""混合策略分流：纯上下标 / 免排版简单等式 → 文字 run；有结构 → OMML。
 
     返回 ``None`` 表示「按原路走 OMML」（调用方继续用它既有的错误处理）。
@@ -795,6 +844,7 @@ def _om_or_scripts(tex: str, rpr, stats: dict) -> list | None:
                 stats["plain_no_layout"] = stats.get("plain_no_layout", 0) + 1
                 stats.setdefault("plain_no_layout_rows", []).append(
                     {"latex": tex, "reason": reason})
+                _bump_route(route_counts, "plain_no_layout")
                 return runs
     if not is_pure_script(tex):
         return None
@@ -803,6 +853,7 @@ def _om_or_scripts(tex: str, rpr, stats: dict) -> list | None:
         return None
     stats["text_scripts"] = stats.get("text_scripts", 0) + 1
     stats.setdefault("text_script_rows", []).append(tex)
+    _bump_route(route_counts, "text_scripts")
     return runs
 
 
@@ -892,23 +943,28 @@ def _failed_by_kind(stats: dict) -> tuple[list, list]:
     return guard, convert
 
 
-def _om_or_text(tex: str, fallback: str, stats: dict) -> list:
+def _om_or_text(tex: str, fallback: str, stats: dict,
+                route_counts: dict | None = None) -> list:
     if not tex:
         return []
-    runs = _om_or_scripts(tex, None, stats)
+    runs = _om_or_scripts(tex, None, stats, route_counts=route_counts)
     if runs is not None:
         return runs
     before = _guard_marks(stats)
     try:
-        return [_omml_with_phasor(tex, stats)]
+        om = _omml_with_phasor(tex, stats)
     except Exception as exc:
         stats["failed"].append({"latex": tex,
                                 "error": failure_message_text(exc),
                                 "kind": _classify_failure(stats, before)})
+        _bump_route(route_counts, "failed")
         return [_text_run(None, fallback)]
+    _bump_route(route_counts, "native_omml")
+    return [om]
 
 
-def _build_align_table(rows: list[dict], total_tw: int, stats: dict):
+def _build_align_table(rows: list[dict], total_tw: int, stats: dict,
+                       route_counts: dict | None = None):
     """多行对齐公式 + 逐行编号 → 无边框 3 列表格。
 
     左部右对齐、右部左对齐（`&` 对齐点落在列界，还原 align 语义），
@@ -960,8 +1016,12 @@ def _build_align_table(rows: list[dict], total_tw: int, stats: dict):
         trpr = OxmlElement("w:trPr")
         trpr.append(OxmlElement("w:cantSplit"))
         tr.append(trpr)
-        tr.append(_make_tc(left_w, "right", _om_or_text(r["left"], r["left"], stats)))
-        tr.append(_make_tc(right_w, "left", _om_or_text(r["right"], r["right"], stats)))
+        tr.append(_make_tc(
+            left_w, "right",
+            _om_or_text(r["left"], r["left"], stats, route_counts)))
+        tr.append(_make_tc(
+            right_w, "left",
+            _om_or_text(r["right"], r["right"], stats, route_counts)))
         num_els = _number_els(r["tag"], r["label"], stats) if r["tag"] else []
         tr.append(_make_tc(num_w, "right", num_els))
         tbl.append(tr)
@@ -969,7 +1029,8 @@ def _build_align_table(rows: list[dict], total_tw: int, stats: dict):
 
 
 def _eqnum_paragraph(tex: str, num: str, label: str | None,
-                     mid: int, right: int, stats: dict):
+                     mid: int, right: int, stats: dict,
+                     route_counts: dict | None = None):
     """单行编号公式段（gather 逐行拆段用；与 rebuild 编号分支同构）。"""
     p = OxmlElement("w:p")
     ppr = OxmlElement("w:pPr")
@@ -987,7 +1048,7 @@ def _eqnum_paragraph(tex: str, num: str, label: str | None,
     r = _run_tag()
     r.append(_tab_tag())
     p.append(r)
-    for el in _om_or_text(tex, tex, stats):
+    for el in _om_or_text(tex, tex, stats, route_counts):
         p.append(el)
     r = _run_tag()
     r.append(_tab_tag())
@@ -1027,7 +1088,8 @@ def _text_run(rpr, text: str):
 
 
 def rebuild(p_el, segs: list[dict], stats: dict,
-            eqnum: dict | None = None, label_map: dict | None = None) -> None:
+            eqnum: dict | None = None, label_map: dict | None = None,
+            route_counts: dict | None = None) -> None:
     ppr = p_el.find(qn("w:pPr"))
     for child in list(p_el):
         if child is not ppr:
@@ -1037,7 +1099,8 @@ def rebuild(p_el, segs: list[dict], stats: dict,
         # 编号公式段：tab → 公式 → tab → (n)；tabs/jc 已由调用方写进 pPr。
         # Word 桌面版不渲染 #(n) 语法（2026-10-24 实测，见 latex-fix），
         # 行业标准做法就是「居中制表位 + 右对齐制表位」双 tab。
-        text_runs = _om_or_scripts(eqnum["latex"], eqnum.get("rpr"), stats)
+        text_runs = _om_or_scripts(eqnum["latex"], eqnum.get("rpr"), stats,
+                                   route_counts=route_counts)
         if text_runs is not None:
             r = _run_tag()
             r.append(_tab_tag())
@@ -1058,7 +1121,9 @@ def rebuild(p_el, segs: list[dict], stats: dict,
             stats["failed"].append({"latex": eqnum["latex"],
                                     "error": failure_message_text(exc),
                                     "kind": _classify_failure(stats, before)})
+            _bump_route(route_counts, "failed")
         if om is not None:
+            _bump_route(route_counts, "native_omml")
             r = _run_tag()
             r.append(_tab_tag())
             p_el.append(r)
@@ -1108,7 +1173,7 @@ def rebuild(p_el, segs: list[dict], stats: dict,
         text_runs = _om_or_scripts(
             seg["latex"],
             seg["atoms"][0]["rpr"] if seg["atoms"] else None,
-            stats,
+            stats, route_counts=route_counts,
         )
         if text_runs is not None:
             for el in text_runs:
@@ -1121,10 +1186,12 @@ def rebuild(p_el, segs: list[dict], stats: dict,
             stats["failed"].append({"latex": seg["latex"],
                                     "error": failure_message_text(exc),
                                     "kind": _classify_failure(stats, before)})
+            _bump_route(route_counts, "failed")
             p_el.append(_text_run(seg["atoms"][0]["rpr"],
                                   "".join(a["ch"] for a in seg["atoms"])))
             continue
         p_el.append(om)
+        _bump_route(route_counts, "native_omml")
         n_math += 1
 
     # 整段只有公式 → 补 U+200B，防止 Word 当行间公式渲染
@@ -1265,6 +1332,77 @@ def _literal_same_path(a: Path | str, b: Path | str) -> bool:
     return os.path.normcase(os.path.abspath(os.fspath(a))) == os.path.normcase(os.path.abspath(os.fspath(b)))
 
 
+def _report_route_counts(stats: dict, rows: list[dict], dry_run: bool = False,
+                         route_counts: dict | None = None) -> dict[str, int]:
+    r"""报告用去向计数；不改 stats、不新增 stats 字段。
+
+    单位分两套，不能拿 math_segments 直接减角标/纯文本计数：
+
+    * ``stats['math_segments']`` 是源公式片段数（报告明细每行一条）。对齐表
+      每行算 1 个片段，但一行非空左格、右格各自独立走一次转换。
+    * 去向计数（native_omml / text_scripts / plain_no_layout / failed）按
+      **实际转换单元**计：普通公式每片段 1 个，对齐表每个非空左/右单元格
+      各 1 个，无右列的逐行编号段每个求值行 1 个。``total`` 是这些叶子单元
+      之和，不保证等于 align 块的 ``math_segments``。
+
+    正常落盘由 mathify 的私有 ``route_counts`` 账本给出本次真实结果：原生
+    OMML 在每次成功返回 m:oMath 时记一次，失败也在实际 append failed 时记；
+    不再用总数倒减，也不 max(0, ...) 掩盖不一致。若直接调用本函数而没有
+    账本，才退回旧 stats 的倒减口径；倒减为负直接报错。dry-run 不跑转换，
+    按 rows 的 ``_route_units``（实际会求值的左/右单元格）逐单元预览同一
+    套判据：纯脚本→text_scripts，免排版→plain_no_layout，其余→拟走 OMML。
+    """
+    if dry_run:
+        text = plain = native = 0
+        for r in rows:
+            texs = r.get("_route_units")
+            if texs is None:
+                latex = r.get("latex") or ""
+                texs = [latex] if latex else []
+            for tex in texs:
+                if not tex:
+                    continue
+                if not MIXED_SUPERSCRIPT:
+                    native += 1
+                elif ((len(texs) == 1 and r.get("no_layout"))
+                      or (NO_LAYOUT_NEEDED and no_layout_reason(tex) is not None)):
+                    plain += 1
+                elif is_pure_script(tex):
+                    text += 1
+                else:
+                    native += 1
+        return {"total": native + text + plain, "native_omml": native,
+                "text_scripts": text, "plain_no_layout": plain, "failed": 0}
+
+    if route_counts is not None:
+        native = int(route_counts["native_omml"])
+        text = int(route_counts["text_scripts"])
+        plain = int(route_counts["plain_no_layout"])
+        failed = int(route_counts["failed"])
+        units = int(route_counts["units"])
+        if (text != int(stats.get("text_scripts") or 0)
+                or plain != int(stats.get("plain_no_layout") or 0)
+                or failed != len(stats.get("failed") or [])):
+            raise RuntimeError("路由去向账本与 stats 计数不一致，内部错误")
+        if units != native + text + plain + failed:
+            raise RuntimeError("路由去向账本自身不平，内部错误")
+        return {"total": units, "native_omml": native, "text_scripts": text,
+                "plain_no_layout": plain, "failed": failed}
+
+    # 兼容直接调用 helper 的旧统计：缺 math_segments 时退回明细行数；
+    # 这里没有真实 native 账本，只能倒减，负值必须暴露而不是夹成 0。
+    total_raw = stats.get("math_segments")
+    total = len(rows) if total_raw is None else int(total_raw or 0)
+    failed = len(stats.get("failed") or [])
+    text = int(stats.get("text_scripts") or 0)
+    plain = int(stats.get("plain_no_layout") or 0)
+    native = total - text - plain - failed
+    if native < 0:
+        raise ValueError("统计单位不一致：缺少转换单元账本且倒减为负")
+    return {"total": total, "native_omml": native, "text_scripts": text,
+            "plain_no_layout": plain, "failed": failed}
+
+
 def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
             fix_merged: bool = True, dry_run: bool = False,
             number_align: bool = False) -> dict:
@@ -1307,6 +1445,10 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
              # 没有找到对应编号的引用键（重建时会落成 (?)），报告单列。
              "bad_refs": []}
     rows: list[dict] = []
+    # 本次调用的私有去向账本（绝不并入 stats）：按实际转换单元记成功/失败，
+    # 让报告能直接报真实 m:oMath 数，而不靠 math_segments 跨单位倒减。
+    route_counts = {"native_omml": 0, "text_scripts": 0,
+                    "plain_no_layout": 0, "failed": 0, "units": 0}
 
     # 版心宽度（twips）：编号公式段的居中/右对齐制表位
     sec = doc.sections[0]
@@ -1372,9 +1514,11 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
                 for r in align_rows:
                     if r.get("label") and r.get("tag"):
                         label_map.setdefault(r["label"], r["tag"])
+            uses_table = any(r["right"] for r in align_rows)
             if not dry_run:
-                if any(r["right"] for r in align_rows):
-                    p_el.addnext(_build_align_table(align_rows, right_pos, stats))
+                if uses_table:
+                    p_el.addnext(_build_align_table(
+                        align_rows, right_pos, stats, route_counts))
                     p_el.getparent().remove(p_el)
                 else:
                     prev = p_el
@@ -1382,7 +1526,8 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
                         if not r["tag"]:
                             continue
                         np = _eqnum_paragraph(r["left"], r["tag"], r["label"],
-                                              mid_pos, right_pos, stats)
+                                              mid_pos, right_pos, stats,
+                                              route_counts)
                         prev.addnext(np)
                         prev = np
                     p_el.getparent().remove(p_el)
@@ -1392,16 +1537,26 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
                 stats["math_segments"] += 1
                 units = L.unit_slash_chains(body_tex)
                 stats["unit_strings"] += len(units)
+                # 内部预览元数据（不进 stats/表格）：镜像实际求值的左/右格。
+                if uses_table:
+                    route_units = [r["left"], r["right"]]
+                elif r["tag"]:
+                    route_units = [r["left"]]
+                else:
+                    route_units = []
+                route_units = [tex for tex in route_units if tex]
                 rows.append({"p": idx, "linear": body_tex.strip(),
                              "latex": body_tex.strip(), "context": orig[:120],
                              "units": units,
-                             "num": f"({r['tag']})" if r["tag"] else ""})
+                             "num": f"({r['tag']})" if r["tag"] else "",
+                             "_route_units": route_units})
             continue
 
         if not dry_run:
             if eqnum is not None:
                 _setup_eqnum_para(p_el, mid_pos, right_pos)
-            rebuild(p_el, segs, stats, eqnum=eqnum, label_map=label_map)
+            rebuild(p_el, segs, stats, eqnum=eqnum, label_map=label_map,
+                    route_counts=route_counts)
 
         if eqnum is not None:
             stats["eqnum"] += 1
@@ -1421,6 +1576,7 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
                 # 两个开关都开着才真的会降级，否则报告不能谎报。
                 "no_layout": (no_layout_reason(s["latex"])
                               if NO_LAYOUT_NEEDED and MIXED_SUPERSCRIPT else None),
+                "_route_units": [s["latex"]],
             })
 
     if not dry_run and out is not None:
@@ -1429,10 +1585,26 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
         finalize_output(out)
 
     if report is not None:
-        # dry-run 时 rebuild 不跑，`stats['plain_no_layout']` 还是 0；但报告要能预览
-        # 「哪些会被降级」，所以这种情况下用明细条数顶上，别让摘要和表打架。
+        # dry-run 时 rebuild 不跑，stats 里的计数桶仍是 0；报告用 _report_route_counts
+        # 按明细预览去向，正常落盘则读实际累计计数，别让摘要和表打架。
         plain = [r for r in rows if r.get("no_layout")]
-        n_plain = len(plain) if dry_run else stats.get("plain_no_layout", 0)
+        counts = _report_route_counts(stats, rows, dry_run,
+                                      route_counts=route_counts)
+        n_plain = counts["plain_no_layout"]
+        n_text = counts["text_scripts"]
+        n_omml = counts["native_omml"]
+        n_total = counts["total"]
+        n_failed = counts["failed"]
+        route_extra = f" + 失败保留原文 {n_failed}" if n_failed else ""
+        route_name = "dry-run 预览去向" if dry_run else "转换片段去向"
+        unit_label = "预计转换执行单元总数" if dry_run else "转换执行单元总数"
+        unit_note = ("按实际转换单元计：普通公式每片段 1 个；对齐表每个非空左/右"
+                     "单元格各 1 个（一行左右两格各转一次，所以总数可大于 math_segments）；"
+                     "无右列的逐行编号段每个求值行 1 个。text_scripts / plain_no_layout / "
+                     "failed 与原生 OMML 都按这同一套叶子单元计数。")
+        if dry_run:
+            unit_note += ("dry-run 只按解析判据预览去向，不执行 OMML 转换；拟走 OMML "
+                          "的单元实际若被守卫拒收或转换报错，会计入 failed 而非原生 m:oMath。")
         lines = ["# 公式 → LaTeX 转换报告", "",
                  f"- 源文件：`{src}`",
                  f"- 输出：`{out}`" if out else "- 输出：（dry-run，未写文件）",
@@ -1445,7 +1617,15 @@ def mathify(src: Path, out: Path | None, report: Path | None, tex: Path | None,
                  f"失败：{len(stats['failed'])}"
                  + (f"（拒收 {len(_failed_by_kind(stats)[0])}，"
                     f"转换 {len(_failed_by_kind(stats)[1])}）"
-                    if stats["failed"] else ""), "",
+                    if stats["failed"] else ""),
+                 f"- {route_name}：{unit_label} {n_total} = 原生 OMML（m:oMath）{n_omml}"
+                 f" + 文本上下标（text_scripts）{n_text}"
+                 f" + 免排版降级（plain_no_layout）{n_plain}{route_extra}",
+                 "- 计数单位说明：转换片段（stats.math_segments）按源公式片段计，对齐块每行一条；"
+                 f"去向计数{unit_note}",
+                 "- 口径说明：text_scripts 是纯上下标落成普通 run + w:vertAlign（不是 OMML，"
+                 "也不是 plain_no_layout）；plain_no_layout 是量值等式落成无角标的普通文字 run；"
+                 "只有原生 OMML 是 m:oMath 公式对象。", "",
                  "| # | 段落 | 原线性写法 | 生成的 LaTeX | 编号 | 量纲串（`/` = 每） |",
                  "|---|---|---|---|---|---|"]
         for i, r in enumerate(rows, 1):

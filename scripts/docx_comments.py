@@ -144,11 +144,60 @@ def _next_id(doc) -> int:
     return max(ids) + 1 if ids else 0
 
 
+def _ensure_comment_styles(doc) -> None:
+    """Define the two literal style ids that python-docx's native API applies.
+
+    ``Document.add_comment()`` writes ``CommentReference`` on its reference
+    runs (and in the comment header) and ``CommentText`` on comment paragraphs,
+    but python-docx 1.2.0 does not add those styles to the package.  Document
+    templates that lack them then contain dangling style references.
+
+    Register only missing literal ids through the public styles API.  An
+    existing definition -- even a style with the same id but another name --
+    is left untouched, and new definitions are appended after all existing
+    styles by python-docx itself.  When the usual display name is free it is
+    registered as a built-in style named exactly after the id, as before.
+
+    A valid package can already give ``CommentReference`` or ``CommentText``
+    as the display name of a different style id.  ``Styles.add_style`` rejects
+    that duplicate name, so that case instead appends a custom style with the
+    required literal id and a collision-free display name: ``name (docx-skill)``
+    or ``name (docx-skill 2)``, and so on.  The existing owner of the usual
+    name is never renamed; no id or display name is duplicated.
+    """
+    from docx.enum.style import WD_STYLE_TYPE
+
+    styles = doc.styles
+    present = {style.style_id for style in styles}
+    # In the normal conflict-free case names equal the ids native python-docx
+    # writes.  These are built-in comment styles, so omit customStyle.
+    for name, style_type in (("CommentReference", WD_STYLE_TYPE.CHARACTER),
+                             ("CommentText", WD_STYLE_TYPE.PARAGRAPH)):
+        if name in present:
+            continue
+        if name in styles:
+            # Another style already displays this conventional name.  Keep it
+            # intact; synthesize a custom style carrying the literal id that
+            # native comments reference.  ``in styles`` probes the live
+            # collection, so a previously synthesized name is skipped too.
+            display_name = f"{name} (docx-skill)"
+            serial = 2
+            while display_name in styles:
+                display_name = f"{name} (docx-skill {serial})"
+                serial += 1
+            style = styles.add_style(display_name, style_type, builtin=False)
+            style.style_id = name
+        else:
+            styles.add_style(name, style_type, builtin=True)
+        present.add(name)
+
+
 def add_comment_native(doc, runs, text, author, initials):
     from docx.text.run import Run
     run_objs = [Run(r, None) for r in runs]
     comment = doc.add_comment(run_objs, text=text, author=author,
                               initials=initials or "")
+    _ensure_comment_styles(doc)
     return str(comment.comment_id)
 
 

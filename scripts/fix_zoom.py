@@ -56,6 +56,8 @@ import re
 import shutil
 import sys
 import zipfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from lxml import etree
@@ -70,6 +72,30 @@ from docx_utils import W_BRACED as W, finalize_output  # noqa: E402 - after the 
 ZOOM_TAG = W + "zoom"
 PERCENT_ATTR = W + "percent"
 _W_URI = W[1:-1]
+
+    # Internal cleanup switch.  True is the historical behaviour: fix_docx
+# runs finalize_output itself after rewriting.  docx_create owns the final
+# finalize_output(detemplate=True) call, so it wraps its fix_docx call in
+# defer_finalize() and lets that one closing pass clean the package instead of
+# paying for an intermediate whole-package scrub.  A ContextVar keeps the
+# switch scoped to that call; standalone callers and other threads are not
+# affected.
+_AUTO_FINALIZE: ContextVar[bool] = ContextVar("fix_zoom_auto_finalize", default=True)
+
+
+@contextmanager
+def defer_finalize():
+    """Let the caller run finalize_output after fix_docx (internal switch).
+
+    Only a scoped switch: the standalone CLI and a plain fix_docx() call still
+    auto-finalize.  Entering this block says the caller takes over cleanup.
+    """
+    token = _AUTO_FINALIZE.set(False)
+    try:
+        yield
+    finally:
+        _AUTO_FINALIZE.reset(token)
+
 
 # Tokens skipped while looking for the root start tag: comments, processing
 # instructions and declarations; the first real start tag is captured in group 1.
@@ -143,13 +169,22 @@ def fix_settings_xml(xml: str, percent: int) -> tuple[str, int]:
     return out.decode("utf-8"), touched
 
 
-def fix_docx(src: Path, dst: Path | None = None, percent: int = 100) -> int:
+def fix_docx(src: Path, dst: Path | None = None, percent: int = 100, *,
+             auto_finalize: bool | None = None) -> int:
     """Programmatic entry (R-11): patch <w:zoom> in *src* (default: in place).
 
     Same behaviour and exit codes as the CLI; extracted so docx_create can
     call it right after ``doc.save()`` without going through argv. The pure
     ``fix_settings_xml`` is untouched (tests import it by name).
+
+    auto_finalize: None (the default) follows the current scope - True for a
+    plain call, False inside ``defer_finalize()``.  True/False override it.
+    When it resolves to True the rewritten package is still auto-finalized
+    exactly as before; docx_create turns it off only because its own
+    finalize_output(..., detemplate=True) cleans the package once at the end.
+    Return codes and diagnostics do not depend on this switch.
     """
+    cleanup = _AUTO_FINALIZE.get() if auto_finalize is None else bool(auto_finalize)
     if dst is None:
         dst = src
     try:
@@ -180,7 +215,8 @@ def fix_docx(src: Path, dst: Path | None = None, percent: int = 100) -> int:
         print("zoom element already valid — nothing to do")
         if dst != src:
             shutil.copyfile(src, dst)
-            finalize_output(dst)
+            if cleanup:
+                finalize_output(dst)
         return 0
 
     blobs["word/settings.xml"] = patched.encode("utf-8")
@@ -191,7 +227,8 @@ def fix_docx(src: Path, dst: Path | None = None, percent: int = 100) -> int:
             info = infos[name]
             zout.writestr(info, blobs[name])
     tmp.replace(dst)
-    finalize_output(dst)
+    if cleanup:
+        finalize_output(dst)
     print(f'patched {touched} <w:zoom> element(s) with w:percent="{percent}" -> {dst}')
     return 0
 

@@ -417,6 +417,175 @@ def _check_insert_index(index: int, n: int) -> None:
     _check_range("insert --index", index, n)
 
 
+# ---------------------------------------------------------------------------
+# Paragraph style resolution
+# ---------------------------------------------------------------------------
+# python-docx's own ``doc.styles[name]`` / ``get_style_id(name)`` translate a
+# handful of built-in UI names through ``BabelFish.ui2internal`` and then do a
+# case-sensitive match against ``w:name/@w:val``.  A real Word-authored
+# document may store the capitalized spelling directly (``w:name="Heading 1"``,
+# ``w:name="Caption"``), so python-docx looks for ``"heading 1"``/``"caption"``
+# and misses it with KeyError.  The same lookup also prefers the first duplicate
+# w:styleId while Word applies the last definition.  The commands that accept
+# ``--style`` (style / insert / insert-many) therefore share this one resolver
+# instead of calling python-docx's name lookup (or its deprecated style-id
+# fallback).
+
+#: OOXML ``w:type`` values mapped to python-docx's enum for error messages.
+_STYLE_TYPE_LABELS = {
+    "paragraph": WD_STYLE_TYPE.PARAGRAPH,
+    "character": WD_STYLE_TYPE.CHARACTER,
+    "table": WD_STYLE_TYPE.TABLE,
+    "numbering": WD_STYLE_TYPE.LIST,
+}
+
+
+def _effective_style_elements(doc) -> list:
+    """Return ``w:style`` children with duplicate styleIds collapsed last-wins.
+
+    When a package repeats a ``w:styleId``, the last definition in document
+    order takes precedence.  Collapsing in document order makes both the
+    matched style name and the default-style flag follow that effective
+    definition.  Entries without a styleId cannot be referenced by
+    ``w:pStyle`` and are skipped.
+    """
+    raw = list(doc.styles.element.findall(qn("w:style")))
+    seen = set()
+    effective = []
+    for el in reversed(raw):
+        style_id = el.get(qn("w:styleId"))
+        if not style_id or style_id in seen:
+            continue
+        seen.add(style_id)
+        effective.append(el)
+    effective.reverse()
+    return effective
+
+
+def _is_paragraph_style(el) -> bool:
+    """True for a ``w:style`` that applies to paragraphs (type defaults to it)."""
+    style_type = el.get(qn("w:type"))
+    return style_type is None or style_type == "paragraph"
+
+
+def _style_name(el):
+    name = el.find(qn("w:name"))
+    return None if name is None else name.get(qn("w:val"))
+
+
+def _style_flag(el, attr: str) -> bool:
+    """Read an ST_OnOff attribute (absent counts as false)."""
+    value = el.get(attr)
+    return value is not None and value.strip().lower() in ("1", "true", "on")
+
+
+def _best_style_match(elements: list, requested: str):
+    """Best effective style for *requested*, or None.  Later wins ties.
+
+    Ranking, strongest first: exact raw ``w:name``, case-insensitive name
+    (this is what repairs BabelFish's ``Heading 1`` vs ``heading 1`` and
+    ``Caption`` vs ``caption`` mismatch, and accepts any casing a caller
+    writes), exact ``w:styleId``, then case-insensitive ``w:styleId``.  Names
+    are preferred over ids, mirroring python-docx's lookup order without its
+    deprecated id fallback warning.  Matching is deliberately not fuzzy: no
+    whitespace collapsing or substring matching, so an unknown name still
+    fails.  An empty request names nothing and never matches an empty
+    ``w:name`` that happens to be serialized in the package.
+    """
+    if requested == "":
+        return None
+    folded = requested.casefold()
+    best = None
+    best_rank = None
+    for el in elements:
+        style_id = el.get(qn("w:styleId"))
+        name = _style_name(el)
+        rank = None
+        if name == requested:
+            rank = 0
+        elif name is not None and name.casefold() == folded:
+            rank = 1
+        elif style_id == requested:
+            rank = 2
+        elif style_id is not None and style_id.casefold() == folded:
+            rank = 3
+        if rank is None:
+            continue
+        if best_rank is None or rank <= best_rank:
+            best, best_rank = el, rank
+    return best
+
+
+def _default_paragraph_style_id(effective: list):
+    """styleId of the last effective paragraph style marked ``w:default``.
+
+    OOXML declares a single default paragraph style; if a package repeats the
+    flag anyway, scanning the effective definitions in document order keeps
+    the choice deterministic (the same last-definition-wins order as above).
+    """
+    default_id = None
+    for el in effective:
+        if _is_paragraph_style(el) and _style_flag(el, qn("w:default")):
+            default_id = el.get(qn("w:styleId"))
+    return default_id
+
+
+def _resolve_paragraph_style(doc, requested: str):
+    """Return the ``w:pStyle/@w:val`` to write for *requested*, or None.
+
+    ``None`` means "inherit the default paragraph style": the caller
+    clears any explicit ``w:pStyle`` instead of writing a reference that may
+    not exist.  This covers a style flagged ``w:default`` (python-docx also
+    writes no pStyle for it), and the built-in ``Normal`` when a document
+    omits its definition entirely (for example, a synthetic package whose
+    styles contain only docDefaults and no explicit default paragraph style;
+    such paragraphs inherit the built-in Normal).  That missing-Normal
+    fallback is valid only when no other explicit default paragraph style
+    exists: clearing pStyle would otherwise select that other style and
+    silently turn a request for Normal into a different style.  In that
+    conflict Normal raises KeyError (the document cannot address a named
+    Normal without inventing or rewriting a global style definition).  Only
+    absent ``Normal`` gets this default path -- every other absent name
+    raises KeyError exactly as before, so a typo is never silently turned
+    into the default style.  The empty request is always unknown, even when
+    the package serializes a style whose ``w:name`` is empty.
+
+    A match that exists only as a non-paragraph style raises ValueError
+    (python-docx's wrong-type contract) rather than being treated as unknown.
+    """
+    if requested == "":
+        raise KeyError("no style with name ''")
+    effective = _effective_style_elements(doc)
+    paragraphs = [el for el in effective if _is_paragraph_style(el)]
+    match = _best_style_match(paragraphs, requested)
+    if match is not None:
+        style_id = match.get(qn("w:styleId"))
+        if style_id == _default_paragraph_style_id(effective):
+            return None
+        return style_id
+    if requested.casefold() == "normal":
+        other_default = _default_paragraph_style_id(effective)
+        if other_default is not None:
+            raise KeyError(
+                "no style with name '%s': missing Normal paragraph style; "
+                "another explicit default paragraph style exists (%s)"
+                % (requested, other_default))
+        return None
+    other = _best_style_match(effective, requested)
+    if other is not None:
+        raw_type = other.get(qn("w:type"))
+        actual = _STYLE_TYPE_LABELS.get(raw_type, raw_type)
+        raise ValueError(
+            f"assigned style is type {actual}, "
+            f"need type {WD_STYLE_TYPE.PARAGRAPH}")
+    raise KeyError("no style with name '%s'" % requested)
+
+
+def _apply_paragraph_style_id(paragraph, style_id) -> None:
+    """Write (or clear, for ``None``) one paragraph's ``w:pStyle`` directly."""
+    paragraph._p.style = style_id
+
+
 def cmd_insert(doc, args) -> dict:
     """Insert a paragraph at body index ``index`` and report where it landed.
 
@@ -428,12 +597,18 @@ def cmd_insert(doc, args) -> dict:
     paras = doc.paragraphs
     n = len(paras)
     _check_insert_index(args.index, n)
+    style_id = None
+    if args.style is not None:
+        # Resolve before creating anything: a bad style must not leave a
+        # half-inserted paragraph behind in an in-process document either.
+        style_id = _resolve_paragraph_style(doc, args.style)
 
     if n == 0:
-        new_para = doc.add_paragraph(args.text, style=args.style)
+        new_para = doc.add_paragraph(args.text)
     else:
-        new_para = paras[args.index].insert_paragraph_before(
-            args.text, style=args.style)
+        new_para = paras[args.index].insert_paragraph_before(args.text)
+    if args.style is not None:
+        _apply_paragraph_style_id(new_para, style_id)
 
     landed = _body_index_of(doc, new_para._p)
     if landed is None:
@@ -556,11 +731,11 @@ def cmd_insert_many(doc, args) -> dict:
     _check_insert_index(args.index, n)
 
     style = getattr(args, "style", None)
+    style_id = None
     if style is not None:
-        # Same lookup the paragraph.style setter performs. Letting it raise
-        # here keeps insert's unknown-style failure (KeyError, no file written)
-        # while ensuring a bad style never half-edits the in-memory document.
-        doc.part.get_style_id(style, WD_STYLE_TYPE.PARAGRAPH)
+        # Shared resolver, run before any paragraph is created so an unknown
+        # style raises the existing KeyError without touching the document.
+        style_id = _resolve_paragraph_style(doc, style)
 
     inserted = []
     body = doc.element.body
@@ -572,12 +747,17 @@ def cmd_insert_many(doc, args) -> dict:
     try:
         if n == 0:
             for text in texts:
-                inserted.append(doc.add_paragraph(text, style=style))
+                para = doc.add_paragraph(text)
+                if style is not None:
+                    _apply_paragraph_style_id(para, style_id)
+                inserted.append(para)
         else:
             anchor = paras[args.index]
             for text in texts:
-                inserted.append(
-                    anchor.insert_paragraph_before(text, style=style))
+                para = anchor.insert_paragraph_before(text)
+                if style is not None:
+                    _apply_paragraph_style_id(para, style_id)
+                inserted.append(para)
 
         positions = []
         for para in inserted:
@@ -622,13 +802,14 @@ def cmd_delete(doc, args) -> dict:
 def cmd_style(doc, args) -> dict:
     """Apply a paragraph style, refusing an ``--index`` that names nothing.
 
-    The check runs *before* ``doc.styles[...]`` is consulted, so an
+    The check runs *before* the style resolver is consulted, so an
     out-of-range index is reported as such rather than being masked by a
     ``KeyError`` on a style name the caller never got to.
     """
     paras = doc.paragraphs
     _check_range("style --index", args.index, len(paras))
-    paras[args.index].style = doc.styles[args.style]
+    style_id = _resolve_paragraph_style(doc, args.style)
+    _apply_paragraph_style_id(paras[args.index], style_id)
     return {"index": args.index, "style": args.style}
 
 
@@ -640,34 +821,79 @@ def _run_format_key(r_el) -> str:
 
 
 def cmd_normalize(doc) -> dict:
-    """Merge adjacent sibling runs with identical formatting."""
+    """Merge adjacent sibling runs with identical formatting.
+
+    A long chain of small, equally formatted runs used to copy the growing
+    text once per merge (quadratic in the group length) and re-serialize the
+    same ``w:rPr`` on both sides of every adjacent pair.  Buffer the text
+    pieces and flush them with one join when the group ends.  The exact
+    serialized format key of the surviving ``prev`` run is computed lazily
+    and reused only while that same element is the group's first run.
+    """
     merged = 0
+    r_tag = _q("r")
+    rpr_tag = _q("rPr")
+    t_tag = _q("t")
+    xml_space = "{http://www.w3.org/XML/1998/namespace}space"
     for para in iter_all_paragraphs(doc):
         prev = None
+        prev_key = None
+        pt = None
+        parts = None
+        dirty = False
         for r_el in list(para._p):
-            if r_el.tag != _q("r"):
+            # Only direct plain-text runs take part.  Non-runs (fields,
+            # hyperlinks, annotations, revision/content-control wrappers...)
+            # and runs with breaks, drawings, field codes, etc. are barriers.
+            opaque = (r_el.tag != r_tag
+                      or bool({c.tag for c in r_el} - {rpr_tag, t_tag}))
+            if opaque:
+                if dirty:
+                    if pt is None:
+                        pt = prev.makeelement(t_tag, {})
+                        prev.append(pt)
+                    pt.text = "".join(parts)
+                    pt.set(xml_space, "preserve")
+                    dirty = False
                 prev = None
+                prev_key = None
                 continue
-            # only merge plain-text runs (no breaks, tabs, drawings...)
-            kids = {c.tag for c in r_el} - {_q("rPr"), _q("t")}
-            if kids:
-                prev = None
-                continue
-            if (prev is not None
-                    and _run_format_key(prev) == _run_format_key(r_el)):
-                pt = prev.find(_q("t"))
-                ct = r_el.find(_q("t"))
-                if pt is None:
-                    pt = prev.makeelement(_q("t"), {})
-                    prev.append(pt)
-                pt.text = (pt.text or "") + ((ct.text or "")
-                                             if ct is not None else "")
-                pt.set("{http://www.w3.org/XML/1998/namespace}space",
-                       "preserve")
-                r_el.getparent().remove(r_el)
-                merged += 1
+            cur_key = _run_format_key(r_el) if prev is not None else None
+            if prev is not None:
+                if prev_key is None:
+                    prev_key = _run_format_key(prev)
+                if prev_key == cur_key:
+                    if not dirty:
+                        pt = prev.find(t_tag)
+                        parts = ([] if pt is None or pt.text is None
+                                 else [pt.text])
+                        # Empty pieces still need a flush: the first run may
+                        # have lacked w:t, and even an empty merged group gets
+                        # w:t plus xml:space="preserve".
+                        dirty = True
+                    ct = r_el.find(t_tag)
+                    if ct is not None and ct.text:
+                        parts.append(ct.text)
+                    r_el.getparent().remove(r_el)
+                    merged += 1
+                else:
+                    if dirty:
+                        if pt is None:
+                            pt = prev.makeelement(t_tag, {})
+                            prev.append(pt)
+                        pt.text = "".join(parts)
+                        pt.set(xml_space, "preserve")
+                        dirty = False
+                    prev = r_el
+                    prev_key = cur_key
             else:
                 prev = r_el
+        if dirty:
+            if pt is None:
+                pt = prev.makeelement(t_tag, {})
+                prev.append(pt)
+            pt.text = "".join(parts)
+            pt.set(xml_space, "preserve")
     return {"runs_merged": merged}
 
 

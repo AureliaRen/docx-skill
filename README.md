@@ -31,7 +31,7 @@ Two things it does that are hard to find elsewhere:
   `tblLayout` / `gridCol` / `tcW` interaction that makes column widths appear to
   be ignored.
 
-And two more, added after an audit against a real 20-page thesis:
+Two more core features:
 
 - **Real Word auto-numbering.** Writes `<w:abstractNum>` / `<w:num>` / `<w:numPr>`
   instead of applying the numeral-less `List Number` style, so `[1] … [14]`
@@ -51,8 +51,8 @@ path:
   and `w:rFonts` must be the first child. East Asian faces bind to the `eastAsia`
   slot, not `ascii`, or Word substitutes without telling you. Run traversal is
 owned: it also reaches runs wrapped in hyperlinks, tracked insertions, content
-controls and simple fields, while leaving nested paragraphs and text boxes to
-their own paragraph pass.
+  controls and simple fields, while leaving nested paragraphs and text boxes to
+  their own paragraph pass.
 - **`merge_docs`** — appending one document to another, with three rulings worth
   knowing before you inspect the result: page setup comes from `base` and `src`'s
   `sectPr` is dropped; `numbering` is unioned by `w:numId`; `styles` are unioned
@@ -63,21 +63,18 @@ their own paragraph pass.
 - **`fix_zoom`** — python-docx writes `<w:zoom w:val="bestFit"/>` with no
   `w:percent`; a strict XSD validator rejects that and Word's zoom control opens
   blank. `docx_create` already patches its own output, so the CLI is for
-  documents from elsewhere. It now patches only the real namespace with a
+  documents from elsewhere. It patches only the real namespace with a
   namespace-aware XML parse, respects alternate prefixes and existing `percent`
   values, and leaves malformed input untouched with a clear error.
-- **`minidom_compat` + `_bootstrap`** — `defusedxml` hardens XML parsing but is
-  absent from most bundled interpreters, and then every script dies at *import*
-  time. `minidom_compat` supplies a stdlib stand-in; `_bootstrap` is the single
-  line that wires `sys.path`, that fallback, and UTF-8 stdio together.
+- **`minidom_compat` + `_bootstrap`** — `minidom_compat` uses `defusedxml` when
+  available and supplies a standard-library fallback otherwise, keeping the
+  scripts usable on bundled interpreters. `_bootstrap` wires `sys.path`, that
+  fallback, and UTF-8 stdio together.
 - **`encoding`** — puts stdout and stderr on UTF-8 on Windows, where the default
-  console codec mangles CJK output, and then **checks its own work**:
-  `reconfigure(encoding="utf-8", errors="backslashreplace")`, a codec-normalised
-  re-read of `encoding` and `errors` (a stream still on `replace` / `ignore`
-  counts as unfinished), and a `io.TextIOWrapper(stream.buffer, …)` rebind only
-  when that check fails. Non-Windows returns untouched — PEP 538/540 already
-  lifted the C locale there. `STDIO_MODE` / `STDIO_MODES` report which branch
-  ran, which is what separates "the switch worked" from "it never ran".
+  console codec mangles CJK output, and verifies the configured stream. It uses
+  `reconfigure(encoding="utf-8", errors="backslashreplace")` where possible and
+  a `TextIOWrapper` rebind when needed. `STDIO_MODE` / `STDIO_MODES` report the
+  active configuration.
 
 One more is an **additional capability** rather than a core operation.
 `pdf_export.ps1` gives a document this toolkit produced a PDF export path that
@@ -129,7 +126,7 @@ a section restarts its numbering.
 Two prerequisites it will not invent for you: the heading styles need
 `outline_level` in the spec (a style that merely *looks* like a heading is body
 text to Word), and the numbers come from a second pass over the finished file.
-`references/toc.md` has the recipe, the trap list, and the measured limits.
+`references/toc.md` has the recipe, the trap list, and the practical limits.
 
 ## Formulas are not all the same thing
 
@@ -157,9 +154,8 @@ third. See [SKILL.md](SKILL.md#three-output-tiers).
 
 | Item | Requirement |
 |---|---|
-| Python | **3.10 or newer** — the CI floor; the matrix runs 3.10 and 3.12 on both Linux and Windows |
-| Dependencies | `python-docx`, `lxml`, `latex2mathml` — `python -m pip install -r requirements.txt` (that file also carries `pypdfium2`; see Testing) |
-| Tests | additionally `pypdfium2` (listed in `requirements.txt`) and `pytest` (**not** listed — it sits commented out there; install it yourself, `python -m pip install pytest`); no script imports either one |
+| Python | **3.10 or newer** |
+| Dependencies | `python -m pip install -r requirements.txt` — core libraries are `python-docx`, `lxml`, and `latex2mathml`; PDF helpers and `fonttools` are optional |
 | Formula chain | **Windows** + Microsoft Office: needs `MML2OMML.XSL` (ships with Office; `math_omml.find_xslt()` probes the Windows install paths, `MML2OMML_XSL` overrides) |
 | PDF export | **Windows** + Microsoft Word (COM). **Not WPS**: WPS drops the text layer of a document that carries OMML |
 | Template `apply` (building a new document from a template) | Node.js with the `docx` package |
@@ -173,7 +169,7 @@ third. See [SKILL.md](SKILL.md#three-output-tiers).
   `C:\Program Files…` roots — Windows paths only — then raises
   `FileNotFoundError` with the two ways to fix it. On Linux or macOS there is
   nothing for it to find unless you supply a copy yourself and point
-  `MML2OMML_XSL` at it; the chain has only been measured on Windows.
+  `MML2OMML_XSL` at it; the chain is supported on Windows.
 - **PDF export** — `pdf_export.ps1` drives Word through COM, so it is Windows
   plus a local Word install by construction.
 
@@ -181,11 +177,6 @@ Everything else — create, read, edit, validate, comments, revisions, numbering
 cross-references, static TOC, sections, table geometry, fonts, merge, template
 `extract` / `fill`, and `docx_pack` — is pure `python-docx` + `lxml` and runs
 with no Office installed at all.
-
-Neither boundary stops a Linux or macOS run from going green: the affected **tests**
-skip themselves — the formula ones with `needs latex2mathml + MML2OMML.XSL`, the
-Word COM ones the same way — so a green suite there means "green minus the formula
-and COM tests", not "the formula chain works".
 
 Legacy `.doc` (binary) files are not supported — save as `.docx` first, or use
 LibreOffice externally.
@@ -206,16 +197,10 @@ cd docx-skill
 python -m pip install -r requirements.txt
 ```
 
-Python **3.10** or newer. `requirements.txt` carries exactly three hard
-requirements — `python-docx`, `lxml`, `latex2mathml` — plus `pypdfium2`, which only
-the PDF text-layer assertions need. `pytest` is **not** installed by it: line 19 is
-`# pytest>=7.4`, a comment, because it is dev-only tooling. A plain
-`pip install -r requirements.txt` therefore leaves you without a test runner, and
-`python -m pytest` answers `No module named pytest`. Install it in the same breath —
-which is exactly what `ci.yml` does:
+Python **3.10** or newer. Install the declared dependencies with:
 
 ```powershell
-python -m pip install -r requirements.txt pytest
+python -m pip install -r requirements.txt
 ```
 
 Optional extras:
@@ -348,15 +333,14 @@ success.
 
 ## Scripts
 
-`scripts/` holds **29 `.py` + 1 `.ps1` = 30 files**, all flat, no sub-package and
-no `__init__.py`. The split below follows one definition, and `ci.yml` derives it
-mechanically rather than trusting this prose — two unioned rules,
-`_*`-prefixed **or** no `if __name__ == "__main__"` guard, mean *pure library*:
+`scripts/` holds **30 `.py` + 1 `.ps1` = 31 files**, all flat, no sub-package and
+no `__init__.py`. The split below follows one definition: `_*`-prefixed **or**
+no `if __name__ == "__main__"` guard means *pure library*:
 
 | Bucket | Count | Test |
 |---|---|---|
 | **CLI** | **28** | carries a `__main__` guard, so it can be run from a shell |
-| **pure library** | **1** | `_bootstrap.py` — private, imported before argument parsing, never run on its own |
+| **pure library** | **2** | `_bootstrap.py` — private, imported before argument parsing, never run on its own; `docx_input.py` — stdlib-only input guard, re-exported by `docx_read` |
 
 Of those 28 CLIs, **21 expose an argparse surface** (`--help` prints `usage: …`)
 and are tabulated first. The other 7 have a `__main__` but no argparse: six print
@@ -391,8 +375,6 @@ like `_bootstrap`. Full flags per command are in [SKILL.md](SKILL.md).
 | `docx_footer.py` | Read-only footer health check, JSON on stdout: `check` / `--section` — footer shape, box width, and whether the page number actually fits |
 | `pdf_scrub.py` | Strips the author / producer fingerprints an exported PDF carries (Info keys, the XMP packet, the timestamps): `--check` reports only (`--json`), `-o` writes elsewhere, a bare run scrubs in place. Exit `3` from `--check` means fingerprints are still there. Never called by anything else — see [Scrubbing an exported PDF](SKILL.md#scrubbing-an-exported-pdf) |
 
-P47 also hardened the editing paths: `docx_edit replace` scans the original paragraph runs once for non-overlapping cross-run hits and returns the original occurrence count; `insert-many` validates every string against XML 1.0 before any write (exit `2` with nothing saved) and rolls back on unexpected mid-batch failure; static `docx_template` markers preserve the complete run formatting; paragraph `bottom_border: false` now suppresses inherited borders explicitly. Crossref specs reject truthy non-boolean values and merge contiguous references only from plain ASCII decimal integers. The dynamic TOC drops its old block before re-inserting at the true body sibling anchor, and combined math accents stay attached to the whole following atom.
-
 The one file in `scripts/` that is not a `.py`: `pdf_export.ps1` is the PowerShell export path —
 Word COM, `ExportAsFixedFormat(17)`, opened `ReadOnly` by default (`-DocxPath` /
 `-PdfPath`); `-UpdateFields` opens the document writable, updates fields in the
@@ -401,7 +383,7 @@ body and other stories, saves the original `.docx` in place, then exports. See
 
 **Library and self-describing modules (7)** — imported by bare name; the first
 six ship a one-line `__main__` self-description, `fix_phasor_dot` ships a
-self-check. `_bootstrap.py` is the one pure library and is documented last.
+self-check. `_bootstrap.py` and `docx_input.py` are the two pure libraries and are documented last.
 
 | Module | What it provides |
 |---|---|
@@ -413,11 +395,12 @@ self-check. `_bootstrap.py` is the one pure library and is documented last.
 | `encoding.py` | `_fix_stdio()` / `harden_stream()` — UTF-8 stdio on Windows with a verification step and a `TextIOWrapper` fallback; `STDIO_MODE` / `STDIO_MODES` report the branch that ran |
 | `minidom_compat.py` | `defusedxml.minidom` with a stdlib fallback when the package is absent |
 
-And the one file that is a **pure library**:
+And the two files that are **pure libraries**:
 
 | Module | What it provides |
 |---|---|
 | `_bootstrap.py` | Flat-layout bootstrap: `sys.path` self-location plus the minidom / UTF-8 fallbacks. No `__main__`, no argparse — every other script imports it before parsing arguments. |
+| `docx_input.py` | Standard-library-only input guard: `InputError` and `_check_input(path)` reject a missing path, a directory, or a non-ZIP file with the same three messages. `docx_read` re-exports both; lightweight CLIs import this leaf directly, avoiding a `python-docx` import on their import-only and help paths. |
 
 `docx_pack` is worth knowing by name even if you never call the CLI:
 
@@ -447,15 +430,14 @@ input.
 ## Layout
 
 ```
-scripts/     flat CLI modules, imported by bare name — 30 files (29 .py + 1 .ps1)
-tools/       Word COM acceptance helper — word_accept.py, which owns --page-probe
+scripts/     flat CLI modules, imported by bare name — 31 files (30 .py + 1 .ps1)
+tools/       optional Word COM inspection helper — word_accept.py, which owns --page-probe
 references/  longer notes loaded on demand
-tests/       pytest suite
 examples/    sample specs
 ```
 
-`tools/` holds one large helper, `word_accept.py`, which drives Word COM to accept
-pending revisions and to report the page each paragraph actually lands on. **The
+`tools/` holds one helper, `word_accept.py`, which uses Word COM to report the
+page each paragraph actually lands on. **The
 `--page-probe` flag lives there and only there** — `docx_toc.py` has no probing
 flag of its own; you run `word_accept.py --page-probe` first and hand the measured
 numbers to `docx_toc.py --pages`. Page numbers are measured, never computed. That
@@ -469,69 +451,26 @@ directory all work — no `__init__.py` chain to get wrong.
 
 ### Reference notes
 
-The measured detail — recipes, trap lists, schema quotes — lives in `references/`
+Practical detail — recipes, trap lists, schema notes — lives in `references/`
 and is loaded only when you need it:
 
 | File | Read it when |
 |---|---|
-| [references/toc.md](references/toc.md) | building a static TOC: the two-pass recipe, measured page numbers, the three hard requirements on bookmarks |
-| [references/formula-guide.md](references/formula-guide.md) | the three output tiers in detail, source-text traps, `MATH_FONT`, the two defects already fixed |
-| [references/table-geometry.md](references/table-geometry.md) | `tblLayout` / `gridCol` / `tcW` agreeing, with measured before-and-after numbers |
+| [references/toc.md](references/toc.md) | building a static TOC: the two-pass recipe, page-number readings, the three hard requirements on bookmarks |
+| [references/formula-guide.md](references/formula-guide.md) | the three output tiers in detail, source-text traps, `MATH_FONT`, and rendering notes |
+| [references/table-geometry.md](references/table-geometry.md) | `tblLayout` / `gridCol` / `tcW` agreeing, with examples |
 | [references/revisions-and-comments.md](references/revisions-and-comments.md) | comment anchoring, and the boundary of accept/reject on tracked changes |
 | [references/font-scheme.md](references/font-scheme.md) | style-layer plus run-layer font normalisation, and how the heading-size threshold is decided |
 | [references/merge-and-export.md](references/merge-and-export.md) | what to watch when merging two documents and exporting to PDF |
-| [references/editing-traps.md](references/editing-traps.md) | an edit finished green but the document came out wrong: `cell.text =` flattening a multi-run cell, a stray `vertAlign`, `inline_shapes` index drift, an empty `<w:drawing/>` Word refuses to open, `PermissionError` from an open WPS/Word file, cp936 mojibake, and a package that still names the writer that made it |
-
-## Testing
-
-```bash
-python -X utf8 -m pytest tests -q
-```
-
-The suite drives the argparse CLIs through `subprocess`, generates its fixtures on
-the spot, and writes artifacts to a temp directory. Tests that need
-`latex2mathml` **and** `MML2OMML.XSL` (`test_formula`, `test_units`,
-`test_mixed_superscript`) skip themselves with an explicit reason —
-`needs latex2mathml + Microsoft MML2OMML.XSL (local Office install)` — so a machine
-without Office gets a **green run with a larger skip count, not a red one**. Two
-runs, same commit, different machines; the numbers differ only because the skips do:
-
-| Where | Result |
-|---|---|
-| Developer machine, local Office installed, measured 2026-11-26 | **2607 passed / 239 skipped / 0 failed** (2846 collected) |
-| GitHub Actions, ubuntu-latest (py3.10 and py3.12 alike), measured 2026-11-25 on PR #6, before this round's 68 tests | **2233 passed / 545 skipped / 0 failed** (2778 collected) |
-| GitHub Actions, windows-latest (py3.10 and py3.12 alike), same run | **2236 passed / 542 skipped / 0 failed** (2778 collected) |
-
-The developer row and the two runner rows are **not from the same run**: the runner
-figures are the historical reading dated above, and the developer figure moves with
-every round. Do not subtract one from the other — the difference is the set of tests
-that need `latex2mathml` **and** `MML2OMML.XSL` plus those that read the `_smoke/`
-baseline kept above a development checkout, but its size only means something when
-both numbers come from one run. No row is a number to chase by editing a constant;
-`ci.yml` gates `passed >= 3431` (the lower of the two runner legs at v1.3.12) and
-`skipped <= collected / 3`. In the PR #18 release measurement both Python versions
-agreed on each OS: ubuntu-latest read **3431 passed / 1004 skipped / 0 failed**
-(4435 collected), windows-latest **3451 passed / 988 skipped / 0 failed** (4439
-collected). The floor is a measured value, so it moves only when a new test actually
-*runs* on a runner — a test that skips there changes nothing.
-
-`tests/` holds 132 `test_*.py` modules plus two shared helpers, `_helpers.py` and
-`_omml.py` (134 `.py` files in all). `python -X utf8 -m pytest --collect-only -q` currently
-collects 4439 tests in this working tree. `pypdfium2` backs the PDF text-layer assertions and `pytest` is the
-runner; neither is a runtime dependency. Word COM tests skip exactly the same way
-when Word is absent.
+| [references/editing-traps.md](references/editing-traps.md) | common editing failure modes: multi-run cell flattening, stray `vertAlign`, `inline_shapes` index drift, empty drawings, locked files, console encoding, and metadata written into packages |
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
 
-**Local increments** — written here rather than adapted from upstream:
-`linear_to_latex.py`, `math_omml.py`, `fix_phasor_dot.py`, `docx_mathify.py`,
-`insert_formula.py` (the formula chain), `table_width.py`, `fix_zoom.py`,
-`fix_fonts.py`, `merge_docs.py`, `pdf_export.ps1` (the six locally ported
-capabilities live in that batch — `fix_fonts`, `merge_docs`, `pdf_export`,
-`fix_zoom`, `minidom_compat`, `encoding`), plus `docx_numbering.py`,
-`docx_crossref.py`, `docx_toc.py`, `docx_section.py`, and `docx_pack.py`.
+The formula chain, table geometry, font normalisation, document merge, PDF export,
+numbering, cross-references, static TOC, sections, and package utilities include
+original work maintained in this repository.
 
 The formula engine reuses Microsoft's `MML2OMML.XSL` from a local Office
 installation at runtime; that file is not redistributed here.
@@ -544,25 +483,6 @@ from the clean-room MIT implementations in
 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)
 (`skills/productivity/microsoft-office`), originally written from functional
 specs against `python-docx` and friends.
-
-Files derived from that base: `docx_create` / `docx_edit` / `docx_read` /
-`docx_validate` / `docx_comments` / `docx_revisions` / `docx_preview` /
-`docx_footer` / `docx_template` / `docx_common` / `docx_numbering` /
-`docx_crossref` / `docx_toc` / `docx_section` — fourteen in all. Twelve of
-them carry the header `# MIT License. Part of the Hermes docx skill.`; the
-other two are `docx_template` (its docstring documents the hermes CLI's
-positional-argument form) and `docx_common` (its header reads
-`# MIT License. Shared helpers for the docx skill scripts.`). Local
-changes are limited to the `sys.path` bootstrap header, UTF-8 stdio, and
-portability/defect fixes, plus (`docx_common`) an `--api` self-description entry
-and a replacement-iteration budget so a replacement value containing the needle
-cannot loop forever.
-
-**Written here, not derived**: the formula chain —
-`linear_to_latex`, `math_omml`, `fix_phasor_dot`, `docx_mathify`,
-`insert_formula` — plus `table_width`, `fix_zoom`, `fix_fonts`, `merge_docs`,
-`pdf_export.ps1`, `docx_pack`, and the plumbing modules `_bootstrap`,
-`docx_utils`, `encoding`, and `minidom_compat`.
 
 Per-file provenance and the list of local changes are in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). That file also records what this

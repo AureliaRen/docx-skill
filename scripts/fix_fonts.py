@@ -74,9 +74,9 @@ import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallba
 
 from lxml import etree  # noqa: E402
 
-# 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input`），
-# 这里只 import、不复制判定 —— 与 `docx_edit.py` / `docx_mathify.py` 同形。
-from docx_read import InputError, _check_input  # noqa: E402
+# `InputError` / `_check_input` 定义在仅 stdlib 的 `docx_input`，`docx_read` 重导出同一对象。
+# 这里只 import、不复制判定；轻量字体工具不必为守卫拉起 python-docx。
+from docx_input import InputError, _check_input  # noqa: E402
 # D-008: reuse the remote root-element repair so the bare-zipfile output gets
 # the same full xmlns declaration set + rewritten mc:Ignorable that
 # docx_utils.write() applies automatically to every part it serializes.
@@ -396,7 +396,7 @@ def main() -> int:
     #   2. `nargs="+"` 下旧版**边校验边处理**：第一个文件已经被就地改写过，
     #      才发现第二个是垃圾。一次「用法错误」的调用不该改动别的文件，所以
     #      校验先全量跑完，再进改写循环。
-    # 判定本身来自 `docx_read._check_input`（全仓唯一实现）；只把消息里的
+# 判定本身来自 `docx_input._check_input`（全仓唯一实现，`docx_read` 重导出）；只把消息里的
     # `--path` 前缀抹掉，本脚本的位置参数叫 `docx`。
     for p in paths:
         try:

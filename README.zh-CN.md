@@ -32,9 +32,9 @@
 
 - **`fix_fonts`**——扛得住中英混排的字体统一。`w:rPr` 上有两条硬约束：每个子元素最多出现一次，且 `w:rFonts` 必须是第一个子元素。中文字体要绑到 `eastAsia` 槽，不是 `ascii`，否则 Word 会静默替换掉，不告诉你。run 遍历也覆盖超链接、修订插入、内容控件、简单域等包装层，同时把嵌套段落与文本框留给内层段落自己处理。
 - **`merge_docs`**——把一份文档接在另一份后面，动手检查结果之前值得先知道三条裁定：页面设置取 `base` 的，`src` 的 `sectPr` 被丢掉；`numbering` 按 `w:numId` 取并集；`styles` 按 `w:styleId` 取并集，`base` 已有的样式绝不覆盖。搬移内容的关系在写盘前先校验，支持的外部超链接用新 id 复制，不支持的关系直接拒绝且不动已有输出。
-- **`fix_zoom`**——python-docx 会写出 `<w:zoom w:val="bestFit"/>`，没有 `w:percent`；严格 XSD 校验器直接拒收，Word 的缩放控件打开是一片空白。`docx_create` 已经自己打补丁了，所以这个 CLI 是给别处来的文档用的。匹配改为命名空间感知的 XML 解析，认别名前缀、保留已有 `percent`，畸形输入单行报错且不写盘。
-- **`minidom_compat` + `_bootstrap`**——`defusedxml` 能加固 XML 解析，但多数随包解释器里没有它，于是每个脚本都死在 **import 阶段**。`minidom_compat` 提供 stdlib 兜底，`_bootstrap` 则是把 `sys.path`、这个兜底和 UTF-8 stdio 串起来的那一行。
-- **`encoding`**——Windows 下把 stdout/stderr 切到 UTF-8：默认控制台代码页会把中文输出揉成谁也读不了的字节。
+- **`fix_zoom`**——python-docx 会写出 `<w:zoom w:val="bestFit"/>`，没有 `w:percent`；严格 XSD 校验器直接拒收，Word 的缩放控件打开是一片空白。`docx_create` 会修正自己的输出，这个 CLI 用于处理别处来的文档。它使用命名空间感知的 XML 解析，识别别名前缀、保留已有 `percent`，畸形输入单行报错且不写盘。
+- **`minidom_compat` + `_bootstrap`**——`minidom_compat` 优先使用可选的 `defusedxml`，缺包时退回标准库实现，让脚本在精简解释器里也能运行。`_bootstrap` 把 `sys.path`、兜底和 UTF-8 stdio 串起来。
+- **`encoding`**——Windows 下把 stdout/stderr 切到 UTF-8，避免默认控制台代码页把中文输出揉乱，并复核配置后的流状态；`STDIO_MODE` / `STDIO_MODES` 可查看生效模式。
 
 还有一项属于**附加能力**而非核心操作。`pdf_export.ps1` 给本工具链产出的文档提供一条不掉公式的 PDF 导出路径：Word 自己的导出器会把 OMML 文本层完整保留，公式仍可搜索、不会退化成图片。**它不是通用的 docx→PDF 转换器**，两个前提必须成立——**文档里真有 OMML 公式**，且**跑在装了 Microsoft Word 的 Windows 上**，因为它驱动的是 Word COM。这条导出会给 PDF 留下出处（`/Creator` 与 `/Producer` 指向 Word，日期带着机器的 UTC 偏移，每次导出一个新 `/ID`）；[`pdf_scrub.py`](SKILL.zh-CN.md#清洗导出的-pdf) 能洗掉它，但只在命令行点名时才动。详见 [Exporting to PDF](SKILL.md#exporting-to-pdf-additional-capability)。
 
@@ -48,21 +48,21 @@
 python scripts/docx_toc.py in.docx -o toc1.docx --title 目录
 ```
 
-每个条目是 `标题<TAB>页码`，用 Word 自己那套 `toc 1/2/3` 样式，右侧制表位停在正文块宽度上、带点引线。制表位宽度取自 `docx_create.content_width_mm(section)`，不许写死：六个实测卷的正文宽度本来就是 170 mm 与 160 mm 两种。
+每个条目是 `标题<TAB>页码`，用 Word 自己那套 `toc 1/2/3` 样式，右侧制表位停在正文块宽度上、带点引线。制表位宽度取自 `docx_create.content_width_mm(section)`，按文档的分节宽度计算，不写死。
 
 `w:tab` 是这里的关键——页码靠一个真正的制表符推到右边界，而不是靠空格对齐。
 
 `build_static_toc()` 返回的 report 字段：`entries` / `levels` / `styles` / `tab_pos_mm` / `tab_pos_source` / `dropped_entries` / `dropped_titles` / `adopted` / `section_index` / `inserted_at`。重建是幂等且安全的：每个条目段落带一个 `_DocxTocEntry…` 书签，`drop_existing_toc` 只删本模块写过的东西；用户自带的、用内置 `toc 1` 样式写的那份目录不动，除非显式传 `adopt_unmarked=True`。
 
-**页码必须实测，不能猜。** 这是**两遍法**：
+**页码必须从 Word 读取，不能猜。** 这是**两遍法**：
 
 1. 第一遍不传 `--pages`——只把条目写进去，页码槽留空（就是上面那条命令的产物，它是要被量的真文件，不是 dry-run）；
 2. `python tools/word_accept.py toc1.docx --page-probe 1,3 --json probe.json` 让 Word 排完版，再读回 `paragraph_pages[].displayed_text`。`1,3` 是这份演示文档需要的 1-based Word 段落序号，不是通用常数；每多探一个序号就多两趟 COM 往返；
-3. 带着实测页码跑第二遍，**每条目录项正好一个数**——数量对不上算用法错误（exit `2`）：`python scripts/docx_toc.py toc1.docx -o toc-final.docx --pages 1`
+3. 带着读取到的页码跑第二遍，**每条目录项正好一个数**——数量对不上算用法错误（exit `2`）：`python scripts/docx_toc.py toc1.docx -o toc-final.docx --pages 1`
 
-页码为什么不能算：`displayed_text` 取自 `Information(WD_ACTIVE_END_ADJUSTED_PAGE)`，是**读者眼睛看到的字形**，不等于物理页序。一份"封面无页码 + 前置小写罗马 + 正文从 1 重开"的文档，物理第 8 页在那一节里印的是 `i`；不同 Word 版本与字体回退会让流式排版落到不同页，任何"按段落序号推页码"的算法都会在真机上错。所以 `source` 字段为 `computed` 的那些行（无 Word 时的估算，`basis: section-start`）**不得当作交付页码**。
+页码为什么不能算：`displayed_text` 取自 `Information(WD_ACTIVE_END_ADJUSTED_PAGE)`，是**读者眼睛看到的字形**，不等于物理页序。一份"封面无页码 + 前置小写罗马 + 正文从 1 重开"的文档，物理第 8 页在那一节里印的是 `i`；不同 Word 版本与字体回退会让流式排版落到不同页，按段落序号推页码会出错。所以 `source` 字段为 `computed` 的那些行（无 Word 时的估算，`basis: section-start`）**不得当作交付页码**。
 
-两个前提它不会替你造：标题样式必须带 `outline_level`（只是"长得像标题"的样式在 Word 眼里是正文，导航窗格空的、`TOC \o` 也收不到东西）；页码来自对成品文件的第二遍读取。配方、坑单与实测限制见 [references/toc.md](references/toc.md)。
+两个前提它不会替你造：标题样式必须带 `outline_level`（只是"长得像标题"的样式在 Word 眼里是正文，导航窗格空的、`TOC \o` 也收不到东西）；页码来自对成品文件的第二遍读取。配方、坑单与限制见 [references/toc.md](references/toc.md)。
 
 ## 公式不是同一种东西
 
@@ -86,9 +86,8 @@ python scripts/docx_toc.py in.docx -o toc1.docx --title 目录
 
 | 项 | 要求 |
 |---|---|
-| Python | 3.10+（CI 下限） |
-| 依赖 | `python-docx`、`lxml`、`latex2mathml` |
-| 测试 | 另需 `pypdfium2`（已列入 `requirements.txt`）与 `pytest`（**未列入**——它在 `requirements.txt` 里是注释行，得自己装：`python -m pip install pytest`） |
+| Python | 3.10+ |
+| 依赖 | 运行 `python -m pip install -r requirements.txt`；核心库为 `python-docx`、`lxml`、`latex2mathml`，另含 PDF 辅助与可选 `fonttools` |
 | 公式链 | Windows + Microsoft Office：需要 `MML2OMML.XSL`（随 Office 安装，`math_omml.find_xslt()` 自动探测，`MML2OMML_XSL` 可覆盖） |
 | PDF 导出 | Windows + Microsoft Word（COM）。**不走 WPS**：WPS 导出带 OMML 的 docx 会丢文本层 |
 | 模板 apply（从模板造新文档） | Node.js + `docx` 包 |
@@ -97,7 +96,7 @@ Linux / macOS 可用除**公式链**与**PDF 导出**以外的全部功能。
 
 两条边界都在**调用时**才炸，不在安装时预警，所以这里写明：
 
-- **公式链**（`docx_mathify.py` / `insert_formula.py` / 任何走到 `math_omml` 的路径）要 `MML2OMML.XSL`，而 `math_omml.find_xslt()` 只探测 Windows 的 Office 安装位置（`%ProgramFiles%`、`%ProgramFiles(x86)%`、`%LOCALAPPDATA%`、写死的 `C:\Program Files…`），Linux / macOS 上必然抛 `FileNotFoundError`——除非自己放一份并设 `MML2OMML_XSL` 指过去。这条链目前只在 Windows 上实测过。
+- **公式链**（`docx_mathify.py` / `insert_formula.py` / 任何走到 `math_omml` 的路径）要 `MML2OMML.XSL`，而 `math_omml.find_xslt()` 探测 Windows 的 Office 安装位置（`%ProgramFiles%`、`%ProgramFiles(x86)%`、`%LOCALAPPDATA%`、`C:\Program Files…`），Linux / macOS 上会抛 `FileNotFoundError`——除非自己放一份并设 `MML2OMML_XSL` 指过去。这条链面向 Windows。
 - **PDF 导出**（`pdf_export.ps1`）走 Word COM，天然绑 Windows + 本机 Word。
 
 其余全部（创建 / 读取 / 编辑 / 校验 / 批注 / 修订 / 编号 / 交叉引用 / 静态目录 / 分节 / 表格几何 / 字体 / 合并 / 模板 / `docx_pack`）是纯 `python-docx` + `lxml`，**机器上完全不用装 Office**。
@@ -120,10 +119,10 @@ cd docx-skill
 python -m pip install -r requirements.txt
 ```
 
-Python **3.10** 或更新。`requirements.txt` 里只有 `python-docx`、`lxml`、`latex2mathml` 三条必需项，外加只有 PDF 文本层断言才用得到的 `pypdfium2`。`pytest` **不在其中**：第 19 行是 `# pytest>=7.4`，一条注释，因为它是纯开发工具。所以 `pip install -r requirements.txt` 之后跑 `python -m pytest` 会得到 `No module named pytest`，顺手一起装——`ci.yml` 就是这么装的：
+Python **3.10** 或更新。安装声明的依赖：
 
 ```powershell
-python -m pip install -r requirements.txt pytest
+python -m pip install -r requirements.txt
 ```
 
 两项可选依赖：
@@ -143,7 +142,7 @@ $env:MML2OMML_XSL = 'D:\Office\root\Office16\MML2OMML.XSL'
 
 ## 典型用法
 
-21 个带 argparse 表面的 CLI，先看 `--help` 再动手；另有 7 个模块没有 argparse 表面（只能 `import`，或裸跑看一行自述 / 跑自检），`_bootstrap.py` 是唯一的纯库——逐文件清单见下一节「脚本清单」的末列：
+21 个带 argparse 表面的 CLI，先看 `--help` 再动手；另有 7 个模块没有 argparse 表面（只能 `import`，或裸跑看一行自述 / 跑自检）；纯库是 `_bootstrap.py` 与 `docx_input.py`——逐文件清单见下一节「脚本清单」的末列：
 
 ```bash
 python scripts/docx_create.py --help
@@ -237,14 +236,14 @@ python scripts/docx_create.py spec.json report.docx
 
 用法错误只往 stderr 写一行、stdout 留空、什么都不碰——输入文件逐字节不变。这条在 `docx_read` 上最要紧：它每一种成功模式都出 JSON，所以缺文件、给的是目录、不是 ZIP、是 ZIP 但不是 Word 包，一律 exit `2` 且 stdout **一个字节都没有**，而不是回一份会被每个 `json.loads(stdout)` 调用方读成成功的失败 JSON。
 
-## 脚本清单（`scripts/`，30 个文件）
+## 脚本清单（`scripts/`，31 个文件）
 
-`scripts/` 下 **29 个 `.py` + 1 个 `.ps1`，共 30 个文件**，全部平铺、无子包、无 `__init__.py`。分类只用一条判据，且 `ci.yml` 是机械推导的、不靠这段文字自觉——两条规则取并集（`_*` 前缀 **或** 没有 `if __name__ == "__main__"` 守卫）即判为**纯库**：
+`scripts/` 下 **30 个 `.py` + 1 个 `.ps1`，共 31 个文件**，全部平铺、无子包、无 `__init__.py`。分类只用一条判据：`_*` 前缀 **或** 没有 `if __name__ == "__main__"` 守卫即判为**纯库**：
 
 | 桶 | 数量 | 判据 |
 |---|---|---|
 | **CLI** | **28** | 带 `__main__` 守卫，能直接从命令行跑 |
-| **纯库** | **1** | `_bootstrap.py` —— 私有模块，在解析参数之前就被 import，永远不单独运行 |
+| **纯库** | **2** | `_bootstrap.py` —— 私有模块，在解析参数之前就被 import，永远不单独运行；`docx_input.py` —— 仅用标准库的输入守卫，由 `docx_read` 再导出 |
 
 这 28 个 CLI 里，**21 个有 argparse 表面**（`--help` 打印 `usage: …`）。另外 7 个有 `__main__` 但没有 argparse：6 个只打印一行「是库模块，import 它」自述（`docx_pack` / `docx_utils` / `encoding` / `linear_to_latex` / `math_omml` / `minidom_compat`），`fix_phasor_dot` 跑的是自检。它们与 `_bootstrap` 一样按裸模块名 import。每个命令的完整参数见 [SKILL.zh-CN.md](SKILL.zh-CN.md)。
 
@@ -274,11 +273,9 @@ python scripts/docx_create.py spec.json report.docx
 | `docx_footer.py` | 只读页脚体检，stdout 出 JSON：`check` / `--section` —— 页脚形状、文本框宽度、页码到底放不放得下 |
 | `pdf_scrub.py` | 洗掉导出 PDF 上的出处（Info 键、XMP 包、时间戳）：`--check` 只报不写（配 `--json`）、`-o` 写到别处、裸跑原地清洗。`--check` 的 exit `3` 表示指纹还在。**不被任何其它文件调用**，见 [清洗导出的 PDF](SKILL.zh-CN.md#清洗导出的-pdf) |
 
-P47 还给编辑链路加固：`docx_edit replace` 对原文 run 快照一次非重叠跨 run 扫描，返回原文出现次数；`insert-many` 在写入前逐码点校验 XML 1.0 合法字符（非法即 exit `2` 零写盘），批插意外失败会回滚；静态 `docx_template` marker 拆 run 保留完整格式；段落 `bottom_border: false` 现在会显式压掉继承底边；交叉引用 spec 拒绝非布尔真值，`--merge-contiguous` 只接受无前导零的 ASCII 十进制整数；动态目录删旧目录前取真实 body 块级邻接锚点并原位插回；组合数学重音包住完整原子。
+第 31 个文件不是 `.py`：`pdf_export.ps1` 是 PowerShell 导出通道——Word COM、`ExportAsFixedFormat(17)`、默认以 `ReadOnly` 打开（`-DocxPath` / `-PdfPath`）；`-UpdateFields` 以可写方式打开、更新正文与其它 story 的域并原地保存原 `.docx` 后再导出。详见 [导出 PDF](SKILL.zh-CN.md#pdf-导出附加能力)。
 
-第 30 个文件不是 `.py`：`pdf_export.ps1` 是 PowerShell 导出通道——Word COM、`ExportAsFixedFormat(17)`、默认以 `ReadOnly` 打开（`-DocxPath` / `-PdfPath`）；`-UpdateFields` 以可写方式打开、更新正文与其它 story 的域并原地保存原 `.docx` 后再导出。详见 [导出 PDF](SKILL.zh-CN.md#pdf-导出附加能力)。
-
-**库与自述模块（7 个）**——按裸模块名 import；前六个带一行 `__main__` 自述，`fix_phasor_dot` 跑的是自检。`_bootstrap.py` 是唯一的纯库，单独列在最后。
+**库与自述模块（7 个）**——按裸模块名 import；前六个带一行 `__main__` 自述，`fix_phasor_dot` 跑的是自检。两个纯库 `_bootstrap.py` 与 `docx_input.py` 单独列在最后。
 
 | 模块 | 提供什么 |
 |---|---|
@@ -290,23 +287,23 @@ P47 还给编辑链路加固：`docx_edit replace` 对原文 run 快照一次非
 | `encoding.py` | `_fix_stdio()` / `harden_stream()`：Windows 下把 stdio 抬到 UTF-8，带一道复核与 `TextIOWrapper` 兜底；`STDIO_MODE` / `STDIO_MODES` 报走的是哪一支 |
 | `minidom_compat.py` | `defusedxml.minidom`，缺包时退回 stdlib |
 
-还有唯一一个**纯库**文件：
+还有两个**纯库**文件：
 
 | 模块 | 提供什么 |
 |---|---|
 | `_bootstrap.py` | 平铺布局自举：`sys.path` 自定位加 minidom / UTF-8 兜底。没有 `__main__`、没有 argparse——其余每个脚本都在解析参数之前 import 它。 |
+| `docx_input.py` | 仅用标准库的输入守卫：`InputError` 与 `_check_input(path)` 对不存在、非普通文件、非 ZIP 三种输入给出原有报错。`docx_read` 原样再导出；轻量 CLI 直接 import 这片叶子，import 本身与 `--help` 不再拉起 `python-docx`。 |
 
 ## 仓内目录与 import 纪律（Layout）
 
 ```
-scripts/    所有 CLI，平铺，按裸模块名 import —— 30 个文件（28 个 CLI + 1 个纯库 + 1 个 .ps1）
-tools/      word_accept.py 等验收工具；**`--page-probe` 只在这里**
+scripts/    所有 CLI，平铺，按裸模块名 import —— 31 个文件（28 个 CLI + 2 个纯库 + 1 个 .ps1）
+tools/      word_accept.py 等检查工具；**`--page-probe` 只在这里**
 references/ 长文档笔记，按需阅读，不进 import 路径
-tests/      pytest 套件
 examples/   示例 spec（basic.json / formulas.json）
 ```
 
-`tools/` 只有一个大件 `word_accept.py`，靠 Word COM 接受待处理修订、并报出每个段落实际落在第几页。**`--page-probe` 是它的开关，`docx_toc.py` 自己没有探测参数**——先用 `word_accept.py --page-probe` 量，再把量到的页码通过 `docx_toc.py --pages` 传回去。
+`tools/` 下有 `word_accept.py`，通过 XML 与 Word COM 检查文档，并报告每个段落实际落在第几页。**`--page-probe` 是它的开关，`docx_toc.py` 自己没有探测参数**——先用 `word_accept.py --page-probe` 量，再把量到的页码通过 `docx_toc.py --pages` 传回去。
 
 所有脚本共用一条 import 纪律：**先把自身所在目录塞进 `sys.path`，再 import 同级模块**。于是 `python scripts/x.py`、在 `scripts/` 里 `python x.py`、以及从别的目录用绝对路径调用，三种方式都能跑——没有一条 `__init__.py` 链要维护，也就没有一处会写错。
 
@@ -316,43 +313,21 @@ examples/   示例 spec（basic.json / formulas.json）
 
 | 笔记 | 什么时候读 |
 |---|---|
-| [references/toc.md](references/toc.md) | 静态目录的两遍法、页码实测、书签名三条硬要求 |
-| [references/formula-guide.md](references/formula-guide.md) | 三阶判定细节、源文本踩坑、`MATH_FONT` 与两条已修缺陷 |
-| [references/table-geometry.md](references/table-geometry.md) | `tblLayout` / `gridCol` / `tcW` 三处一致与实测对照 |
+| [references/toc.md](references/toc.md) | 静态目录的两遍法、页码读取、书签名三条硬要求 |
+| [references/formula-guide.md](references/formula-guide.md) | 三阶判定细节、源文本踩坑、`MATH_FONT` 与渲染说明 |
+| [references/table-geometry.md](references/table-geometry.md) | `tblLayout` / `gridCol` / `tcW` 三处一致与示例 |
 | [references/revisions-and-comments.md](references/revisions-and-comments.md) | 批注锚点与修订接受/拒绝的边界 |
 | [references/font-scheme.md](references/font-scheme.md) | 样式层 + run 层字体统一、标题放大阈值的判定 |
 | [references/merge-and-export.md](references/merge-and-export.md) | 两份 docx 合并与 PDF 导出的注意事项 |
-| [references/editing-traps.md](references/editing-traps.md) | 改动跑绿了但文档悄悄错了：`cell.text =` 压平多 run 单元格、野 `vertAlign` 让整行变下标、`inline_shapes` 索引漂移、空 `<w:drawing/>` 让 Word 拒开、WPS/Word 占用报 `PermissionError`、cp936 乱码，以及包元数据还带着生成器的指纹 |
-
-## 测试
-
-```bash
-python -X utf8 -m pytest tests -q
-```
-
-`tests/` 用 `subprocess` 调 argparse CLI，fixture 现场生成、产物写临时目录。依赖 `latex2mathml` **加** `MML2OMML.XSL` 的用例（`test_formula` / `test_units` / `test_mixed_superscript`）**自己 skip**，并写明原因 `needs latex2mathml + Microsoft MML2OMML.XSL (local Office install)`——所以没有 Office 的机器得到的是**绿跑 + 更大的 skip 数**，不是红灯。
-
-同一个 commit、两台机器，数字不同只因为 skip 不同：
-
-| 环境 | 结果 |
-|---|---|
-| 开发机，本机装了 Office，2026-11-26 实跑 | **2607 passed / 239 skipped / 0 failed**（collected 2846） |
-| GitHub Actions，ubuntu-latest（py3.10 与 py3.12 同值），2026-11-25 在 PR #6 上实测，早于本轮 68 条新用例 | **2233 passed / 545 skipped / 0 failed**（collected 2778） |
-| GitHub Actions，windows-latest（py3.10 与 py3.12 同值），同一次跑 | **2236 passed / 542 skipped / 0 failed**（collected 2778） |
-
-开发机那一行与两条 runner 行**不是同一次跑**：runner 那两行是上表标注日期下的历史读数，开发机那行每轮都在动，两者相减没有意义。差别确实来自那一批「需要 `latex2mathml` **加** `MML2OMML.XSL`」以及「要读 `_smoke/` 基线」的用例，但只有同一次运行的两个数才谈得上条数。任何一行都不是拿来改常数追平的——`ci.yml` 的门禁是 `passed >= 3431`（v1.3.12 取两条 runner 腿里低的那个）与 `skipped <= collected / 3`。PR #18 发布实测中同一 OS 的两个 Python 版本同值：ubuntu-latest **3431 passed / 1004 skipped / 0 failed**（collected 4435），windows-latest **3451 passed / 988 skipped / 0 failed**（collected 4439）。门禁数是实测量，只有新用例真的在 runner 上**跑起来**才会抬；在 runner 上 skip 的用例不改变它。
-
-`tests/` 里是 132 个 `test_*.py` 模块加两个共享助手 `_helpers.py` 与 `_omml.py`（共 134 个 `.py` 文件）。`python -X utf8 -m pytest --collect-only -q` 当前在这棵工作树收集到 4439 条测试。`pypdfium2` 用于导出 PDF 后断言文本层，`pytest` 是测试运行器，两者都不是运行期依赖。没有 Word 的机器上，涉及 COM 的用例同样自动 skip。
+| [references/editing-traps.md](references/editing-traps.md) | 常见编辑失误与规避方法：`cell.text =` 压平多 run 单元格、野 `vertAlign` 让整行变下标、`inline_shapes` 索引漂移、空 `<w:drawing/>` 让 Word 拒开、WPS/Word 占用报 `PermissionError`、cp936 乱码，以及包元数据携带的写入者指纹 |
 
 ## 授权
 
 MIT，见 [LICENSE](LICENSE)。第三方来源与运行期组件单独记在 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
-本项目的骨架来自 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)（MIT，`skills/productivity/microsoft-office`）里的 clean-room 实现：`docx_create` / `docx_edit` / `docx_read` / `docx_validate` / `docx_comments` / `docx_revisions` / `docx_preview` / `docx_footer` / `docx_template` / `docx_common` / `docx_numbering` / `docx_crossref` / `docx_toc` / `docx_section` 这 14 个文件由它衍生——其中 12 个头部带 `# MIT License. Part of the Hermes docx skill.` 标记，另外两个是 `docx_template`（docstring 记录了 hermes CLI 的位置参数形式，属同源证据）与 `docx_common`（头部为 `# MIT License. Shared helpers for the docx skill scripts.`）。本地改动限于 `sys.path` 自举头、UTF-8 stdio 与若干可移植性/缺陷修复（`docx_common.py` 另加 `--api` 自述入口与替换迭代预算，防替换值本身含查找串时死循环）。上游 MIT 授权对它们原样适用。
+本项目的核心编辑、校验、批注、修订、模板、预览等能力参考并改写了 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)（MIT，`skills/productivity/microsoft-office`）中的 MIT 实现。公式链、表格几何、字体统一、文档合并、PDF 导出、编号、交叉引用、静态目录、分节与包工具包含本仓库原创与维护的代码。逐文件来源和本地改动见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
-**自研增量**（非衍生、本仓库原创）：`linear_to_latex.py`、`math_omml.py`、`fix_phasor_dot.py`、`docx_mathify.py`、`insert_formula.py`（公式链）、`table_width.py`、`fix_zoom.py`、`fix_fonts.py`、`merge_docs.py`、`pdf_export.ps1`（本地移植的 6 项能力即 `fix_fonts` / `merge_docs` / `pdf_export` / `fix_zoom` / `minidom_compat` / `encoding` 所在的那批），以及 `docx_pack.py` 和纯管线模块 `_bootstrap.py`、`docx_utils.py`、`encoding.py`、`minidom_compat.py`。
-
-**不随本仓库分发**的组件：`MML2OMML.XSL` 是 Microsoft Office 的一部分，运行时从本机 Office 读取；`pdf_export.ps1` 通过 COM 驱动本机 Word，脚本本身不含微软代码。`latex2mathml`、`python-docx`、`lxml` 也由用户自行安装，不 vendor 进来。上游早期版本的 `LICENSE.txt` 属专有条款，未随本仓库分发。
+**不随本仓库分发**的组件：`MML2OMML.XSL` 是 Microsoft Office 的一部分，运行时从本机 Office 读取；`pdf_export.ps1` 通过 COM 驱动本机 Word，脚本本身不含微软代码。`latex2mathml`、`python-docx`、`lxml`、`pypdfium2`、`fonttools` 由用户按依赖清单安装，不随仓库分发。
 
 ## 致谢
 

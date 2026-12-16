@@ -8,9 +8,9 @@ The rule that follows from all seven: **`exit 0` is not evidence that the edit
 did what you meant it to do.** Read the output document back before you hand it
 over.
 
-Three of the seven are fixed in the scripts (a warning or an error now fires).
-The other four are not fixable in a library — they are mistakes in how a caller
-uses it, so the fix lives here.
+The scripts detect some of these traps with a warning or an error. The rest
+are caller-side usage mistakes that a library cannot detect, so the guidance
+lives here.
 
 ---
 
@@ -18,39 +18,24 @@ uses it, so the fix lives here.
 
 ### What happens
 
-`python-docx`'s `_Cell.text` setter is not a text replacement. Its docstring
-says so plainly:
+`python-docx`'s `_Cell.text` setter is not a text replacement: it replaces any
+existing content or revisions. Its implementation is `clear_content()` →
+`add_p()` → `add_r()` → `r.text = text`. Everything that made the cell readable
+goes: paragraph alignment, run font, run size, bold/italic, and any
+`vertAlign` sub/superscript. A three-run cell becomes one run; a two-paragraph
+cell becomes one paragraph. The write still reports success: exit code `0`,
+empty stderr, and `{"ok": true}` on stdout.
 
-> Any existing content or revisions are replaced.
+### What the script does
 
-Its implementation is `clear_content()` → `add_p()` → `add_r()` → `r.text = text`.
-Everything that made the cell readable goes: paragraph alignment, run font, run
-size, bold/italic, and any `vertAlign` sub/superscript. A three-run cell becomes
-one run; a two-paragraph cell becomes one paragraph.
-
-Reproduced on a 1×1 table, 2 paragraphs, 3 runs (second run `subscript`), first
-paragraph `CENTER`, Times New Roman 14 pt, after writing `"d0=5"`:
-
-| | before | after |
-|---|---|---|
-| paragraphs in cell | 2 | **1** |
-| runs | 3 | **1** |
-| `vertAlign` on run 2 | `subscript` | **gone with the run** |
-| paragraph alignment | `CENTER` | **`None`** |
-| run size / font | 14 pt / Times New Roman | **`None` / `None`** |
-| exit code / stderr / stdout | — | **`0` / empty / `{"ok": true}`** |
-
-### What the script does now
-
-`docx_edit.py set-cell` no longer calls that setter. Its default is
-`mode: "preserve"`: it writes into the first *writable* run and leaves the
-paragraph alone. `--replace-cell` restores the old clearing behaviour for the
-cases where you actually want a clean cell — use it deliberately, not by
-accident.
+`docx_edit.py set-cell` uses `mode: "preserve"` by default: it writes into the
+first *writable* run and leaves the paragraph alone. `--replace-cell` uses the
+clearing behaviour of `_Cell.text` for the cases where you actually want a clean
+cell — use it deliberately, not by accident.
 
 The multi-run case still loses the extra runs (a flat string cannot express
-them), but it now tells you: a `warning:` line on stderr, a `warnings` array in
-the JSON, and `mode: "preserve"` rather than a bare `ok`.
+them), but the script reports it: a `warning:` line on stderr, a `warnings`
+array in the JSON, and `mode: "preserve"` rather than a bare `ok`.
 
 ### What you have to do instead
 
@@ -102,7 +87,7 @@ that run holds the start of a line, the line reads as one long subscript. This
 is common in templates built from a subscripted formula whose author then kept
 typing in the same run.
 
-### What the script does now
+### What the script does
 
 `docx_edit.py` has two helpers:
 
@@ -179,12 +164,10 @@ com_error (-2147352567, '发生意外。', ..., 'Word 在试图打开文件时�
            'wdmain11.chm', 24601, ...)
 ```
 
-Until P13, `docx_validate.py` reported `{"ok": true, "issues": []}` for such a
-file and exited `0`, because its checks only covered package structure, rels,
-referenced ids, media magic bytes and style existence — an empty drawing
-references nothing, so nothing looked at it.
+An empty drawing container references no missing part and no missing
+relationship, so package-level checks alone can report the file as valid.
 
-### What the script does now
+### What the script does
 
 `docx_validate.py` checks every `w:drawing` for a `wp:inline` or `wp:anchor`
 child and reports:
@@ -194,10 +177,8 @@ child and reports:
   "detail": "document.xml: <w:drawing> has neither wp:inline nor wp:anchor; Word refuses the file"}]}
 ```
 
-with exit code `1`. The gate is "does Word accept it", not "does it look
-plausible": the check was verified against five real documents
-(`in.docx`, `out.docx`, `out_tnr.docx`, `final_test.docx`, `fixture.docx`) and
-all five still come back `{"ok": true, "issues": []}`.
+with exit code `1`. The check follows the OOXML requirement that a
+`w:drawing` contain a `wp:inline` or `wp:anchor` child.
 
 The same pass also flags a block element sitting directly inside a run
 (`<w:p>` or `<w:tbl>` inside `<w:r>`, code `invalid-nesting`). That shape comes
@@ -217,8 +198,8 @@ declaring the edit finished:
 python scripts/docx_validate.py out.docx
 ```
 
-A `0` exit is only meaningful now that this check exists — before P13 it was
-not evidence of anything about drawings.
+Check the validator's `issues` for `empty-drawing`; exit code `0` alone does
+not tell you whether a drawing container is valid.
 
 ---
 
@@ -301,10 +282,11 @@ back to the source.
 Nothing in the document looks wrong. Open it, read it, print it — every word is
 where you put it, `docx_validate` returns `{"ok": true}`, exit code 0. The
 signature is in `docProps/` and in one structural part: `creator` =
-`python-docx`, `Application` = `Microsoft Macintosh Word`, both timestamps
-`2013-12-23T23:15:00Z`, `Words` / `Characters` / `Paragraphs` = `0`
-next to a full page of text, a 438 KB `word/stylesWithEffects.xml` that Word 16
-never writes, and a `<w:zoom w:val="bestFit"/>` that carries no `w:percent`
+`python-docx`, `Application` = `Microsoft Macintosh Word`, default timestamps
+such as `2013-12-23T23:15:00Z`, `Words` / `Characters` / `Paragraphs` = `0`
+next to a full page of text, template-only parts such as a
+`word/stylesWithEffects.xml` that Word 16 does not write, and a
+`<w:zoom w:val="bestFit"/>` that carries no `w:percent`
 (Word writes `bestFit` too, but always with a percent of its own — the missing
 attribute is the fingerprint, not the value).
 
@@ -313,12 +295,12 @@ when. A `0` under `Words` is not "unknown", it is a claim that the document
 is empty — and a reviewer comparing two submissions, or a journal's metadata
 pass, reads exactly those fields.
 
-### What the scripts do now
+### What the scripts do
 
 `docx_utils.finalize_output()` runs after every save, so a file produced by
-this toolkit arrives without the metadata family, and `docx_create`'s output
-also has the structural parts removed (17 parts / 827,420 B → 13 / 387,858 B on
-the P37-C sample, untouched parts byte-identical). `docx_validate` emits a
+this toolkit arrives without the metadata family. `docx_create`'s output also
+omits template-only structural parts that a current Word package does not need;
+unrelated parts remain byte-identical. `docx_validate` emits a
 `metadata-fingerprint` **warning** — it does not fail the file, because nothing
 about the metadata changes how it renders.
 
@@ -353,13 +335,10 @@ somebody still needs: it remaps the first and keeps the second, reporting
 
 ## `bottom_border`: ruled paper and boxed notes
 
-Not one of the seven, and the count at the top of this file is left alone. It
-belongs to the second family described there — a caller mistake with no fix in
-the library — but it is a usage rule rather than a defect, so it is not
-numbered. It is here because it clears every check the toolkit has: the spec
-validates, the build exits `0`, and neither `docx_validate` nor
-`docx_preview --lint` has anything to say about it. What the page shows is
-decided by the renderer.
+A usage rule for ruled paper and boxed notes, outside the numbered traps
+above. It clears every check the toolkit has: the spec validates, the build
+exits `0`, and neither `docx_validate` nor `docx_preview --lint` reports
+anything about borders. What the page shows is decided by the renderer.
 
 `docx_create` writes `bottom_border` into `w:pPr/w:pBdr`, one element per
 paragraph, carrying exactly the sides you named. It has no logic for how
@@ -408,28 +387,10 @@ borderless paragraph is the gap, so the rule repeats at a fixed distance
 instead of drifting with whatever `space_after_pt` the style carries. Repeat
 the pair downward to fill the page.
 
-| spec | paragraphs | rules drawn | source |
-|---|---|---|---|
-| four consecutive bordered paragraphs | 4 | **1**, below the last one | measured |
-| 4 bordered + 3 borderless, alternating, `space_after_pt: 0` | 7 | **4**, one per bordered paragraph | measured |
-| the 4-paragraph alternating snippet above | 4 | **2**, one per bordered paragraph | by construction, not rendered |
-
-Readings, 110 dpi, LibreOffice:
-
-- Merged group: one rule for four paragraphs, drawn below the fourth. The probe
-  page also carried a table, so rule detection saw five lines across it at
-  spacings `[65, 23, 24, 23, 21]` px; the `23`/`24` px gaps are that table's
-  edges, and there is no line between the four paragraphs.
-- Alternating group, **7 paragraphs = 4 bordered + 3 gaps → 4 rules and 3
-  gaps between them**: pitch `[56, 55, 56]` px — 12.9 / 12.7 / 12.9 mm, stable
-  across the run. Three numbers for four rules is the arithmetic to expect:
-  *n* rules have *n − 1* gaps between them.
-- 46 border rows (46 bordered paragraphs, each followed by a gap) over three
-  pages: **16 / 16 / 14** rules — 46 in total, one per bordered paragraph, none
-  lost at a page break — at pitch `[69, 70, 69, …]` px on all three pages.
-  That pitch belongs to the spec's larger text and spacing, not to the feature —
-  the `56` px run is the same pattern at another size. `docx_preview --lint` on
-  the same file: `0 issue(s)`, `sparse_pages=[]`, `blank_pages=[]`.
+In an alternating spec, *n* bordered paragraphs produce *n* rules, with *n − 1*
+gaps of the borderless paragraphs between them. The LibreOffice preview draws
+one rule per bordered paragraph in that arrangement; check the rendered pages
+for your own spec and target renderer.
 
 ### What happens: `sides` draws a box, and neighbouring boxes merge too
 
@@ -447,15 +408,19 @@ both — not a box inside a box, and not two boxes stacked. That is the merge of
 the previous subsection applied vertically, and it is what a multi-paragraph
 note box wants.
 
-The converse was not rendered: two *separate* boxes presumably need an
-unbordered paragraph between them, by the same mechanism, but only the merge
-was measured. If you need two boxes, put the gap in and look at the page.
+For separate boxes, separate them with unbordered paragraph content and check
+the rendered page: the guide's renderer observations cover the merging case.
 
 `sides` accepts `top`, `left`, `bottom`, `right` (`_BORDER_SIDES` in
 `docx_create.py`). OOXML's `CT_PBdr` also allows `between` and `bar`, and the
 style-neutralising code in the same file knows all six, but the spec vocabulary
 exposes only the four — `"sides": ["between"]` is not a way to draw a
 separator between paragraphs.
+
+A paragraph style can also supply a bottom border. `"bottom_border": false`
+removes direct `pBdr`; if the base-style chain still paints a bottom border,
+the writer emits an explicit `<w:pBdr><w:bottom w:val="nil"/></w:pBdr>` in schema
+order to suppress it. An inherited `nil`/`none` needs no extra node.
 
 Also worth knowing before you debug a spec: keys inside the border object are
 checked strictly against `color`, `sides`, `size`, `space`, `style`. `size` is
@@ -519,30 +484,18 @@ Three rules, in the order that avoids the trap:
 For a boxed note, `sides` with all four edges on every paragraph that belongs in
 the box — they merge into one frame, which is the effect a note box wants.
 
-### What was measured, and what was not
+### Renderer differences and verification boundaries
 
-Everything above was measured by rendering to PDF through LibreOffice and
-reading the PNGs at 110 dpi (`docx_preview.py --pages`, PyMuPDF). The pixel
-readings are that renderer's output.
+`bottom_border` writes one `w:pBdr` per paragraph; how adjacent borders combine
+is the renderer's decision. The merging behaviour described above is what
+LibreOffice draws through `docx_preview.py`. The XML is the same in Word, but
+which of these behaviours Word reproduces, and at what spacing, depends on
+Word's layout engine.
 
-**Word was not opened on these files.** The XML written is the same either way
-— one `w:pBdr` per paragraph — so the merge is the renderer's decision, but
-which of these three behaviours Word reproduces, and at what pixel pitch, is
-not established here. Treat the numbers as LibreOffice numbers and re-check on
-Word before a document depends on an exact pitch.
-
-Also unmeasured:
-
-- Whether a pair split across a page break keeps its rhythm. The 46-row run
-  above ended its pages evenly (16 / 16 / 14) and no pair was lost there, but
-  that is one spec at one size; `keep_with_next` on the gap paragraph is the
-  obvious lever and was not tried.
-- A border inherited from a paragraph style meeting a **non-false border object**.
-  P47 changed and pinned `"bottom_border": false`: direct `pBdr` is removed,
-  and when the base-style chain still paints a bottom border an explicit
-  `<w:pBdr><w:bottom w:val="nil"/></w:pBdr>` is written in schema order to
-  suppress it (inherited `nil`/`none` needs no extra node). How two neighbouring
-  bordered paragraphs merge when one inherits a border was not rendered again.
+Verify the rendered pages in Word before a document depends on exact rule
+pitch. In particular, check the result when a bordered pair crosses a page
+break, when a gap paragraph uses `keep_with_next`, and when a border inherited
+from a paragraph style neighbours a non-false border object.
 
 ---
 
@@ -560,9 +513,9 @@ Also unmeasured:
 4. For a template fill: diff the run inventory before and after, not just the
    visible text. Text equality does not imply formatting equality.
 
-## P47 编辑路径的硬口径（已测）
+## 编辑路径的行为约定
 
-- **跨 run 替换一次扫描。** `docx_common.replace_in_paragraph`（`docx_edit replace` 走它）先取 `para.runs` 原文本快照并拼整段，从左到右非重叠枚举原文出现位置，命中归因其覆盖的原 run，每个 run 的改动从右往左应用。新文字继承命中起点 run 的格式并保留命中的换行/制表；新文包含旧文不抢后续命中的预算；旧文等于新文也照数每个命中。返回值仍是原文出现次数且只覆盖直接 `para.runs`（不含 hyperlink 等包装层）。旧的"先单 run、再跨 run"描述作废。
-- **`docx_edit insert-many` 在写入前逐码点校验 XML 1.0。** `--texts`/`--texts-file` 允许 #x9/#xA/#xD、#x20–#xD7FF、#xE000–#xFFFD、#x10000–#x10FFFF；拒绝其余 C0（0000–0008、000B、000C、000E–001F）、代理项、FFFE、FFFF。首个非法码点给 ASCII 单行 `error: --texts: element ... contains ... U+XXXX at offset ...`，exit `2`、stdout 为空、不保存；API 抛 `InsertTextsError` 文档不动。`\r` 合法（python-docx 写出换行、读回为 `\n`），emoji 合法。批插若遇意外异常，安全网移除本次新增的 body 子元素再抛出。其他子命令未加这套校验。
-- **`docx_read --runs` 的可见 run 口径。** 新 `_iter_visible_runs` 按 XML 顺序递归：进入 `hyperlink`、`fldSimple`、`ins`、`moveTo`、`smartTag`、`customXml`、`dir`、`bdo`，`w:sdt` 只进内容控件内容，`mc:AlternateContent` 延用首选分支，`w:r` 产出后停止下钻且不泄漏文本框。`w:del`/`w:moveFrom` 整棵子树排除；`instrText` 不是可见文本，`fldSimple/@w:instr` 也不进文本；复杂域控制 run 仍在清单里、`is_field: true`、文本空，结果 run 保留。`runs`、段落 `text`、`mixed_format` 同源，`text == join(run text)`。`mixed_format` 只比较直接 `rPr` 的 `(vert_align,bold,italic,size_pt,font)`。`--text`/`--blocks`/`--md` 不改，仍可能读不到非 hyperlink 包装里的文字。
+- **跨 run 替换一次扫描。** `docx_common.replace_in_paragraph`（`docx_edit replace` 走它）先取 `para.runs` 原文本快照并拼整段，从左到右非重叠枚举原文出现位置，命中归因其覆盖的原 run，每个 run 的改动从右往左应用。新文字继承命中起点 run 的格式并保留命中的换行/制表；新文包含旧文不抢后续命中的预算；旧文等于新文也照数每个命中。返回值是原文出现次数，只覆盖直接 `para.runs`（不含 hyperlink 等包装层）。
+- **`docx_edit insert-many` 在写入前逐码点校验 XML 1.0。** `--texts`/`--texts-file` 允许 #x9/#xA/#xD、#x20–#xD7FF、#xE000–#xFFFD、#x10000–#x10FFFF；拒绝其余 C0（0000–0008、000B、000C、000E–001F）、代理项、FFFE、FFFF。首个非法码点给 ASCII 单行 `error: --texts: element ... contains ... U+XXXX at offset ...`，exit `2`、stdout 为空、不保存；API 抛 `InsertTextsError` 文档不动。`\r` 合法（python-docx 写出换行、读回为 `\n`），emoji 合法。批插若遇意外异常，安全网移除本次新增的 body 子元素再抛出。这套校验只适用于 `insert-many`。
+- **`docx_read --runs` 的可见 run 口径。** `_iter_visible_runs` 按 XML 顺序递归：进入 `hyperlink`、`fldSimple`、`ins`、`moveTo`、`smartTag`、`customXml`、`dir`、`bdo`，`w:sdt` 只进内容控件内容，`mc:AlternateContent` 延用首选分支，`w:r` 产出后停止下钻且不泄漏文本框。`w:del`/`w:moveFrom` 整棵子树排除；`instrText` 不是可见文本，`fldSimple/@w:instr` 也不进文本；复杂域控制 run 仍在清单里、`is_field: true`、文本空，结果 run 保留。`runs`、段落 `text`、`mixed_format` 同源，`text == join(run text)`。`mixed_format` 只比较直接 `rPr` 的 `(vert_align,bold,italic,size_pt,font)`。`--text`/`--blocks`/`--md` 不改，仍可能读不到非 hyperlink 包装里的文字。
 - **静态公式标记拆 run 不丢格式。** `docx_template._fix_formula_markers` 对每个片段 `copy.deepcopy(rpr)`，marker 片段移除旧 `vertAlign` 后按 `RPR_ORDER` 在 `fitText` 后、`rtl` 前插入一个上下标值，非 marker 片段保留原属性（含原上下标）；新 `w:t` 复制源属性（含 `xml:space`），仅在片段头尾有空格时补 `preserve`。带 tab/break/drawing 等非纯文本 run 整体跳过、不改、不计入 repaired 数。

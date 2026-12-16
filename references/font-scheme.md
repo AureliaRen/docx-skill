@@ -2,7 +2,7 @@
 
 > 本文覆盖 `scripts/fix_fonts.py`（`w:rPr` 两条铁律 + `--heading-threshold` + 公式 run 那一遍）、它依赖的
 > `docx_utils` 三组字体常量，以及它与 `math_omml.apply_math_font()` 的交界。`docx_create.py`
-> 的**样式级** East Asian 槽绑定是同一件事的另一条入口，见下节。判据都是本机 Word/WPS 实测。
+> 的**样式级** East Asian 槽绑定是同一件事的另一条入口，见下节。以下约束适用于 Word 与 WPS。
 
 ## 两个入口：`fix_fonts.py` 与 `docx_create.py` 的样式级绑定
 
@@ -12,47 +12,35 @@
 | | `fix_fonts.py`（本文主角） | `docx_create.py`（`add_styles` 一族） |
 |---|---|---|
 | 时机 | **事后修**既有 `.docx`：遍历 `styles.xml` / `document.xml` 就地改写 | **生成时建**样式：spec 里一次写定 |
-| 绑定函数 | `set_fonts(rpr, ea)`（`scripts/fix_fonts.py:116`）——删旧 `w:rFonts` 后 `rpr.insert(0, rf)` | `_set_style_fonts(style, latin, east_asia)`（`scripts/docx_create.py:296`）——`rpr.insert_element_before(rf, *successors("rFonts"))`（`successors` 来自 `docx_crossref`，按 `RPR_ORDER` 算出 `rFonts` 之后的所有兄弟标签，保证插入位置符合 `CT_RPr` 的 xsd:sequence） |
+| 绑定函数 | `set_fonts(rpr, ea)`（`scripts/fix_fonts.py:116`）——删旧 `w:rFonts` 后 `rpr.insert(0, rf)` | `_set_style_fonts(style, latin, east_asia)`（`scripts/docx_create.py:297`）——`rpr.insert_element_before(rf, *successors("rFonts"))`（`successors` 来自 `docx_crossref`，按 `RPR_ORDER` 算出 `rFonts` 之后的所有兄弟标签，保证插入位置符合 `CT_RPr` 的 xsd:sequence） |
 | 怎么表达 | CLI 参数 `--heading-threshold` + 三层判定 | spec 键 `font` / `font_east_asia`（`SKILL.md` 的 `## Creating a document` 一节） |
-| 测试锚点 | 本文「解包自检」的 `(dup, not_first, total)` 判据 | `tests/test_style_fonts.py`（5 条） |
+| 核对方式 | 解包后跑本文「解包自检」 | 检查生成的 `w:rPr` 只有一个 `w:rFonts` 且位于首位 |
 
-> **怎么定位（2026-11-11 复核）**：`styles[]` 的键清单在 `SKILL.md` 的
-> `## Creating a document` 一节里，原文是「styles[] entries take font, font_east_asia,
-> size_pt, bold, italic, color, base, and outline_level」。**别引行号**：本文早前引的
-> 「L112」是 Quick reference 表里的 `fix_fonts` 命令行，根本不是 spec 键；而 `SKILL.md`
-> 当天正在增补小节，同一句话实测先在 L135、几十分钟后漂到 L246 —— 行号在这个文件里
-> 不可靠。要定位就 `grep -n font_east_asia SKILL.md`。
->
-> 上表的两个脚本行号同理，只是**当天**快照：`grep -n 'def set_fonts' scripts/fix_fonts.py`、
-> `grep -n 'def _set_style_fonts' scripts/docx_create.py`。`docx_create.py:296` 这条已经
-> 失效过两次（spec 校验新增 ~400 行后真身挪到 L222、2026-11-30 复核又漂到 **L279**，L211 当时只剩一段 docstring 尾巴；P41-A 给 run 加了 color/highlight 与两条 value 形态校验，再漂到 **L294**；P46 文档改动后复核为 **L296**），
-> `fix_fonts.py:116` 复核仍准（`grep -n 'def set_fonts' scripts/fix_fonts.py`；行号只是当天快照）。
+> **怎么定位**：`styles[]` 的键清单见 `SKILL.md` 的 `## Creating a document`：`font`、`font_east_asia`、`size_pt`、`bold`、`italic`、`color`、`base`、`outline_level`。行号会随文件改动漂移；定位时用 `grep -n font_east_asia SKILL.md`、`grep -n 'def set_fonts' scripts/fix_fonts.py`、`grep -n 'def _set_style_fonts' scripts/docx_create.py` 查当前定义。上表中的行号对应当前检出。
 
 **两条铁律跨入口都成立**——换个入口，约束不换：
 
-- **`w:rFonts` 只能有一个**：`fix_fonts` 侧靠 `dedupe_rpr()`；`docx_create` 侧钉在
-  `test_existing_rfonts_is_extended_not_duplicated`（已有 `rFonts` 就地更新，不追加第二个）。
+- **`w:rFonts` 只能有一个**：`fix_fonts` 侧靠 `dedupe_rpr()`；`docx_create` 侧对已有
+  `rFonts` 就地更新，不追加第二个。
 - **`w:rFonts` 必须是 `w:rPr` 的第一个子元素**：`fix_fonts` 侧就是本文铁律 2 的 `rpr.insert(0, rf)`；
   `docx_create` 侧交给 `rpr.insert_element_before(rf, *successors("rFonts"))`（`successors` 按
-  `RPR_ORDER` 算出 `rFonts` 之后的所有兄弟标签），由 python-docx 的 `CT_RPr` 序列表落位，
-  钉在 `test_rfonts_stays_before_later_rpr_children`。
+  `RPR_ORDER` 算出 `rFonts` 之后的所有兄弟标签），由 python-docx 的 `CT_RPr` 序列表落位。
 
 **唯一的实现差异，别互相抄**：`fix_fonts.py` 是 lxml 裸元素管线，只有 `insert(0, …)` 一条路；
 `docx_create.py` 跑在 python-docx 的 `CT_RPr` 上，必须走 `insert_element_before()` 让库排序列——
 在那里写 `insert(0, …)` 会插到 `rStyle` 前面，schema 非法。
 
-**改任一侧就同步另一侧**：槽位约定（`ascii`/`hAnsi`/`cs` 恒 TNR，`eastAsia` 单独给）与顺序约定
-是**一份语义、两个实现**；改一处要连带改另一处和各自的测试，否则两个入口会在同一份文档上
-给出不同结果。
+**两个入口共用同一套约定**：槽位约定（`ascii`/`hAnsi`/`cs` 恒 TNR，`eastAsia` 单独给）与顺序约定
+是**一份语义、两个实现**；修改任一侧时同步另一侧，否则两个入口会在同一份文档上给出不同结果。
 
 ## 两条铁律
 
 违反任意一条，Word 直接报「文件可能已损坏」。
 
-下面几段代码里的 `q(tag)`、`M`、`W` 都不是要读者手抄的字面量：`q` 就是 `scripts/docx_utils.py` 的 `wtag`，带花括号的 wml URI 叫 `W_BRACED`（示例里写 `from docx_utils import W_BRACED as W`）。`tests/test_namespace_single_source.py` 钉住「脚本里不许再自己写带花括号的 wml URI」，示例跟着走就不会把旧写法抄回去。
+下面几段代码里的 `q(tag)`、`M`、`W` 是辅助名：`q` 就是 `scripts/docx_utils.py` 的 `wtag`，带花括号的 wml URI 叫 `W_BRACED`（示例里写 `from docx_utils import W_BRACED as W`）。脚本统一从 `docx_utils` 取带花括号的 wml URI，示例也沿用同一写法。
 
 **铁律 1：`w:rPr` 内同名子元素只能留一个，先 dedupe 只留最后一个。** `rPr` 子元素是
-`xsd:sequence` 且多数 `maxOccurs=1`，重复即 schema 非法；实测 Word/WPS 打开含重复 `rFonts` 会
+`xsd:sequence` 且多数 `maxOccurs=1`，重复即 schema 非法；Word/WPS 打开含重复 `rFonts` 会
 直接弹修复提示。
 
 ```python
@@ -84,7 +72,7 @@ def set_fonts(rpr, ea):
 
 ## `styles[]` 命中已存在样式：就地 modify，只改给出的键
 
-`add_styles()`（`scripts/docx_create.py:412`，取样式入口 `_get_or_add_style()` 在 `:397`）现在的语义是**命中即就地改**：
+`add_styles()`（`scripts/docx_create.py:413`，取样式入口 `_get_or_add_style()` 在 `:398`）的语义是**命中即就地改**：
 
 ```python
 style, created = _get_or_add_style(doc, s["name"])   # try doc.styles[name] / except KeyError: add_style
@@ -93,20 +81,20 @@ style, created = _get_or_add_style(doc, s["name"])   # try doc.styles[name] / ex
 | 情况 | 行为 |
 |---|---|
 | 名字命中已存在样式（含内置 `Normal` / `Heading 1`） | 拿到**同一个** `w:style` 元素就地改，`after.element is before.element` |
-| 名字不存在 | `add_style` 新建，行为与从前一致 |
+| 名字不存在 | `add_style` 新建，写入给出的键 |
 | 同名条目二次 apply | `styles.xml` 里该 `w:style` 恒 1 个，不累积 |
 
-**「只改给出的键」是硬要求。** `size_pt` 单独给时，`font` / `bold` / `italic` / `base` / `outlineLvl` / 主题字体绑定**逐字保留**——否则 `{"name": "Heading 1", "size_pt": 16}` 会把上文中和出来的黑色冲回主题蓝，那正是 P12 之前反复踩的坑。四个方向都有测试钉住：不给 `bold` / 不给 `base` / 不给 `outline_level` / 不给 `italic`。
+**「只改给出的键」是硬要求。** `size_pt` 单独给时，`font` / `bold` / `italic` / `base` / `outlineLvl` / 主题字体绑定**逐字保留**——否则 `{"name": "Heading 1", "size_pt": 16}` 会把上文中和出来的黑色冲回主题蓝。`bold`、`base`、`outline_level`、`italic` 各自只由对应键控制，未给出的键保持原值。
 
-**想反悔颜色就显式写 `color`。** 中和层（下一节）跑在 `add_styles` **之前**，所以 spec 的 `color` 仍然赢；`ColorFormat.rgb` 的 setter 内部先 `_remove_color()`，`themeColor` 一并消失——若直接改 `@w:val`，主题属性会继续赢。
+**想覆盖默认颜色就显式写 `color`。** 中和层（下一节）跑在 `add_styles` **之前**，所以 spec 的 `color` 优先；`ColorFormat.rgb` 的 setter 内部先 `_remove_color()`，`themeColor` 一并消失——若直接改 `@w:val`，主题属性会继续赢。
 
-**一条 exit 2 路径因此消失**：早先「同名样式已存在」会抛 `ValueError`（在 `_BUILD_ERRORS` 里），现在变成功。这是预期的行为变更，不是缺陷；`ensure_toc_styles` 是 `try/except KeyError` 自兜，从不依赖那次崩溃。
+**同名样式已存在是合法输入**：命中时走就地修改，不抛 `ValueError`、不以 exit `2` 失败；`ensure_toc_styles` 用 `try/except KeyError` 自行兜底，不依赖异常。
 
 ## 内置标题默认是黑的（`docx_create.py` 的中和层）
 
 生成路径上还有一层与字体同源、但更靠前的处理：**`Heading 1`–`Heading 9` / `Title` / `Subtitle`
-在套用任何 `styles[]` 之前先被中和成黑色**（`_neutralise_heading_styles()`，`scripts/docx_create.py:766`，
-在 `main()` 的 `_neutralise_heading_styles(doc)` 调用（`scripts/docx_create.py:2453`），位置在 `add_styles` **之前**）。
+在套用任何 `styles[]` 之前先被中和成黑色**（`_neutralise_heading_styles()`，`scripts/docx_create.py:767`，
+在 `main()` 的 `_neutralise_heading_styles(doc)` 调用（`scripts/docx_create.py:2512`），位置在 `add_styles` **之前**）。
 
 它做的事，逐项：
 
@@ -126,9 +114,9 @@ style, created = _get_or_add_style(doc, s["name"])   # try doc.styles[name] / ex
 
 **这不违反「`styles[]` 只改给出的键」**：中和是**默认值**，跑在前面；spec 里给了 `color` 的条目
 照样覆盖（`add_styles` 的 `ColorFormat.rgb` setter 内部会 `_remove_color()`，主题属性一起清掉）。
-所以「想反悔颜色就显式写 `color`」这条通道是真的通的，不是纸面承诺。
+所以显式 `color` 会覆盖默认中和结果。
 
-**同源的另一个坑：命名一个字面字体时必须摘掉主题字体绑定。** `_set_style_fonts()`（`scripts/docx_create.py:296`）写显式字体前会删 `w:asciiTheme` / `w:hAnsiTheme` / `w:eastAsiaTheme` / `w:cstheme`（`:324` 的循环）——因为 `CT_Fonts` 里主题属性优先于显式同名属性，只写 `w:ascii="黑体"` 会得到「XML 是黑体、Word 渲染主题字体」。这属于 honour `font` 的实现细节，不是改了 spec 没提的键：**没给 `font` 时一行都不动**。
+**同源的另一个坑：命名一个字面字体时必须摘掉主题字体绑定。** `_set_style_fonts()`（`scripts/docx_create.py:297`）写显式字体前会删 `w:asciiTheme` / `w:hAnsiTheme` / `w:eastAsiaTheme` / `w:cstheme`（`:325` 的循环）——因为 `CT_Fonts` 里主题属性优先于显式同名属性，只写 `w:ascii="黑体"` 会得到「XML 是黑体、Word 渲染主题字体」。这属于 `font` 的实现细节：**没给 `font` 时不改动原绑定**。
 
 ## 中文排版默认值
 
@@ -146,7 +134,7 @@ eastAsia**。`FONT_TNR` 的 `eastAsia` 是**微软雅黑**——它指"西文用
 **第 1 层 样式层** —— 遍历 `styles.xml` 的 `w:style`：`Normal` → 宋体；`heading*` 或 `Title` →
 雅黑；其余不碰。`docDefaults` 存在则 `dedupe_rpr` + `set_fonts(…, "宋体")`。
 
-**第 2 层 run 层** —— 遍历每个 `w:p`，按 `pPr/pStyle` 判是否 heading 后，通过 `_owned_runs(p)`（`scripts/fix_fonts.py:176-194`）取该段落所拥有的全部可见 run 再分派：普通 run 取 `微软雅黑`（heading 或手动大标题）或 `宋体`。`_owned_runs` 沿后代遍历 `w:r`，会穿过 `w:hyperlink` / `w:ins` / `w:sdt` / `w:smartTag` / `w:fldSimple` 等包装层（任意深度）；若先遇到另一个 `w:p` 或 `w:txbxContent` 就停止，因此嵌套段落与文本框由内层段落自己处理，不会重复计数。计数包含这些包装层里的 run；纯直接子 run 的文档输出逐字节不变。
+**第 2 层 run 层** —— 遍历每个 `w:p`，按 `pPr/pStyle` 判是否 heading 后，通过 `_owned_runs(p)`（`scripts/fix_fonts.py:176-194`）取该段落所拥有的全部可见 run 再分派：普通 run 取 `微软雅黑`（heading 或手动大标题）或 `宋体`。`_owned_runs` 沿后代遍历 `w:r`，会穿过 `w:hyperlink` / `w:ins` / `w:sdt` / `w:smartTag` / `w:fldSimple` 等包装层（任意深度）；若先遇到另一个 `w:p` 或 `w:txbxContent` 就停止，因此嵌套段落与文本框由内层段落自己处理，不会重复计数。计数包含这些包装层里的 run；文档只有直接子 run 时，文本与计数结果不受影响。
 
 **这一层和公式层都对五类部件各跑一遍**，不止正文：
 
@@ -163,9 +151,7 @@ word/endnotes.xml   尾注 ┘
 文档的属性。**未命中的部件（`theme` / `numbering` / `settings` / 图片…）逐字节原样写回**，
 这是本工具就地改写的安全边界。
 
-> **v1.3.11 之前只扫 `document.xml`**：页眉是楷体、正文是宋体的文档跑完只报「正文 4 标题 1」，
-> 页眉一个字节没动，`exit 0` 零提示。页眉里的公式同样被漏掉。语料里 21 份文档有页眉页脚文字、
-> 1 份页眉里还有公式，所以这不是边角情况。
+> **页眉、页脚、脚注、尾注不只在计数里，也在改写范围里**：这些部件中的标题、普通 run 与公式 run 同样会按规则处理；页眉里的公式也参与公式计数。只检查正文会漏掉这些部件的变化。
 
 **正文失败要抛、其余部件失败要跳过**，这个不对称是刻意的：正文读不出来就是这份文件坏了，
 没有「部分成功」可言；而这是个编辑工具，一个坏页眉不该让整份文档失败。
@@ -183,18 +169,12 @@ for om in doc.iter(f"{{{M}}}oMath"):
 
 顺带守 `m:r` 的 `CT_R` 顺序（`m:rPr? → w:rPr? → m:t`）：缺 `w:rPr` 时插在 `m:rPr` 之后、
 `m:t` 之前；`w:rPr` 内部的 `w:rFonts` 仍必须是首个子元素。Word for Mac 还会在 `m:rPr` 里
-复写一份 `w:rPr/w:rFonts`（值常是 `Cambria Math`），那份 Word 渲染时不采用（实测按字符取
-`Font.NameAscii` 全是外层 `w:rPr` 的值），但留着会让「公式字体已统一」在字符串层面永远为假，
-所以 `fix_math_run` 用 `mr.iter(w:rPr)` 把两层一起改写。
+复写一份 `w:rPr/w:rFonts`（值常是 `Cambria Math`），那份 Word 渲染时不采用，实际字形由外层
+`w:rPr` 决定；但留着会让字符串层面的字体检查不一致，所以 `fix_math_run` 用 `mr.iter(w:rPr)` 把两层一起改写。
 
-> **曾经的写法是错的，别再抄回去**：旧版先收一兜 `math_ids = {id(el) for om in ... for el in
-> om.iter()}`，再在 `p.findall(w:r)` 里靠 `id(r) in math_ids` 判「这是公式 run」。两层都坏：
-> ① `m:oMath` 里装的是 `m:r`（math 命名空间），`w:r` 数量**恒为 0**，公式分支从未执行——
-> `m:r` 的字体一个都没被改过，而 stdout 照样声称统一了；② CPython 回收临时 proxy 后地址
-> 复用，后来的普通 `w:r` 撞上旧 `id()` 被误判成公式 run，于是「公式」一栏偶发 `1`/`2` 的
-> **幽灵计数**。判据必须是元素自身，不能是地址。
+> **判据是元素自身**：`m:oMath` 里装的是 math 命名空间的 `m:r`，不是 `w:r`，不要靠查找 `w:r` 来定位公式 run。也不要用 Python `id()` 集合跨元素匹配：临时代理回收后地址会复用，普通 run 可能被误判成公式 run。直接遍历 `m:oMath` 下的 `m:r`，对元素自身调用 `fix_math_run`。
 
-**第 3 层 手动大标题（v3）** —— 给"没套标题样式、只是手动放大字号"的段兜底：`rPr/w:sz` 的
+**第 3 层 手动大标题** —— 给"没套标题样式、只是手动放大字号"的段兜底：`rPr/w:sz` 的
 `w:val`（**半磅**）≥ `threshold_half_pt`，**且段落无 `w:pStyle`** → 雅黑。`--heading-threshold`
 单位 **pt**（默认 `14`），内部 ×2 换半磅。「无 `pStyle`」是判据核心——套了样式的段归第 1 层管：
 
@@ -206,7 +186,7 @@ is_manual = int(sz.get(q("val"))) >= threshold_half_pt and not has_style
 `w:sz` 类型不对时静默跳过。收尾打一行
 `正文 B  标题 H  手动大标题 K  公式 N 处（M 个 run）` —— 公式那栏给**两个数**：`N` 是
 `m:oMath` 对象数，`M` 是这些公式里的 `m:r` 总数。只报一个数时读者分不清「几处公式」与
-「几个 run」（一条 `x^2+y=z` 就有好几个 run），旧版那个单值还恒为 0。
+「几个 run」（一条 `x^2+y=z` 就有好几个 run）。
 
 这五个数**跨部件累加**：页眉里的标题算进 `标题`、页眉里的公式算进 `公式`，报的是整份文档
 而不是正文。所以一个字都没写的页眉不会让数字变，而带公式的页眉会让 `公式` 变。
@@ -218,8 +198,7 @@ is_manual = int(sz.get(q("val"))) >= threshold_half_pt and not has_style
   正文 5  标题 1  手动大标题 0  公式 4 处（20 个 run）  跳过 1 个部件（读不出来）  [x.docx]
 ```
 
-只有正文的文档，输出与加这两个字段之前**逐字相同**——和 `omml_empty_slot` 那条「无残留不出键」
-同一套零噪音哲学：没扫到就不提，别让每个正常文档都挂一句废话。
+只有正文的文档不输出这两个附加字段，保持默认收尾行简洁；没有可报的内容就不追加字段。
 
 ## 解包自检
 

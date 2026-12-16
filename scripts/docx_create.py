@@ -207,12 +207,13 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Mm, Pt, RGBColor, Twips
 
-from fix_zoom import fix_docx
+from fix_zoom import defer_finalize, fix_docx
 from docx_section import (
     add_page_number_field, add_section_break, apply_page_to_section,
     configure_section, set_hdrftr_text,
 )
-from docx_crossref import (REF_FORMATS, VERT_ALIGN, check_crossref_anchors, successors)
+from docx_crossref import (REF_FORMATS, VERT_ALIGN, check_crossref_anchors,
+                            new_caption_batch, successors)
 from docx_common import ALIGNMENTS as _ALIGNMENTS
 from docx_utils import (PPR_ORDER, finalize_output, insert_ordered,
                         next_bm_id)
@@ -1007,7 +1008,7 @@ def _effective_pt(para, block: dict) -> float:
     return DEFAULT_CHAR_PT
 
 
-def _bookmark_para(para, name: str) -> str:
+def _bookmark_para(para, name: str, batch_context=None) -> str:
     """Wrap *para* in a bookmark: start after ``pPr``, end after everything.
 
     ``w:bookmarkStart`` is a child of ``w:p`` (not of ``w:pPr``), and it has to
@@ -1015,7 +1016,11 @@ def _bookmark_para(para, name: str) -> str:
     being fully enclosed by the bookmark range.
     """
     p = para._p
-    bid = next_bm_id(p.getroottree().getroot())
+    if batch_context is not None:
+        # Explicit build state: reserve nothing until the bookmark is whole.
+        bid = batch_context.peek_bm_ids(1)[0]
+    else:
+        bid = next_bm_id(p.getroottree().getroot())
     start = OxmlElement("w:bookmarkStart")
     start.set(qn("w:id"), str(bid))
     start.set(qn("w:name"), name)
@@ -1027,10 +1032,13 @@ def _bookmark_para(para, name: str) -> str:
     else:
         p.insert(0, start)
     p.append(end)
+    if batch_context is not None:
+        batch_context.note_bookmark(name, bid, p)
     return name
 
 
-def _apply_para_format(para, block: dict, skip_bookmark: bool = False) -> dict:
+def _apply_para_format(para, block: dict, skip_bookmark: bool = False,
+                       batch_context=None) -> dict:
     """Apply the shared paragraph-format vocabulary to *para*.
 
     Returns the subset that was actually applied, which also makes the helper
@@ -1086,7 +1094,7 @@ def _apply_para_format(para, block: dict, skip_bookmark: bool = False) -> dict:
         out["page_break_before"] = bool(block["page_break_before"])
 
     if block.get("bookmark") and not skip_bookmark:
-        _bookmark_para(para, block["bookmark"])
+        _bookmark_para(para, block["bookmark"], batch_context=batch_context)
         out["bookmark"] = block["bookmark"]
 
     stops = block.get("tab_stops")
@@ -1362,7 +1370,7 @@ def _crossref_field_args(block: dict, index: int, prefix: str) -> _Ns:
                allow_missing=True)
 
 
-def _flush_pending_static_refs(doc, pending: list) -> list:
+def _flush_pending_static_refs(doc, pending: list, batch_context=None) -> list:
     """Write deferred references after the whole spec exists.
 
     Each queued namespace already reserves the paragraph it belongs to and
@@ -1380,7 +1388,7 @@ def _flush_pending_static_refs(doc, pending: list) -> list:
     from docx_crossref import cmd_ref
     occurrences: list = []
     for ref_args in pending:
-        result = cmd_ref(doc, ref_args)
+        result = cmd_ref(doc, ref_args, batch=batch_context)
         if getattr(ref_args, "static", False):
             for ref in result.get("references", []):
                 occurrences.append((ref["target"], bool(ref.get("hyperlink"))))
@@ -1496,7 +1504,8 @@ def _latex_element(latex: str, display: bool):
 def add_block(doc, block: dict, blocks: list | None = None,
               index: int | None = None,
               formula_failures: list | None = None,
-              pending_static_refs: list | None = None) -> list:
+              pending_static_refs: list | None = None,
+              batch_context=None) -> list:
     """Add one block; return the body paragraphs it created or attached to.
 
     Every paragraph-producing block then runs through
@@ -1514,8 +1523,19 @@ def add_block(doc, block: dict, blocks: list | None = None,
     the LaTeX source is left in the paragraph as plain text, and ``main`` turns
     a non-empty list into exit 3.  Passing ``None` (the default) keeps the old
     behaviour of letting the exception escape.
+
+    *batch_context* is an explicit optional state object from
+    ``docx_crossref.new_caption_batch(doc)``.  ``docx_create.main`` creates
+    one per build.  Without it all lookups use the original one-shot paths.
+    Mutations made here either notify that state or invalidate it.
     """
     btype = block["type"]
+    batch = (batch_context if batch_context is not None
+             and batch_context.is_valid_for(doc) else None)
+    if batch is not None:
+        # If a prior rare branch invalidated the state, re-sample before this
+        # block creates its paragraph so that paragraph is genuinely new to it.
+        batch.ensure_current()
     made: list = []
     own_bookmark = False        # the block placed block["bookmark"] itself
 
@@ -1552,7 +1572,8 @@ def add_block(doc, block: dict, blocks: list | None = None,
                                      style=block.get("style"))
             set_numpr(para, nid, block.get("ilvl", 0))
             if prefix:
-                _bookmark_para(para, "%s%d" % (prefix, k))
+                _bookmark_para(para, "%s%d" % (prefix, k),
+                               batch_context=batch)
             made.append(para)
     elif btype == "caption":
         # "图 N  题注" carrying a SEQ counter + bookmark, so later paragraphs
@@ -1564,21 +1585,32 @@ def add_block(doc, block: dict, blocks: list | None = None,
         # ``_Ref`` bookmark and a caption paragraph style are on by default
         # here and can only be turned off explicitly.
         from docx_crossref import cmd_caption
-        doc.add_paragraph("")
+        new_para = doc.add_paragraph("")
+        if batch is not None:
+            batch.register_paragraphs([new_para], fresh=True)
+            at = batch.paragraph_count() - 1
+        else:
+            at = len(doc.paragraphs) - 1
         cmd_caption(doc, _caption_args(
-            len(doc.paragraphs) - 1, _with_caption_defaults(block, doc)))
-        made = [doc.paragraphs[-1]]
+            at, _with_caption_defaults(block, doc)), batch=batch)
+        made = [new_para]
         own_bookmark = True
     elif btype == "table_caption":
         # A table's caption is a *separate paragraph* above the table, so the
         # block exists on its own rather than hanging off ``table``: a spec can
         # then decide per table whether the caption goes above or below.
         from docx_crossref import cmd_caption
-        doc.add_paragraph("")
+        new_para = doc.add_paragraph("")
+        if batch is not None:
+            batch.register_paragraphs([new_para], fresh=True)
+            at = batch.paragraph_count() - 1
+        else:
+            at = len(doc.paragraphs) - 1
         cmd_caption(doc, _caption_args(
-            len(doc.paragraphs) - 1,
-            _with_caption_defaults(block, doc), default_label="表"))
-        made = [doc.paragraphs[-1]]
+            at,
+            _with_caption_defaults(block, doc), default_label="表"),
+            batch=batch)
+        made = [new_para]
         own_bookmark = True
         # A caption that starts a page alone above its table is the defect this
         # adjacency check removes.  The *table* side (first row ``cantSplit``)
@@ -1587,11 +1619,17 @@ def add_block(doc, block: dict, blocks: list | None = None,
     elif btype == "crossref":
         # Appends a REF field to the previous paragraph, or to a new one.
         from docx_crossref import cmd_ref
-        fresh = block.get("own_paragraph") or not doc.paragraphs
+        fresh = block.get("own_paragraph") or not (
+            batch.paragraph_count() if batch is not None else doc.paragraphs)
+        new_para = None
         if fresh:
-            doc.add_paragraph(block.get("prefix", ""))
+            new_para = doc.add_paragraph(block.get("prefix", ""))
+            if batch is not None:
+                batch.register_paragraphs([new_para], fresh=True)
+        at = (batch.paragraph_count() - 1 if batch is not None
+              else len(doc.paragraphs) - 1)
         ref_args = _crossref_field_args(
-            block, len(doc.paragraphs) - 1,
+            block, at,
             "" if fresh else block.get("prefix", ""))
         # Static text cannot resolve a bookmark that a later block defines:
         # reading the document now would freeze a missing/empty cached value
@@ -1607,8 +1645,11 @@ def add_block(doc, block: dict, blocks: list | None = None,
         if pending_static_refs is not None and (ref_args.static or queued_here):
             pending_static_refs.append(ref_args)
         else:
-            cmd_ref(doc, ref_args)
-        made = [doc.paragraphs[-1]]
+            cmd_ref(doc, ref_args, batch=batch)
+        if batch is not None:
+            made = [new_para if fresh else batch.last_paragraph()]
+        else:
+            made = [doc.paragraphs[-1]]
     elif btype == "table":
         header = block.get("header", [])
         rows = block.get("rows", [])
@@ -1622,19 +1663,25 @@ def add_block(doc, block: dict, blocks: list | None = None,
         caption_para = None
         if blocks is not None and index is not None \
                 and _caption_glues_to_next_table(blocks, index - 1):
-            caption_para = doc.paragraphs[-1] if doc.paragraphs else None
+            caption_para = (batch.last_paragraph() if batch is not None
+                            else (doc.paragraphs[-1] if doc.paragraphs else None))
         # A table caption conventionally sits *above* the table, and Word's
         # "Insert Table of Figures" only picks up a caption that is its own
         # paragraph — so it is emitted before the table, not inside it.
         if block.get("caption"):
             from docx_crossref import cmd_caption
-            doc.add_paragraph("")
+            cap_para = doc.add_paragraph("")
+            if batch is not None:
+                batch.register_paragraphs([cap_para], fresh=True)
+                cap_at = batch.paragraph_count() - 1
+            else:
+                cap_at = len(doc.paragraphs) - 1
             cmd_caption(doc, _caption_args(
-                len(doc.paragraphs) - 1,
+                cap_at,
                 {"label": block.get("caption_label", "表"),
                  "text": block["caption"],
                  "bookmark": block.get("caption_bookmark")},
-                default_label="表"))
+                default_label="表"), batch=batch)
         table = doc.add_table(rows=0, cols=ncols)
         table.style = block.get("style", "Table Grid")
         if header:
@@ -1726,6 +1773,11 @@ def add_block(doc, block: dict, blocks: list | None = None,
                    "update fields to populate.")
         made = [para]
     elif btype == "section_break":
+        if batch is not None:
+            # python-docx may temporarily create/move/delete a carrier p.
+            # This rare structural edit re-samples on the next batch call.
+            batch.invalidate()
+            batch = None
         section, _moved = add_section_break(
             doc, block.get("start_type", "new_page"),
             reuse_last=block.get("reuse_last_paragraph", True))
@@ -1741,7 +1793,10 @@ def add_block(doc, block: dict, blocks: list | None = None,
         # ``bookmark`` describes one range; a multi-paragraph block gets it on
         # the paragraph it starts with, and only that one.
         _apply_para_format(para, block,
-                           skip_bookmark=own_bookmark or i > 0)
+                           skip_bookmark=own_bookmark or i > 0,
+                           batch_context=batch)
+    if batch is not None:
+        batch.register_paragraphs(made, fresh=True)
     return made
 
 
@@ -2439,6 +2494,10 @@ def main() -> int:
     # appends here and ``main`` turns a non-empty list into exit 3.
     formula_failures: list = []
     pending_static_refs: list = []
+    # One explicit state object per build; never global and never shared with
+    # standalone cmd_caption/cmd_ref callers.  Successes update it in place;
+    # unusual branches invalidate it for a fresh sample on next use.
+    caption_batch = new_caption_batch(doc)
     try:
         if spec.get("page"):
             apply_page(doc, spec["page"])
@@ -2469,10 +2528,12 @@ def main() -> int:
             # the blocks have been built.
             add_block(doc, block, blocks=blocks, index=i,
                       formula_failures=formula_failures,
-                      pending_static_refs=pending_static_refs)
+                      pending_static_refs=pending_static_refs,
+                      batch_context=caption_batch)
         # Static refs waited for every caption/list/bookmark in the spec; write
         # them now, still before the dangling-anchor verification and the save.
-        static_refs = _flush_pending_static_refs(doc, pending_static_refs)
+        static_refs = _flush_pending_static_refs(
+            doc, pending_static_refs, batch_context=caption_batch)
         if spec.get("footer_page_numbers"):
             fpn = spec["footer_page_numbers"]
             add_page_number_field(
@@ -2539,7 +2600,12 @@ def main() -> int:
     # document Word will refuse is not a success.  Returning 0 there would tell
     # the caller "ok" for a file that never got its w:percent -- the same class
     # of defect as echoing an --index that was never applied.
-    with contextlib.redirect_stdout(sys.stderr):
+    # fix_docx normally runs finalize_output() itself (right for the
+    # standalone API/CLI), but here the unified finalize_output(...
+    # detemplate=True) below owns cleanup.  defer_finalize() suppresses only
+    # that intermediate scrub for this call, so the package is not rewritten
+    # for nothing before the closing detemplate + scrub pass.
+    with contextlib.redirect_stdout(sys.stderr), defer_finalize():
         zoom_code = fix_docx(Path(args.output))
     if zoom_code:
         return zoom_code

@@ -65,7 +65,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallbacks
 
-from docx_read import InputError, _check_input  # noqa: E402
+from docx_input import InputError, _check_input  # noqa: E402
 from docx_utils import W, finalize_output, wtag, XML_SPACE, regw, insert_ordered  # noqa: E402
 
 _RPR_MAP = {"rFonts":"font","b":"bold","bCs":"boldCs","i":"italic","iCs":"italicCs",
@@ -700,9 +700,9 @@ def _with_default_subcommand(argv=None) -> list[str]:
 def _guard_docx(path: Path) -> None:
     """三档输入校验（缺文件 / 是目录 / 非 zip）→ ``error: ...`` + exit 2。
 
-    判定本身一行都不复制：`docx_read._check_input` 是全仓唯一实现（`docx_edit`
-    与本脚本都 import 它）。只有报错文案里的 `--path` 前缀要抹掉 —— 那是
-    `docx_read` / `docx_edit` 的参数名，本脚本的参数叫 `template` / `--to`。
+    判定本身一行都不复制：`docx_input._check_input` 是全仓唯一实现，`docx_read`
+    重导出同一对象。只有报错文案里的 `--path` 前缀要抹掉 —— 那是
+    `docx_edit` / `docx_read` 的参数名，本脚本的参数叫 `template` / `--to`。
 
     三档的后果不一样，所以不能只查 `exists()`（实测 2026-11-11）：
     缺文件是 1 行，**目录 17 行 traceback、非 zip 18 行 traceback**；

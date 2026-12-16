@@ -29,12 +29,27 @@ import os
 import sys
 import zipfile
 
+from lxml import etree
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
+
+# Native Office Math (OMML) is not a w:r, so Paragraph.text skips it; legacy
+# MathType/Equation OLE is a binary object, not transcribable text.  The pure
+# helper module linearizes OMML and marks only formula-class OLE at its spot.
+from docx_math_text import render_paragraph_text
+
+# The stdlib-only guards live in docx_input; re-export the same objects here so
+# ``from docx_read import InputError`` and identity checks keep their contract.
+from docx_input import InputError, _check_input
+
+
+def _paragraph_text(para) -> str:
+    """Paragraph text with inline/display OMML and legacy markers merged."""
+    return render_paragraph_text(para._p, para.text)
 
 
 def cell_text(cell) -> str:
@@ -44,8 +59,10 @@ def cell_text(cell) -> str:
         if hasattr(block, "rows"):
             for row in table_to_rows(block):
                 parts.extend(text for text in row if text)
-        elif block.text:
-            parts.append(block.text)
+        else:
+            text = _paragraph_text(block)
+            if text:
+                parts.append(text)
     return "\n".join(parts)
 
 
@@ -208,7 +225,8 @@ def _box_text(content, doc) -> str:
     box nested inside one of those runs does not leak into its host paragraph --
     the property that makes one-entry-per-box honest.
     """
-    lines = [Paragraph(p_el, doc).text for p_el in _own_paragraphs(content)]
+    lines = [_paragraph_text(Paragraph(p_el, doc))
+             for p_el in _own_paragraphs(content)]
     return "\n".join(line for line in lines if line.strip())
 
 
@@ -259,7 +277,8 @@ def textbox_blocks(root, doc) -> list:
     """
     out = []
     for ordinal, box in enumerate(iter_textboxes(root)):
-        paragraphs = [Paragraph(p_el, doc).text for p_el in _own_paragraphs(box)]
+        paragraphs = [_paragraph_text(Paragraph(p_el, doc))
+                      for p_el in _own_paragraphs(box)]
         out.append({
             "index": ordinal,
             "flavor": _box_flavor(box),
@@ -275,13 +294,13 @@ def append_part_text(target: list[str], part, seen: set[int]) -> None:
     if marker in seen:
         return
     seen.add(marker)
-    target.extend(p.text for p in part.paragraphs)
+    target.extend(_paragraph_text(p) for p in part.paragraphs)
     for table in part.tables:
         target.append(json.dumps(table_to_rows(table), ensure_ascii=False))
 
 
 def extract_text(doc) -> dict:
-    out = {"body": [p.text for p in doc.paragraphs],
+    out = {"body": [_paragraph_text(p) for p in doc.paragraphs],
            "tables": [table_to_rows(t) for t in doc.tables],
            "headers": [], "footers": [],
            # `body` keeps its old meaning exactly: paragraphs that ARE body
@@ -341,7 +360,8 @@ def extract_structure(doc) -> dict:
     for i, para in enumerate(doc.paragraphs):
         level = heading_level(para)
         if level:
-            outline.append({"index": i, "level": level, "text": para.text})
+            outline.append({"index": i, "level": level,
+                             "text": _paragraph_text(para)})
     return {
         "outline": outline,
         "paragraph_count": len(doc.paragraphs),
@@ -432,7 +452,7 @@ def extract_blocks(doc) -> list:
                 "type": "heading" if level else "paragraph",
                 "style": para.style.name if para.style else "",
                 "level": level,
-                "text": para.text,
+                "text": _paragraph_text(para),
                 "images": names,
             })
             blocks.extend(_textbox_blocks_after(child, doc, ordinals))
@@ -459,7 +479,7 @@ def _textbox_blocks_after(host, doc, ordinals: dict) -> list:
             "index": ordinals[_box_key(box)],
             "flavor": _box_flavor(box),
             "text": _box_text(box, doc),
-            "paragraphs": [Paragraph(p_el, doc).text
+            "paragraphs": [_paragraph_text(Paragraph(p_el, doc))
                            for p_el in _own_paragraphs(box)],
         })
     return out
@@ -809,14 +829,30 @@ def _textbox_run_records(start, host_para, doc, ordinals, table_path) -> list:
 
 
 def detect_revisions(path: str) -> dict:
-    """Detect tracked changes and comments by scanning the raw XML parts."""
+    """Detect tracked changes and comments by scanning the raw XML parts.
+
+    Comment presence is decided by genuine w:comment records directly under
+    a w:comments story root, not by a part merely existing or by a look-alike
+    element in a different vocabulary: Word often keeps an empty comments
+    part (or comment anchors after the last comment was deleted).  Only the
+    comments story and ASCII-numbered variants count.  The part is parsed as
+    data with DTD/entity declarations rejected; it is never resolved.  The
+    conservative byte pre-scan also rejects a literal DOCTYPE inside an XML
+    comment (a documented false negative).  Other tracked flags keep their
+    historical markers and has_tracked_changes still covers only the three
+    tracked-change flags.
+    """
     markers = {"insertions": b"<w:ins ", "deletions": b"<w:del ",
                "format_changes": b"<w:rPrChange"}
     result = {k: False for k in markers}
     result["comments"] = False
     with zipfile.ZipFile(path) as zf:
         names = zf.namelist()
-        result["comments"] = any(n.startswith("word/comments") for n in names)
+        for name in names:
+            if _is_comments_story(name):
+                result["comments"] = _comments_part_has_comment(zf.read(name))
+                if result["comments"]:
+                    break
         for name in names:
             if name.startswith("word/") and name.endswith(".xml"):
                 data = zf.read(name)
@@ -828,19 +864,64 @@ def detect_revisions(path: str) -> dict:
     return result
 
 
+def _is_comments_story(name: str) -> bool:
+    """Main comments story or an ASCII-numbered variant, never metadata.
+
+    Word's story suffix is ASCII digits; str.isdigit also accepts other
+    Unicode numeric characters and would turn unrelated parts into comments.
+    """
+    low = name.replace("\\", "/").lower()
+    if not low.startswith("word/comments") or not low.endswith(".xml"):
+        return False
+    stem = low.rsplit("/", 1)[-1][:-len(".xml")]
+    digits = stem[8:]
+    return stem == "comments" or (stem.startswith("comments")
+                                   and bool(digits)
+                                   and all("0" <= ch <= "9" for ch in digits))
+
+
+def _comments_part_has_comment(data: bytes) -> bool:
+    """True iff the w:comments story root directly contains a w:comment.
+
+    A w:comment document root, a foreign wrapper containing w:comment, or a
+    nested look-alike inside a child element is not a comments story.  The
+    literal <!DOCTYPE byte guard deliberately errs toward false for comments
+    that mention a doctype in their text; actual declarations never resolve.
+    """
+    if not data or not data.strip():
+        return False
+    # A comments story needs no DTD/entity declarations.  Refuse them outright
+    # and also tell libxml2 not to load or resolve external resources.
+    low = data.lower()
+    if b"<!doctype" in low or b"<!entity" in low:
+        return False
+    parser = etree.XMLParser(resolve_entities=False, load_dtd=False,
+                             no_network=True, dtd_validation=False,
+                             huge_tree=False, recover=False)
+    try:
+        root = etree.fromstring(data, parser)
+    except (etree.XMLSyntaxError, ValueError):
+        return False
+    if root is None:
+        return False
+    # Also reject declarations that slipped past the byte pre-scan (for example
+    # a UTF-16 encoded part); nothing was loaded or substituted by the parser.
+    info = root.getroottree().docinfo
+    if info.doctype or info.internalDTD is not None or info.externalDTD is not None:
+        return False
+    if root.tag != qn("w:comments"):
+        return False
+    target = qn("w:comment")
+    return any(isinstance(el.tag, str) and el.tag == target for el in root)
+
+
 def _md_cell(text: str) -> str:
     return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "<br>")
 
 
-def to_markdown(doc, image_dir: str | None = None,
-                base_dir: str | None = None) -> str:
-    """Body stream -> Markdown plain text, in authored order.
-
-    Headings come from the outline-level resolver, so CJK custom styles
-    (章标题/节标题/条标题) map to #/##/###. Tables are emitted inline where
-    they sit. Inline images become ![](relpath) when image_dir is given.
-    """
-    blocks = extract_blocks(doc)
+def _render_markdown(blocks, image_dir: str | None = None,
+                     base_dir: str | None = None) -> str:
+    """Render an already-extracted block list as Markdown plain text."""
     out: list[str] = []
     for b in blocks:
         if b["type"] == "heading":
@@ -890,40 +971,21 @@ def to_markdown(doc, image_dir: str | None = None,
     return "\n".join(out).rstrip() + "\n"
 
 
-class InputError(Exception):
-    """The path named on the command line is not a readable .docx package.
+def to_markdown(doc, image_dir: str | None = None,
+                base_dir: str | None = None) -> str:
+    """Body stream -> Markdown plain text, in authored order.
 
-    Raised *before* any output is produced, so `main` can refuse with exit 2,
-    one line on stderr, and an empty stdout. That separation matters here
-    because every successful mode writes **JSON to stdout**: relaying a
-    failure through stdout as JSON would make every `json.loads(stdout)`
-    caller read a failure as a success. Exit 2 is the project-wide code for
-    "you named something that is not there / not usable as given"; exit 1 is
-    reserved for "the document is real but has a problem", which is
-    `docx_validate`'s job, not this one's.
+    Headings come from the outline-level resolver, so CJK custom styles
+    (章标题/节标题/条标题) map to #/##/###. Tables are emitted inline where
+    they sit. Inline images become ![](relpath) when image_dir is given.
+
+    Linearized OMML and legacy equation placeholders enter paragraphs and
+    cells as plain text.  Markdown tables therefore keep _md_cell's existing
+    plain-text escaping (backslash doubling, pipe escaping, newline -> <br>);
+    this is deliberately not raw, unescaped LaTeX source.
     """
-
-
-def _check_input(path: str) -> None:
-    """Reject a path that cannot possibly be a Word package, before opening it.
-
-    Three distinct failures, each with its own wording, because they call for
-    three different fixes from the caller:
-
-    * ``no such file``      → the path is wrong (typo, wrong cwd, bad quoting);
-    * ``not a file``        → it exists but is a directory (a common shell glob);
-    * ``not a ZIP package`` → it is a file but not a ZIP (usually a .doc/.rtf/
-      .txt that somebody renamed to .docx).
-
-    ``zipfile.is_zipfile`` is used rather than letting ``Document()`` raise:
-    it reads only the tail of the file, so a 3 GB non-zip is refused cheaply.
-    """
-    if not os.path.exists(path):
-        raise InputError(f"--path {path}: no such file")
-    if not os.path.isfile(path):
-        raise InputError(f"not a file: {path}")
-    if not zipfile.is_zipfile(path):
-        raise InputError(f"not a ZIP package: {path}")
+    return _render_markdown(extract_blocks(doc), image_dir=image_dir,
+                            base_dir=base_dir)
 
 
 def _open_document(path: str):
@@ -1006,11 +1068,12 @@ def _run(args) -> int:
     if args.md:
         if args.image_dir:
             extract_images(args.path, args.image_dir)
-        md = to_markdown(doc, image_dir=args.image_dir,
-                         base_dir=os.path.dirname(os.path.abspath(args.md)))
+        blocks = extract_blocks(doc)
+        md = _render_markdown(
+            blocks, image_dir=args.image_dir,
+            base_dir=os.path.dirname(os.path.abspath(args.md)))
         with open(args.md, "w", encoding="utf-8") as f:
             f.write(md)
-        blocks = extract_blocks(doc)
         print(json.dumps({"ok": True, "markdown": args.md, "chars": len(md),
                           "blocks": len(blocks),
                           "tables": sum(1 for b in blocks

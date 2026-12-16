@@ -54,7 +54,7 @@ from pathlib import Path
 __all__ = ["unpack", "pack", "UnsafeArchiveError"]
 
 import _bootstrap  # noqa: F401
-from docx_read import InputError, _check_input
+from docx_input import InputError, _check_input
 
 
 class UnsafeArchiveError(ValueError):
