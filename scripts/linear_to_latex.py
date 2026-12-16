@@ -624,12 +624,20 @@ def _escape_unicode(s: str) -> str:
 
 def _funcify(s: str) -> str:
     alt = "|".join(sorted(FUNCS, key=len, reverse=True))
-    # ① 函数名后直接跟变量字母：必须补空格，否则 \sinx 是未定义命令
-    s = re.sub(rf"(?<![\\A-Za-z])({alt})(?=[A-Za-z])",
-               lambda m: "\\" + m.group(1) + " ", s)
-    # ② 其余情况（后面是括号/上下标/空格/数字）
+    # ① 先认完整边界（括号/上下标/空格/反斜杠/数字）。必须在“后接字母”之前：
+    #    裸 coshθ → cosh + \theta，不能先被短名 cos 截成 \cos h\theta。
     s = re.sub(rf"(?<![\\A-Za-z])({alt})(?=[_^({{\[\s\\|]|\d)",
                lambda m: "\\" + m.group(1), s)
+    # ①b 隐式乘积末尾的三角函数：只认 Fcosθ 或 Fscosθ 这种有界形态，
+    #      即一个大写因子，或 F 后再接位移因子 s。basinθ、xcos(x)、
+    #      mgsinθ、Basinθ 等普通变量/未大写约定不在边界内；允许的右边界
+    #      与 ① 相同，末尾另认字符串结束。
+    trig = "arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|cot|sec|csc"
+    s = re.sub(rf"(?<![\\A-Za-z])([A-Z]s?)({trig})(?=[_^({{\[\s\\|]|\d|$)",
+               lambda m: m.group(1) + "\\" + m.group(2), s)
+    # ② 函数名后直接跟变量字母：必须补空格，否则 \sinx 是未定义命令
+    s = re.sub(rf"(?<![\\A-Za-z])({alt})(?=[A-Za-z])",
+               lambda m: "\\" + m.group(1) + " ", s)
     # ③ LaTeX 没有 \tr/\rank 之类，写成正体
     alt_name = "|".join(sorted(FUNCS_NAME, key=len, reverse=True))
     s = re.sub(rf"(?<![\\A-Za-z])({alt_name})(?=[A-Za-z])",
@@ -651,6 +659,49 @@ def _match_group(s: str, i: int, open_ch: str = "{", close_ch: str = "}") -> int
                 return i + 1
         i += 1
     return len(s)
+
+
+def _placeholder_end(s: str, i: int) -> int | None:
+    r"""s[i:] 是完整的内部占位符时返回其末尾之后的下标，否则返回 None。
+
+    linear_to_latex 把 \text、\mathrm 和公式环境换成带控制定界符的
+    不透明块。分式的新边界只在 NUL（以及环境 EPS）整块之外判断；
+    缺一半定界符、空编号或非数字编号都不是可识别的占位符。
+    """
+    if i >= len(s) or s[i] not in "\x00\x02":
+        return None
+    delim = s[i]
+    j = i + 1
+    while j < len(s) and "0" <= s[j] <= "9":
+        j += 1
+    if j > i + 1 and j < len(s) and s[j] == delim:
+        return j + 1
+    return None
+
+
+def _match_group_opaque(s: str, i: int, open_ch: str,
+                        close_ch: str) -> int | None:
+    r"""配对一个分组；内部占位符整块跳过，缺闭端返回 None。
+
+    _match_group 为旧调用方保留原语义：找不到时返回 len(s)。新分式判据
+    需要区分“恰好在末尾闭合”与“直到末尾仍未闭合”，不能只靠后者。
+    """
+    if i >= len(s) or s[i] != open_ch:
+        return None
+    depth = 0
+    while i < len(s):
+        protected_end = _placeholder_end(s, i)
+        if protected_end is not None:
+            i = protected_end
+            continue
+        if s[i] == open_ch:
+            depth += 1
+        elif s[i] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
 
 
 def _protect_cmd(s: str, name: str, protect) -> str:
@@ -786,8 +837,17 @@ def _split_atoms(s: str) -> list[tuple[str, str]]:
                 piece = s[i:k]
                 i = k
             else:
-                piece = s[i:i + 2]
-                i += 2
+                # 不带花括号的脚标若接已保护的 \mathrm/\text，必须把
+                # NUL编号NUL 整块附着；只截 ^ + 首个 NUL 会把占位符
+                # 分给两个 atom，分式随后无法还原它。
+                protected_end = (_placeholder_end(s, i + 1)
+                                 if i + 1 < n else None)
+                if protected_end is not None:
+                    piece = s[i:protected_end]
+                    i = protected_end
+                else:
+                    piece = s[i:i + 2]
+                    i += 2
             if out and out[-1][0] == "atom":
                 out[-1] = ("atom", out[-1][1] + piece)
             else:
@@ -853,6 +913,98 @@ def _strip_parens(x: str) -> str:
     return x
 
 
+def _is_closed_paren_factor(text: str) -> bool:
+    r"""一个以显式闭合圆括号分组为主体的邻接因子（可带紧贴的上下标）。
+
+    例：`(2π)`、`(b+c)`、`(b)^{2}`、`(b)_i` 为真；`b(c)`、`2`、
+    `\sqrt{km}`、`{(b)}` 为假。判据只认从下标 0 起就配对闭合的 '(' ... ')'，
+    且括号后只允许结构完整的 `^`/`_` 脚本后缀（见 _split_atoms 对脚本的并合）。
+    脚本只认：带非空平衡内容的 {...}、整块保护占位符、单个 ASCII 字母/数字。
+    `^`/`_` 后为空、接正负号或其他符号、括号未配平、花括号内圆/方括号
+    未配平，一律不算；NUL/EPS 控制哨兵绝不当单字符脚本放行。
+    """
+    if not text.startswith("("):
+        return False
+    end = _match_group_opaque(text, 0, "(", ")")
+    if end is None or end < 2:
+        return False
+    if not text[1:end - 1].strip(" " + SP):
+        return False
+    i = end
+    while i < len(text):
+        if text[i] not in "^_":
+            return False
+        i += 1
+        if i >= len(text):
+            return False
+        if text[i] in "\x00\x02":
+            j = _placeholder_end(text, i)
+            if j is None:
+                return False
+            i = j
+        elif text[i] == "{":
+            j = _match_group_opaque(text, i, "{", "}")
+            if j is None or not _script_group_is_complete(text[i + 1:j - 1]):
+                return False
+            i = j
+        else:
+            if not (text[i].isascii() and text[i].isalnum()):
+                return False
+            i += 1
+    return True
+
+
+def _script_group_is_complete(inner: str) -> bool:
+    r"""{...} 脚本的内容：非空，且占位符之外的三种括号各自配平。
+
+    这里只做结构检查，不解释算术或 LaTeX 命令。受保护的 \mathrm/\text
+    整块跳过并视作实有内容；扫描时不能把占位符里的控制符当普通字符。
+    """
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    has_content = False
+    i = 0
+    while i < len(inner):
+        protected_end = _placeholder_end(inner, i)
+        if protected_end is not None:
+            has_content = True
+            i = protected_end
+            continue
+        ch = inner[i]
+        if ch in "\x00\x02":
+            return False
+        if ch == SP or ch.isspace():
+            i += 1
+            continue
+        if ch in "([{":
+            stack.append(ch)
+        elif ch in ")]}":
+            if not stack or stack[-1] != pairs[ch]:
+                return False
+            stack.pop()
+        else:
+            has_content = True
+        i += 1
+    return has_content and not stack
+
+
+def _adjacent_tail_blocks_boundary(text: str, nxt: str) -> bool:
+    r"""紧邻的首因子之后还有继续串接的迹象时，保守交回旧右扩展。
+
+    1. 多余闭括号 `)`/`]`/`}` 或 ASCII 撇号：不是新因子，不能外置；
+    2. 无花括号的数字脚本后紧跟数字或小数点：旧实现与最终指数规范化
+       把 `^-1c`、`^12c`、`^2.5c` 当连续指数（含 _ 版本）。首词法只留
+       单字符会切坏指数，因此由旧约定整段吸收，不扩修脚本词法。
+    """
+    if not nxt:
+        return False
+    if nxt[0] in ")]}'′″‴":
+        return True
+    return (len(text) >= 2 and text[-2] in "^_"
+            and "0" <= text[-1] <= "9"
+            and (nxt[0] == "." or "0" <= nxt[0] <= "9"))
+
+
 def _is_whole_group(text: str) -> bool:
     """text 本身是不是「一个完整的分组」（而不是 分组+上下标 之类）。"""
     if not text or text[:1] not in "({":
@@ -865,6 +1017,109 @@ def _is_whole_group(text: str) -> bool:
 _BARE_BIGOPS = {r"\int", r"\oint", r"\iint", r"\iiint", r"\sum", r"\prod",
                 r"\lim", r"\limsup", r"\liminf"}
 
+# ---------------------------------------------- 数值系数分式的隐式因子边界
+# `1/2mv^2`、`3/4πr^3`、`1/2ρv²` 这类以纯数值构成的系数分式：系数分式本身
+# 只把数值因子放进分母（可带紧贴且结构完整的 ^/_ 脚本），紧跟其后的隐式
+# 因子留在分式外。判据刻意只认数值字面量，不推断符号运算、函数参数或
+# 物理含义；符号分子（`a/2mv^2`）与显式分母组继续走旧约定。
+_NUMERIC_FACTOR_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+
+
+def _numeric_factor_prefix(text: str) -> tuple[str, str] | None:
+    r"""拆出 atom 开头的数值因子文本与余下后缀；不是合法数值因子时返回 None。
+
+    数值因子 := 可选符号 + 十进制字面量 + 紧贴的零或多个合法 `^`/`_` 脚本。
+    合法脚本与闭合组后缀采用同一结构口径：完整保护占位符、花括号
+    内容非空且括号配平、或单个 ASCII 字母/数字。空脚本、未闭环、半个脚本
+    运算符/反斜杠、正负号开头的无括号脚本一律不算，交给旧右扩展逻辑。
+    数字后黏着的普通字母（如 `2mv` 的 `m_0^2`）不并入数值因子，原样作为
+    后缀余项返回，由调用方判断它是否开启一个隐式因子。
+    """
+    m = _NUMERIC_FACTOR_RE.match(text)
+    if m is None:
+        return None
+    pos = m.end()
+    while pos < len(text) and text[pos] in "^_":
+        pos += 1
+        if pos >= len(text):
+            return None
+        ch = text[pos]
+        if ch in "\x00\x02":
+            end = _placeholder_end(text, pos)
+            if end is None:
+                return None
+            pos = end
+        elif ch == "{":
+            end = _match_group_opaque(text, pos, "{", "}")
+            if (end is None
+                    or not _script_group_is_complete(text[pos + 1:end - 1])):
+                return None
+            pos = end
+        elif ch.isascii() and ch.isalnum():
+            pos += 1
+        else:
+            return None
+    return text[:pos], text[pos:]
+
+
+def _is_implicit_factor_start(text: str) -> bool:
+    r"""后继 atom 是否以一个可读隐式因子开头；多余闭括号、撇号、标点不算。"""
+    if not text:
+        return False
+    ch = text[0]
+    if ch.isascii() and ch.isalpha():
+        return True
+    return ch in "\\\x00\x02([{"
+
+
+def _numeric_coefficient_split(toks: list[tuple[str, str]], p: int,
+                               q: int) -> tuple[str, str, str] | None:
+    r"""左右操作数是否是「数值 / 数值 + 紧邻隐式因子」；是则给出拆分。
+
+    返回 `(分子文本, 分母数值因子文本, 首原子内黏着的后缀)`；不适用返回
+    None，调用方逐字沿用旧逻辑。分子必须是整个数值因子（旧左扩展不能
+    再向左并入邻接 atom）；分母改取首原子的数值因子前缀，不再按旧约定
+    向右吞并隐式乘积。仅当首原子确有后缀，或其后紧跟一个以合法因子开头
+    的 atom 时才成立；空系数、显式分母组、符号分子、畸形尾部不改归属。
+
+    科学记数法的 `e/E` 与变量 `e/E` 在词法上无法区分：黏在分母数字后的
+    单个 `e`/`E` 若后面紧跟数字或 ±数字（如 `1/2e3`、`1/2e-3`），旧管线
+    并不认科学记数法，这里也不把它重解释为乘上变量 e，保守回旧分组。
+    """
+    if p > 0 and toks[p - 1][0] == "atom":
+        return None
+    num = _numeric_factor_prefix(toks[p][1])
+    if num is None or num[1]:
+        return None
+    parsed = _numeric_factor_prefix(toks[q][1])
+    if parsed is None:
+        return None
+    den, rem = parsed
+    if rem:
+        if not (rem[0].isascii() and rem[0].isalpha()):
+            return None
+        if rem in ("e", "E"):
+            j = q + 1
+            while j < len(toks) and toks[j][0] == "space":
+                j += 1
+            if j < len(toks) and toks[j][0] == "atom":
+                if toks[j][1][:1].isdigit():
+                    return None
+            elif (j < len(toks) and toks[j][0] == "op"
+                    and toks[j][1] in ("+", "-")):
+                j += 1
+                while j < len(toks) and toks[j][0] == "space":
+                    j += 1
+                if (j < len(toks) and toks[j][0] == "atom"
+                        and toks[j][1][:1].isdigit()):
+                    return None
+        return num[0], den, rem
+    nxt = toks[q + 1] if q + 1 < len(toks) else None
+    if (nxt is not None and nxt[0] == "atom"
+            and _is_implicit_factor_start(nxt[1])):
+        return num[0], den, ""
+    return None
+
 
 def _fracify(s: str) -> str:
     r"""`a/b` → `\frac{a}{b}`。
@@ -873,6 +1128,11 @@ def _fracify(s: str) -> str:
     `dp/dt` → `\frac{dp}{dt}`、`∂z/∂x` → `\frac{\partial z}{\partial x}`、
     `m^{2}/kg^{2}` → `\frac{m^{2}}{kg^{2}}`。
     遇到运算符即停（空格不算分隔），所以 `a + b/c` 不会把 `a` 拉进分子。
+
+    数值系数例外：左右都是纯数值因子时，分母只含该数值因子（连同
+    紧贴脚本），其后的隐式因子留在分式外：`1/2mv^2` → `\frac{1}{2}mv^{2}`、
+    `3/4πr^3` → `\frac{3}{4}\pi r^{3}`。只适用于紧邻的隐式乘积；显式乘除
+    号、显式分母组、符号分子与连续除法仍按下述/旧约定处理。
     """
     toks = _split_atoms(s)
 
@@ -906,6 +1166,16 @@ def _fracify(s: str) -> str:
                 continue
             if toks[p][0] != "atom" or toks[q][0] != "atom":
                 continue
+            # 纯数值系数分式只把数值因子留在分母，紧邻隐式因子外置。
+            numeric = _numeric_coefficient_split(toks, p, q)
+            if numeric is not None:
+                num_text, den_text, rem = numeric
+                rep = [("atom", r"\frac{" + num_text + "}{" + den_text + "}")]
+                if rem:
+                    rep.append(("atom", rem))
+                toks[p:q + 1] = rep
+                changed = True
+                break
             ll = p
             L = toks[ll][1]
             while ll - 1 >= 0 and toks[ll - 1][0] == "atom":
@@ -918,7 +1188,23 @@ def _fracify(s: str) -> str:
                 L = toks[ll][1] + L
             rr = q
             R = toks[rr][1]
-            while rr + 1 < len(toks) and toks[rr + 1][0] == "atom":
+            # 仅当分母右操作数的首个因子就是完整显式闭合圆括号组
+            # （可带紧贴上下标）时，这个组才是硬边界：分母只含该组，
+            # 闭合后紧邻的因子留在分式之外。`1/(2π)√(k/m)` 分母只含 2π，
+            # sqrt 是外侧乘数；`a/(b)c` → `\frac{a}{b}c`。
+            # 首因子不是这种组时仍沿用旧右扩展约定：
+            # `a/2mv^2`、`a/2(b)c`、`a/\sin(x)y`、`a/2√(b)c` 的符号分子
+            # 隐式乘积整组留在分母；纯数值系数分式（`1/2mv^2`、
+            # `1/2sin(x)cos(x)` 等）已在前面按数值因子边界单独处理，
+            # 显式加号/乘号等 op token 照旧截断。
+            first_is_closed_group = _is_closed_paren_factor(toks[q][1])
+            if (first_is_closed_group and rr + 1 < len(toks)
+                    and toks[rr + 1][0] == "atom"
+                    and _adjacent_tail_blocks_boundary(
+                        toks[q][1], toks[rr + 1][1])):
+                first_is_closed_group = False
+            while (rr + 1 < len(toks) and toks[rr + 1][0] == "atom"
+                   and not first_is_closed_group):
                 rr += 1
                 R += toks[rr][1]
             L, R = _strip_parens(L), _strip_parens(R)
@@ -1238,14 +1524,25 @@ EPS = "\x02"          # 环境占位符的定界符（\x00 被 \text{} 占位用
 # ------------------------------------------------------------ 手写矩阵文本
 # agent 写矩阵的另一种现实形态：`[a, b; c, d]`（; 分行 , 分列）
 _MATRIX_WRAP = {"[": ("bmatrix", "]"), "(": ("pmatrix", ")")}
+_MATRIX_SIMPLE_SCRIPT_RE = re.compile(
+    r"(?<=[A-Za-z0-9])[_^]\{[A-Za-z0-9]+\}")
 
 
 def _matrix_body(body: str) -> list[list[str]] | None:
     """括号内文 → 行×列；不是规整矩阵就返回 None（保守回退原文）。"""
     if ";" not in body:
         return None
-    # 嵌套括号 / 命令 / 环境会让 , ; 的语义歧义 → 一律不转
-    if any(c in body for c in "([{\\"):
+    # 只放行紧贴字母数字底数的简单上下标组（a_{1} / x^{n}）。脚本内
+    # 不许括号、逗号、分号、命令或嵌套；其余括号/命令/环境仍一律不转。
+    script = _MATRIX_SIMPLE_SCRIPT_RE
+    # 带花括号的输入走严格新路：剥掉完整的简单脚本组后，不得残留 _/^
+    # （a_{1}_2、a_{1}^2、a^{2}_1 等混合写法保守回退）；原本就无花括号的
+    # a_1^2 / a^2_1 / x^2 等既有惯例仍由旧路放行。
+    had_brace = "{" in body or "}" in body
+    plain = script.sub("", body)
+    if any(c in plain for c in "()[]{}" + chr(92)):
+        return None
+    if had_brace and ("_" in plain or "^" in plain):
         return None
     rows: list[list[str]] = []
     for raw in body.split(";"):
@@ -1256,6 +1553,27 @@ def _matrix_body(body: str) -> list[list[str]] | None:
     if len(rows) < 2 or len({len(r) for r in rows}) != 1:
         return None
     return rows
+
+
+def _matrix_has_extra_closer(prefix: str, tail: str) -> bool:
+    """矩阵外层已闭合后，tail 开头的连续右定界是否多于 prefix 的未配左定界。"""
+    opener = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for ch in prefix:
+        if ch in "([{":
+            stack.append(ch)
+        elif ch in opener and stack and stack[-1] == opener[ch]:
+            stack.pop()
+    k = 0
+    while True:
+        while k < len(tail) and tail[k].isspace():
+            k += 1
+        if k == len(tail) or tail[k] not in opener:
+            return False
+        if not stack or stack[-1] != opener[tail[k]]:
+            return True
+        stack.pop()
+        k += 1
 
 
 def _matrixify(s: str) -> str:
@@ -1272,6 +1590,11 @@ def _matrixify(s: str) -> str:
             close = _MATRIX_WRAP[ch][1]
             end = _match_group(s, i, ch, close)
             if end < n or (end == n and s.endswith(close)):
+                # 已配对外层定界符后紧跟多余右定界（]]、])、} 等）不是矩阵。
+                if end < n and _matrix_has_extra_closer(s[:i], s[end:]):
+                    out.append(ch)
+                    i += 1
+                    continue
                 body = s[i + 1:end - 1]
                 grid = _matrix_body(body)
                 if grid is not None:
@@ -1438,7 +1761,16 @@ def linear_to_latex(s: str, cn_subscript: bool | None = None) -> str:
     envs: list[str] = []
 
     def _protect_env(m):
-        envs.append(m.group(0))
+        env = m.group(1)
+        text = m.group(0)
+        # 矩阵单元格内的裸 sin/cos 与正文走同一套函数识别；其它环境原样
+        # 托管。\text/\mathrm 内容已是 NUL 占位块，不会在这里被改写。
+        if env in {"bmatrix", "pmatrix"}:
+            head, tail = "\\begin{" + env + "}", "\\end{" + env + "}"
+            if text.startswith(head) and text.endswith(tail):
+                inner = text[len(head):-len(tail)]
+                text = head + _funcify(inner) + tail
+        envs.append(text)
         return f"{EPS}{len(envs) - 1}{EPS}"
 
     s = _ENV_RE.sub(_protect_env, s)

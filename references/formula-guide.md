@@ -28,9 +28,9 @@ docx (zip)
 
 Recognising a span as a formula is one decision; deciding what to emit for it is
 another. `_om_or_scripts()` in `docx_mathify.py` makes the second decision in a
-fixed order, and each tier has its own test:
+fixed order, and each tier has its own criterion:
 
-| Tier | Test | Output | Example |
+| Tier | Criterion | Output | Example |
 |---|---|---|---|
 | 1. Structural | `structural_reason()` finds a command in `_STRUCTURAL_CMDS` — 43 entries covering fractions, radicals, integrals, big operators, limits, accents, delimiters, environments, and equation tags | OMML via `latex_to_omml_lxml()` | `x^2/16+y^2/9=1`, `v=s/t` |
 | 2. Plain script | no structural command, and the span contains at least one `^` or `_` | ordinary `<w:r>` runs carrying `w:rPr/w:vertAlign` | `a=9.8m/s2`, `10^-7` |
@@ -39,7 +39,7 @@ fixed order, and each tier has its own test:
 The order matters and is not interchangeable. Tier 3 requires the *absence* of
 `^`/`_`; tier 2 requires their *presence*. They are mutually exclusive by
 construction, and `no_layout_reason()` is a pure function so the switch is
-applied only at the call site, never inside the test.
+applied only at the call site, never inside the predicate.
 
 ### Why tier 2 exists at all
 
@@ -50,13 +50,13 @@ formula-engine layout, `Font.Superscript` reports `0`, and pressing the shortcut
 on it stacks a second superscript on already-shrunken type. Tier 2 emits the run
 form so the shortcut behaves the way a Word user expects.
 
-### Why tier 3 costs the italic, and why that is settled
+### Why tier 3 drops the italic
 
-Tier 2 and tier 3 both lose the math italic that OMML would have supplied. For a
-span that genuinely needs scripts, that is the price of getting real scripts. For
-tier 3 the accounting was revisited and the cost accepted on 2026-11-07: where
-nothing needs two-dimensional layout, a thing expressible as text should not
-become an equation object.
+Tier 2 and tier 3 both lose the math italic that OMML would supply. For a
+span that genuinely needs scripts, that is the price of getting real scripts.
+For tier 3 the trade-off is accepted: where nothing needs two-dimensional
+layout, something expressible as text stays text instead of becoming an
+equation object.
 
 The reasoning is about the object, not the glyph. An equation object in a body
 paragraph means opening the formula editor to change one character, losing shape
@@ -101,10 +101,10 @@ Also refused, all conservatively — the span keeps its equation object:
 | `y=2x`, `n=2t` | unit whitelist | see above |
 | `s=10m/`, `s=10/x` | unit whitelist | incomplete or non-unit factor |
 
-Two current limits, recorded as behaviour rather than as guarantees: `T=25℃`
-stays an equation because `℃` is not in `UNITS`, and a Greek quantity symbol such
-as `η=80%` stays an equation because the left-hand side must be a single ASCII
-letter. Both err toward keeping the equation object, so neither can mangle text.
+Two behaviour limits worth knowing: `T=25℃` stays an equation because `℃` is
+not in `UNITS`, and a Greek quantity symbol such as `η=80%` stays an equation
+because the left-hand side must be a single ASCII letter. Both err toward
+keeping the equation object.
 
 ### The two switches
 
@@ -115,11 +115,10 @@ Both are module-level constants in `docx_mathify.py`:
 | `MIXED_SUPERSCRIPT` | `True` | every span goes to OMML — the master switch |
 | `NO_LAYOUT_NEEDED` | `True` | only tier 3 stops; tier 2 still applies |
 
-`NO_LAYOUT_NEEDED` is contained by `MIXED_SUPERSCRIPT`. Turning the master switch
-off stops both tiers, which is what makes "`MIXED_SUPERSCRIPT = False` restores
-the old behaviour" a true statement rather than a nearly-true one. The report
-recomputes the tier-3 reason only when both switches are on, so a report cannot
-claim a downgrade that the document did not get.
+`NO_LAYOUT_NEEDED` is contained by `MIXED_SUPERSCRIPT`: turning the master switch
+off stops both tiers. The report recomputes the tier-3 reason only when both
+switches are on, so a report cannot claim a downgrade that the document did not
+get.
 
 ## Why the conversion goes through Microsoft's stylesheet
 
@@ -237,21 +236,12 @@ there is no `id()` index to look up (grep `def fix_math_run` in
 the `m:r` element itself — see
 [font-scheme](font-scheme.md#和公式链的交界) for why that breaks `m:r` child order.
 
-The count is the cheap way to check a document after conversion. On the smoke
-fixture, which is the regression baseline this chain is measured against:
-
-```
-_smoke/in.docx          → 4 formulas / 0 failures / TNR=80 / limUpp=0
-```
-
-`out_tnr.docx` is that baseline's recorded output. `TNR=80` is the number of
-`w:rFonts` attributes set to Times New Roman — 20 `<m:r>` runs times four
-attributes each — and it is the number that regresses first if injection ever
-stops reaching a nesting level. `limUpp=0` says no phasor dot survived in its
-wrong form. The count moves with the content: a document with a phasor that the
-patch rewrites legitimately loses runs, because the three runs of an `m:limUpp`
-collapse into one `m:acc`. Compare run counts between documents only after
-accounting for that.
+The count is a cheap way to check a document after conversion: count the
+`w:rFonts` attributes set to Times New Roman and check that no phasor dot
+survives in its wrong `m:limUpp` form. The font count moves with the content —
+a document with a phasor that the repair rewrites legitimately loses runs,
+because the three runs of an `m:limUpp` collapse into one `m:acc`. Compare run
+counts between documents only after accounting for that change.
 
 ## What the span detector refuses to convert
 
@@ -351,14 +341,13 @@ way.
 | `$$\sigma=\frac{F}{A}$$ (3-1)` | `$$$$ (3-1)` | 1 |
 | `σ = F/A` (bare linear form, no markers) | (a zero-width space only) | 1 |
 
-The mechanism, measured end to end (`docx_create` → `docx_mathify` → read back
-`w:t`): **the detector finds the LaTeX on its own and removes it from the text
-runs; every `$` the author typed stays behind.** In row 2 the span
-`\sigma=\frac{F}{A}` is lifted out and converted, leaving the two dollars from
-each side adjacent — four characters that now read as `$$$$`. In row 1 the same
-thing happens twice, so you get `$$` in two places. Nothing in the chain ever
-looked for a closing dollar; the doubled form is not rejected, it is simply not
-*seen*, and the residue is what remains after the formula leaves.
+The mechanism works end to end: **the detector finds the LaTeX on its own and
+removes it from the text runs; every `$` the author typed stays behind.** In row
+2 the span `\sigma=\frac{F}{A}` is lifted out and converted, leaving two dollars
+on each side adjacent — four characters that now read as `$$$$`. In row 1 the
+same thing happens twice, so the result is `$$` in two places. Nothing in the
+chain looks for a closing dollar; the doubled form is not rejected, it is simply
+not *seen*, and the residue is what remains after the formula leaves.
 
 That matters for where the fix belongs. The `$...$` loop shown above is a recipe
 for your own caller — it is not something the shipped CLIs run. `docx_mathify`
@@ -398,12 +387,12 @@ Two correct ways to get a centred display equation instead:
 
 Note what does *not* work: dropping the markers and letting the detector see the
 span gives you an **inline** equation, not a display one. `docx_mathify` emits
-`m:oMath` on every path and never an `m:oMathPara` — measured on a paragraph
-holding nothing but `\sigma=\frac{F}{A}`, the result is `oMath=1, oMathPara=0`.
-The markers exist to rescue spans the detector *declines*; they are not, and never
-were, a display-layout request.
+`m:oMath` on every path and never an `m:oMathPara`; a paragraph holding only
+`\sigma=\frac{F}{A}` produces one inline equation object and no display container.
+The markers exist to rescue spans the detector *declines*; they are not a
+display-layout request.
 
-A currency sign in prose needs neither form. Measured on `docx_mathify` output:
+A currency sign in prose needs neither form. On `docx_mathify` output,
 `单价 $5 一件` comes back untouched (`oMath=0`) — a lone `$` that does not enclose
 something the detector reads as a formula is just a character. What you should
 *not* do is escape it: `单价 \$5 一件` comes back with the backslash still on the
@@ -429,21 +418,9 @@ deliberately narrow — a single-letter base and a single dot on top. A genuine
 `\lim` has a multi-character body and is passed through untouched, so the same
 tree can hold both a phasor and a limit.
 
-Measured on three inputs, counting `m:acc` and `m:limUpp` occurrences in the
-serialised OMML:
-
-```
-'\dot{I}'                    fixed 1   acc=2  limUpp=0
-'\dot{U}_{AB}'               fixed 1   acc=2  limUpp=0
-'\dot{I}_{L}+\dot{I}_{C}'    fixed 2   acc=4  limUpp=0
-```
-
-`acc=2` for a single dot is not a double application: `m:acc` contributes an
-opening tag and a closing one, and the counter matches both.
-
 `latex_to_omml_lxml()` does **not** fix this, on purpose. It is a pure converter —
-LaTeX in, OMML out, no post-processing — and `\dot{I}` through it still measures
-`acc=0 limUpp=1`. The repair is applied by the layer above: in `docx_mathify.py`
+LaTeX in, OMML out, no post-processing — and a phasor dot through it retains the
+`m:limUpp` form. The repair is applied by the layer above: in `docx_mathify.py`
 every conversion goes through `_omml_with_phasor()`, which is the single exit for
 the whole module, and in `insert_formula.py` the fix runs immediately after the
 conversion inside `_omml_stdlib()`.
@@ -465,9 +442,8 @@ OMML is returned, so a broken accent never drags the whole document down into
 `stats["failed"]`. `insert_formula.py` mirrors this with the module-level
 `_LAST_PHASOR_FIXES` / `_LAST_PHASOR_ERROR` pair and prints the failure to stderr.
 
-That makes the count a supported output you can read — the summary line and the
-report are the contract, so a regression in the repair shows up as a number that
-stops moving. Diagnostics go to stderr and never mix into stdout.
+The count is a supported output you can read: the summary line and the report
+expose it, and diagnostics go to stderr and never mix into stdout.
 
 If you are a **hand-written caller** — your own script doing
 `from math_omml import latex_to_omml_lxml` and appending the result yourself —
@@ -481,13 +457,12 @@ fix_phasor_dots(el)
 assert '<m:limUpp' not in etree.tostring(el, encoding="unicode")
 ```
 
-One more line from the same measurement run is worth explaining so it does not
-look like a defect. `\dot{I}_{L}+\dot{I}_{C}` written alone, with no relation
-sign anywhere in the span, is not converted at all — no OMML, nothing to fix.
-That is the span detector behaving as designed: `find_math_spans()` requires a
-relation character or one of the strong symbols, and `+` is an operator, not a
-relation, so it is not in `OP_CHARS`. Add `= \dot{I}` and the whole thing becomes
-one span with two accents.
+A lone `\dot{I}_{L}+\dot{I}_{C}` with no relation sign anywhere in the span is
+not converted at all, so there is no OMML and nothing to fix. That is the span
+detector behaving as designed: `find_math_spans()` requires a relation
+character or one of the strong symbols, and `+` is an operator, not a relation,
+so it is not in `OP_CHARS`. Add `= \dot{I}` and the whole thing becomes one
+span with two accents.
 
 ## Merged scripts
 
@@ -504,16 +479,16 @@ it genuinely is one script (`U^{2}`, `10^{-6}`).
 
 Word sets letters in a math zone *italic*, because a single letter is a variable.
 Digits, operators, and function names are not variables and must stand upright.
-`latex2mathml` supplies `m:sty val="p"` in a few places (`\sin`, `\log`,
+`latex2mathml` supplies `m:sty val="p"` only in a few places (`\sin`, `\log`,
 `\mathrm{...}`) and Microsoft's stylesheet does not add any more, so
-`\max\{x,y\}` used to arrive as one run holding the literal text `max{x,y}`,
-italic in Word.
-
-Since this round the converter repairs it in `split_runs_for_upright()`
-(`split_runs_for_upright` at `scripts/math_omml.py:237`, called from `latex_to_omml_lxml` at
-`scripts/math_omml.py:1532` (`split_runs_for_upright(out, stats)`); per-run classification lives in `classify_run_text`, `:179`): it classifies each run's characters and rebuilds the
-run as segments, giving every digit run, operator, and whitelisted function name
-its own `m:rPr/m:sty val="p"`.
+`\max\{x,y\}` would otherwise arrive as one run holding the literal text
+`max{x,y}`, italic in Word. The converter handles this in
+`split_runs_for_upright()` (`scripts/math_omml.py:237`, called from
+`latex_to_omml_lxml` at `scripts/math_omml.py:1532`
+(`split_runs_for_upright(out, stats)`); per-run classification lives in
+`classify_run_text`, `:179`): it classifies each run's characters and rebuilds
+the run as segments, giving every digit run, operator, and whitelisted function
+name its own `m:rPr/m:sty val="p"`.
 
 **Splitting is the mechanism, not an optimisation.** `m:sty` is a *run-level*
 property, and one run routinely holds both kinds of character at once:
@@ -524,53 +499,61 @@ run by character class first, so every segment carries its own answer. If you
 write your own post-processing pass, it has to split `m:r` elements — a loop that
 only adds an attribute to existing runs cannot express this.
 
-### `\mathrm{max}` is still the recommendation, but no longer the only correct form
+### `\mathrm{max}` and `\max` both produce upright output
 
-Measured on this repository, before and after the pass landed:
+`\max\{x,y\}` and `\mathrm{max}\{x,y\}` both produce upright `max` and upright
+group punctuation, with the variables italic:
 
-| Input | Runs produced (before) | Runs produced (now) |
-|---|---|---|
-| `\max\{x,y\}` | one run, text `max{x,y}`, no style | `max`(p) · `{`(p) · `x`(–) · `,`(p) · `y`(–) · `}`(p) |
-| `\mathrm{max}\{x,y\}` | `max`(p) + `{x,y}` | `max`(p) · `{`(p) · `x`(–) · `,`(p) · `y`(–) · `}`(p) |
-| `\text{max}\{x,y\}` | `max`(`m:nor`) + `{x,y}` | `max`(`m:nor`) · `{`(p) · `x`(–) · `,`(p) · `y`(–) · `}`(p) |
+| Input | Result |
+|---|---|
+| `\max\{x,y\}` | `max`(p) · `{`(p) · `x`(–) · `,`(p) · `y`(–) · `}`(p) |
+| `\mathrm{max}\{x,y\}` | `max`(p) · `{`(p) · `x`(–) · `,`(p) · `y`(–) · `}`(p) |
+| `\text{max}\{x,y\}` | `max`(`m:nor`) · `{`(p) · `x`(–) · `,`(p) · `y`(–) · `}`(p) |
 
-The first two rows are now **segment-for-segment identical**, and Word renders them
-identically: exported through `pdf_export.ps1` and compared pixel by pixel, the two
-`max` regions differ in **0 pixels**. So `\mathrm{max}` stays the written
-convention because it says what it means to every other renderer and to a human
-reading the `.tex`, but `\max\{x,y\}` is no longer wrong.
+`\mathrm{max}` remains the written convention because it states the operator's
+intent to every renderer and to a human reading the `.tex`, but `\max\{x,y\}`
+is also correct and Word renders its `max` upright.
 
-Before the pass they did *not* agree, and the size of the disagreement is a
-property of the rasteriser rather than of the document — quote it with the DPI or
-not at all:
+Avoid `\text{}` for this purpose: it forces `m:nor`, the body-text style, so
+the glyph is upright because of the text style rather than because it is an
+operator. The rest of the group inherits body-text spacing with it.
 
-| Rasterisation DPI | 72 | 96 | 150 | 200 | 300 |
-|---|---|---|---|---|---|
-| differing pixels, old vs new | 371 | 556 | 1195 | 1957 | 3896 |
-
-(sample: one `latex` block reading `\max\{x,y\}\le z`, against the same block
-with `\mathrm{max}`; `pdf_export.ps1` → PDF, `fitz` rasterises at the stated DPI,
-`ImageChops.difference`, non-zero pixel count on a 1275x1650 page.)
-
-The third row is worth avoiding for a different reason: `\text{}` forces
-`m:nor`, the body-text style, so the glyph is upright by accident rather than
-because it is an operator — and everything else in the group inherits text
-spacing with it.
-
-Two scope limits, both deliberate:
+Two scope limits:
 
 - the whitelist (`UPRIGHT_FUNCS`, `scripts/math_omml.py:157`) holds 34 names and
   **excludes `E`**: in engineering and physics `E` is nearly always EMF or energy,
   an italic variable, so uprighting it wholesale would damage far more formulas
   than the rare expectation operator `E[·]` would gain;
-- a run that already carries `m:nor` or a non-empty `m:sty` is skipped whole, so
-  `\sin`, `\mathrm{Var}` and `\text{...}` keep whatever the upstream decided.
+### Upright operators from linear input
+
+The upright pass above works on converted runs; linear input gets an earlier
+recognition step in `linear_to_latex`. When a supported unescaped function name
+sits at a clear boundary, it is written as the corresponding LaTeX command:
+`sinθ` → `\sin\theta`, `coshθ` → `\cosh\theta`, and `arcsin(x)` →
+`\arcsin(x)`. Longer names are tried first, so `sinh`, `cosh`, `tanh` and the
+supported inverse functions (`arcsin`, `arccos`, `arctan`) are not clipped to
+`sin`, `cos` or `tan`. They reach OMML as upright function operators.
+
+A bounded implicit-product shorthand handles one uppercase factor, optionally
+followed by `s`, directly before the function: `Fcosθ` → `F\cos\theta`,
+`Fscosθ` → `Fs\cos\theta`, and `Fscoshθ` → `Fs\cosh\theta`. The factors stay
+italic variables and only the operator is upright; writing `Fs\cosθ` directly
+gives the same operator. Existing commands such as `\cosθ` and protected forms
+such as `Fs\mathrm{cos}θ` or `Fs\text{cos}θ` are not rewritten again.
+
+The shorthand is intentionally narrow. Lowercase strings such as `mgsinθ` and
+`mvcosθ`, ordinary identifiers containing function-like letters (`basinθ`,
+`Basinθ`, `xcosθ`, `xcos(x)`, `Fscost`), and other mixed forms such as
+`Fscosineθ` are left alone. Within this shorthand an ASCII letter directly after
+the name is not an argument boundary, so `Fscosx` stays as written. Make the
+boundary explicit with a backslash, a space, or a multiplication sign:
+`Fs\cosθ`, `Fs cosθ`, `Fs*cosθ`, or `Fs·cosθ`.
 
 ## `\begin{cases}` and matrices are the same object in OMML
 
 `cases`, `pmatrix`, `bmatrix`, `vmatrix`, `matrix` and `array{ll}` all convert to
 the *same* OMML shape: an `m:m` whose `mPr` carries `baseJc=center` and
-`plcHide=on`, with `mcs/mc/mcPr/{count, mcJc=center}`. Measured across all six
+`plcHide=on`, with `mcs/mc/mcPr/{count, mcJc=center}`. Across all six
 environments the `mPr` is identical. Nothing in the OMML says which one it was.
 
 The distinction survives in exactly two places, and both are upstream of the
@@ -591,17 +574,48 @@ well. Because the mapping is positional, the count has to agree first: only tabl
 with **two or more columns** produce an `m:m`, and they map 1:1 in document order.
 When the counts disagree the function changes **nothing** and records the reason in
 `stats["cases_align_skipped"]` — a guessed off-by-one would move the left alignment
-onto a matrix, and no test would catch it.
-
-Measured, after the pass: `cases` → `mcJc=left`; `pmatrix`, `bmatrix`, `vmatrix`,
-`matrix` → still `center`; `array{ll}` → `left`; `cases` nested inside a
-`pmatrix` → the inner one goes `left`, the outer stays `center`.
+onto a matrix. The resulting alignment is: `cases` → `mcJc=left`; `pmatrix`,
+`bmatrix`, `vmatrix`, `matrix` → `center`; `array{ll}` → `left`; `cases` nested
+inside a `pmatrix` → the inner one goes `left`, the outer stays `center`.
 
 One boundary worth writing down, because it breaks the simple mental model: the
 mapping is **not** strictly 1:1 with MathML `mtable` elements. A `pmatrix` wrapping
 a `cases` produced two `mtable`s in MathML but only one `m:m` in OMML — the outer
 matrix was folded into `m:d` + `m:eqArr`. Compare counts of "tables with two or
 more columns", not of all tables.
+
+### Semicolon matrix shorthand and bare functions
+
+`linear_to_latex` accepts a handwritten matrix shorthand: square brackets form a
+`bmatrix`, round parentheses form a `pmatrix`, commas separate columns, and
+semicolons separate rows. For example, `C=[a_{1},b_{1};a_{2},b_{2}]` →
+`C=\begin{bmatrix}a_{1} & b_{1} \\ a_{2} & b_{2}\end{bmatrix}`.
+The shorthand becomes a native Office Math matrix through the usual conversion.
+It needs at least two rows, the same non-empty column count in every row, and
+balanced outer delimiters. The added script support is deliberately narrow: it
+covers a single simple braced script directly attached to an ASCII letter or
+digit base, with an ASCII alphanumeric body (`a_{1}`, `x^{2}`, `b_{0}`).
+Different bases may each carry one group, so `[a_{1}b^{2},c;d,e]`,
+`[a_{n},b_{0};c_{1},d]`, and `[x^{2},0;0,y^{2}]` become matrices. Existing
+unbraced forms such as `[a_1^2,b;c,d]`, `[a^2_1,b;c,d]`, and
+`[x^2,0;0,y^2]` keep working.
+
+Braced entries are strict. Once complete simple groups are removed, any
+remaining `_` or `^` makes the input fall back. Repeated groups on one base
+(`[a_{1}^2,b;c,d]`, `[x_{n}^{2},0;0,1]`), braced input mixed with a bare
+script elsewhere (`[a_{1}b_2,c;d,e]`), and non-alphanumeric or parenthesised
+bases such as `[(a+b)_{1},b;c,d]` stay on the existing textual route. Nested or
+stray braces (`[a_{{1}},b;c,d]`, `[a_{1}},b;c,d]`), commands or extra grouping
+inside a cell, empty cells, unequal rows, and unmatched or extra closing
+delimiters (`[a_{1},b;c,d]]`) also fall back rather than producing a broken
+matrix environment.
+
+Bare-function recognition inside matrix markup is limited to this linear
+semicolon shorthand and the contents of `bmatrix` / `pmatrix`. In those forms
+`R=[cosθ,-sinθ;sinθ,cosθ]` becomes a matrix with upright `cos` and `sin`. This
+is not a general raw-LaTeX rewrite for every matrix environment; outside those
+supported forms, write the function command explicitly (`\cos`, `\sin`, and so
+on).
 
 ## A unary sign at the head of a delimiter group
 
@@ -620,132 +634,49 @@ operator behind it, gets an empty first slot.**
 
 Word renders that empty `m:e` as an empty box **inside** the brackets. Everything
 else about the equation is correct — the fences stretch, the fraction is a real
-fraction, the text layer survives — and that is exactly why it ships. Through
-`pdf_export.ps1` the box is in the PDF as well: it is OMML content, not a
-Word-only artefact.
+fraction, the text layer survives. Through `pdf_export.ps1` the box appears in
+the PDF as well: it is OMML content, not a Word-only artefact.
 
-### Why every existing check stayed green
+### Why success output does not prove clean slots
 
 | Layer | What it reports | Why that is not enough |
 |---|---|---|
 | the conversion call | returns an element | an empty `m:e` is schema-legal OMML |
 | `docx_mathify` summary | `失败 0`, exit `0` | nothing failed; the formula *converted* |
-| `assert_legal()` before this round | passes | it checked `m:oMath` nesting and `m:rad` only |
-| `docx_validate` before this round | `{"ok": true, "issues": []}` | it carried no OMML check at all |
+| `assert_legal()` | checks structure | an empty slot can pass structural checks other than its own |
+| `docx_validate` | checks the saved package | a warning about residue is not the same as a failed conversion |
 | `docx_preview` / LibreOffice | a rendered page | an empty slot is nearly invisible at preview DPI |
 
 The only reliable witness is the OMML itself: count `m:d` elements that own an
 empty `m:e`. See [Checking a document for empty slots](#checking-a-document-for-empty-slots).
 
-### The trigger, measured
+### Which inputs trigger the stylesheet rule
 
-Run through the 1.3.0 pipeline (`latex_to_omml_safe`, then count `m:d`, empty
-`m:e` children and any `m:sepChr` value in the serialised OMML):
+`latex2mathml` emits MathML that `MML2OMML.XSL` turns into `m:d`. The stylesheet
+reads operators as slot separators. A leading unary sign in a group with no
+later operator to act as separator leaves an empty first `m:e`. The rule is
+about the operator, not the fence character: `\left(-\frac{y}{x}\right)`,
+`\left(-x\right)`, `\left(+\frac{a}{b}\right)`, `\left(\mp x\right)`,
+`\left[-x\right]`, `\left\{-x\right\}` and `\left\| -x \right\|` are shapes that
+produce the empty slot. A genuinely empty `\left(\right)` is also structurally
+empty and is rejected by `assert_legal()`.
 
-| LaTeX | `m:d` | empty `m:e` | `sepChr` |
-|---|---|---|---|
-| `\left(x\right)` | 1 | 0 | `''` |
-| `\left(x+y\right)` | 1 | 0 | `'+'` |
-| `\left(\frac{a}{b}\right)` | 1 | 0 | `''` |
-| `\left(-x\right)` | 1 | **1** | `'−'` |
-| `\left(-x y\right)` | 1 | **1** | `'−'` |
-| `\left(-1\right)` | 1 | **1** | `'−'` |
-| `\left(-\frac{y}{x}\right)` | 1 | **1** | `'−'` |
-| `\left(+\frac{a}{b}\right)` | 1 | **1** | `'+'` |
-| `\left(\mp x\right)` | 1 | **1** | `'∓'` |
-| `\left[-x\right]` | 1 | **1** | `'−'` |
-| `\left\{-x\right\}` | 1 | **1** | `'−'` |
-| `\left(\right)` | 1 | **1** | `''` |
-| `\left(-x+y\right)` | 1 | 0 | `'+'` |
-| `\left(-1+2\right)` | 1 | 0 | `''` |
-| `\left(-\infty\right)` | 1 | 0 | `''` |
-| `\left(\pm x\right)` | 1 | 0 | `''` |
-| `\left[-(a+b)\right]` | 1 | 0 | `''` |
-| `\left(\frac{-y}{x}\right)` | 1 | 0 | `''` |
-| `\left.\frac{a}{b}` + right-dot | 0 | 0 | — |
-| `\left\langle -x\right\rangle` | 0 | 0 | — |
+If a `+`, `,` or binary operator follows the signed term, that operator becomes
+the separator instead and the first slot is non-empty. For example,
+`\left(-x+y\right)`, `\left(-\frac{1}{2}\right)` and `(-x,\ y)` do not have an
+empty slot; the conversion pass still regroups them into two slots separated by
+the real operator. A leading sign alone is not enough: the group must lack a
+later separator.
 
-Two rows carry the corrections that matter more than the table itself.
+### Where the empty slot comes from
 
-**It is not a round-bracket problem.** Change the fence and nothing changes:
-square brackets and braces break the same way, because the stylesheet keys on the
-*operator*, not on the fence character. A report that clears `[…]` and `|…|` of
-blame is wrong on that point.
+The cause is in Microsoft's stylesheet. Feed MathML produced by `latex2mathml`
+straight into `MML2OMML.XSL` with no skill code in the path, and a leading sign
+becomes `m:sepChr` while the first `m:e` is empty. The stylesheet ships with
+Office and is not modified here. The handling belongs upstream on the MathML tree,
+before the transform.
 
-**It is not a `\left`/`\right` problem either.** The `fence="true"` attribute
-`\left…\right` puts on its `<mo>` is never read by the stylesheet; a bare
-`(-\frac{y}{x})` becomes the same `m:d` with the same empty slot. So there is no
-bracket style to switch to: "just write ordinary parentheses" was never an escape —
-both spellings take this path, and both are cleared by the one MathML pass described
-below. What the bare forms do document is the reach of the stylesheet rule:
-
-| LaTeX | `m:d` | empty `m:e` | `sepChr` |
-|---|---|---|---|
-| `(-\frac{y}{x})` | 1 | **1** | `'−'` |
-| `(-x)` | 1 | **1** | `'−'` |
-| `(-1)` | 1 | **1** | `'−'` |
-| `(-x y)` | 1 | **1** | `'−'` |
-| `(-\sin x)` | 1 | **1** | `'−'` |
-| `(-\sqrt{2})` | 1 | **1** | `'−'` |
-| `(-a^{2})` | 1 | **1** | `'−'` |
-| `[-x]` | 1 | **1** | `'−'` |
-| `\{-x\}` | 1 | **1** | `'−'` |
-| `(-\frac{a}{b}+1)` | 1 | 0 | `'+'` |
-| `(-x,\ y)` | 1 | 0 | `','` |
-| `(-x)(-y)` | 1 | 0 | `''` |
-| `(-x)-(-y)` | 1 | 0 | `''` |
-
-Absolute-value groups belong to the same family. A pipe character splits a
-Markdown cell, so the pipe rows below are escaped the way the rest of this guide
-does it (`\|`), and two rows use the `\vert` / `\Vert` aliases to show they
-behave identically. Every one of the double-bar spellings measured
-`['', 'x']` with `sepChr='−'` before the pass and `['−x']` with an empty
-`sepChr` after it — the alias changes nothing.
-
-| LaTeX | `m:d` | empty `m:e` | `sepChr` |
-|---|---|---|---|
-| `\left\| -x \right\|` | 1 | **1** | `'−'` |
-| `\|-x\|` (no `\left`/`\right`) | 1 | **1** | `'−'` |
-| `\left\vert -x \right\vert` | 1 | **1** | `'−'` |
-| `\left\Vert -x\right\Vert` | 1 | **1** | `'−'` |
-| `\vert -x \vert` (no `\left`/`\right`) | 0 | 0 | — |
-
-The condition is narrower than "a leading sign", and the reason is mechanical:
-the stylesheet takes the *first operator it meets* as the slot separator. Put a
-`+` or a `,` behind the sign and **that** becomes the separator, leaving the minus
-where it belongs, inside the first slot. Every `sepChr` cell above is a **post-pass**
-reading, which matters for the clean rows: `\left(-x+y\right)`,
-`(-\frac{a}{b}+1)` and `(-x,\ y)` had no empty slot before the pass either, but
-each was a *single* slot holding the whole body with an empty `sepChr`; the pass
-turns them into two slots separated by the group's real operator. Rendering is
-unaffected — an empty separator is not a rendering feature. Adjacent groups cancel
-out for the same reason: in `(-x)(-y)` the second group's opener is not an
-operator, so the whole body lands in one slot (measured: `sepChr=''` before and
-after, zero empty slots).
-
-### The cause is in `MML2OMML.XSL`, not in this skill
-
-This is the part worth internalising, because it decides where a fix belongs.
-Feed the MathML that `latex2mathml` produces straight into the stylesheet — no
-skill code anywhere in the path — and the broken `m:d` comes out unchanged:
-
-```python
-from lxml import etree
-import latex2mathml.converter as lconv
-from math_omml import xslt            # cached (transform, path) pair
-
-mml = etree.fromstring(lconv.convert(r'\left(-\frac{y}{x}\right)').encode('utf-8'))
-out = xslt()[0](mml).getroot()
-s = etree.tostring(out, encoding='unicode')
-print(s.count('<m:e/>'), 'empty slot(s)')     # 1 empty slot(s)
-print('sepChr' in s)                           # True, m:val is U+2212
-```
-
-If that snippet reproduces the empty slot, no Python in this repository is
-responsible, and no post-processing *after* the transform can claim the bug was
-never there. The stylesheet ships with Office; it is not patched here.
-
-### The fix: wrap the sign and its operand in the MathML tree
+### How the converter handles a leading sign
 
 `wrap_leading_unary_in_delim()` (`scripts/math_omml.py`, called from
 `latex_to_omml_lxml()` before the transform) walks the MathML tree. For a group
@@ -758,52 +689,19 @@ after:   ( [− frac(y,x)] )      two items; the sign is inside a group
 ```
 
 The stylesheet now sees one item where it saw two, emits no separator, and a
-group that was broken becomes a single non-empty `m:e`. Because the pass runs upstream,
-nothing downstream rebuilds runs, re-copies a `w:rPr`, or re-runs the upright
-split: `split_runs_for_upright` and `align_cases_left` receive the OMML they always
-received. The count accumulates in `stats["delim_wraps"]`, next to
-`upright_split` and `cases_aligned`.
+group with a leading sign becomes a single non-empty `m:e`. Because the pass
+runs upstream, nothing downstream rebuilds runs, re-copies a `w:rPr`, or
+re-runs the upright split: `split_runs_for_upright` and `align_cases_left`
+receive the OMML unchanged. The count accumulates in `stats["delim_wraps"]`,
+next to `upright_split` and `cases_aligned`.
 
-Measured, byte-for-byte on the serialised OMML:
-
-| LaTeX | before | after |
-|---|---|---|
-| `\left(-x\right)` | 1 empty slot | **0** |
-| `\left(-\frac{y}{x}\right)` | 1 | **0** |
-| `\left(+\frac{a}{b}\right)` | 1 | **0** |
-| `\left(-1\right)^{n}` | 1 | **0** |
-| `\left[-x\right]` | 1 | **0** |
-| `\left\| -x \right\|` | 1 | **0** |
-| `\left\{-\frac{y}{x}\right\}` | 1 | **0** |
-| `\left(-\frac{1}{2}\right)\left(+\frac{a}{b}\right)` | 2 | **0** |
-| `(-\frac{y}{x})` | 1 | **0** |
-| `\left(a+b\right)` | 0, `sep='+'` | 0, `sep='+'` unchanged |
-| `\left(a,\ b\right)` | 0, `sep=','` | 0, `sep=','` unchanged |
-| `\left(-x+y\right)` | 0 empty, **1 slot** holding `−x+y`, `sep=''` | 0, **2 slots** `['−x','y']`, `sep='+'` |
-| `(-\frac{a}{b}+1)` | 0 empty, 1 slot, `sep=''` | 0, 2 slots `['−a/b','1']`, `sep='+'` |
-| `(-x,\ y)` | 0 empty, 1 slot, `sep=''` | 0, 2 slots `['−x',' y']`, `sep=','` |
-| `\left(\right)` | 1 | **1** — nothing inside to group, and `assert_legal` now rejects it |
-
-Two things to read off that table carefully.
-
-**A clean row is not necessarily an untouched row.** The three `sep` rows were
-never broken — zero empty slots — but the pass still rewraps them, because their
-first item *is* a unary sign. What moves is structure only: one slot holding the
-whole body with an empty `sepChr` becomes two slots separated by the group's real
-operator. Word draws `(−x+y)`, `(−a/b+1)` and `(−x, y)` identically either way;
-an empty `sepChr` is not a rendering feature, just what the transform defaults to
-when no slot boundary exists yet. `\left(a+b\right)` and `\left(a,\ b\right)` open
-with an ordinary symbol, so the pass never sees them: byte-identical before and
-after, `sep` included.
-
-**The last row is the honest boundary.** A genuinely empty `\left(\right)` has no
-second item to pair the sign with, and no unary sign to pair either; the slot rule
-still empties it. The pass skips it and the checks below report it.
+The pass covers both `\left…\right` and ordinary bracketed groups, which reach
+the same stylesheet rule. A genuinely empty `\left(\right)` has no second item
+to pair with the sign, so the pass skips it and the checks below report it.
 
 ### Checking a document for empty slots
 
-An older copy cannot repair, but it can still be audited. Open
-`word/document.xml` and count the `m:d` elements that own an empty `m:e`:
+Open `word/document.xml` and count the `m:d` elements that own an empty `m:e`:
 
 ```python
 import zipfile
@@ -825,7 +723,7 @@ A count of `0` is the clean answer. Anything else names the group to fix. Note
 that *empty* here means structurally empty (`<m:e/>`, no children): a slot holding
 a single space is not what Word draws as a box.
 
-Two built-in readers now report the same condition:
+Two built-in readers report the same condition:
 
 - **`assert_legal()`** raises `RuntimeError` when an `m:d` holds an empty `m:e`, as
   a third structural check beside the `m:oMath`-nesting and `m:rad` cases. Every
@@ -842,37 +740,29 @@ Two built-in readers now report the same condition:
   fatal: `ok` and the exit code are unchanged, and a document with no equations
   never grows the key.
 
-### Escaping it on an older copy
+### If a document already contains empty slots
 
-On a copy that predates the pass, in order of preference:
-
-1. **Upgrade.** The pass runs inside `latex_to_omml_lxml()`, so every entry point
-   inherits it — `docx_mathify`, `insert_formula`, and `docx_create` `latex`
-   blocks alike. No spec changes.
+1. **Re-convert with the current converter.** The pass runs inside
+   `latex_to_omml_lxml()`, so every entry point inherits it — `docx_mathify`,
+   `insert_formula`, and `docx_create` `latex` blocks alike. No spec changes.
 2. **Audit what you already shipped** with the snippet above and re-convert only
    the offending paragraphs. Re-saving a document does not heal it: the empty
    `m:e` survives every edit of the surrounding prose.
-3. **Do not rewrite your way out of it, and on an upgraded copy there is nothing
-   to rewrite.** Ordinary parentheses take the same stylesheet path (`(-\frac{y}{x})`
-   measured one empty slot too), so changing bracket style changes nothing; braces or
-   a hand-wrapped sign are just as pointless, since the pass already does that
-   regrouping. A literal `\vert` pair is not a substitute for the group you wrote
-   either — `\vert -x \vert` happens to produce no `m:d` at all, so it changes
-   the rendering (no stretchy fences) rather than fixing anything. Upgrade, and both
-   `\left…\right` and bare groups come out with zero empty slots.
-
-None of these is a substitute for upgrading: they narrow the damage, they do not
-remove the rule.
-
+3. **Do not rewrite the brackets as a workaround.** Ordinary parentheses take
+   the same stylesheet path (`(-\frac{y}{x})` produces the same empty slot), so
+   changing bracket style changes nothing; braces or a hand-wrapped sign are
+   equally unnecessary because the pass already regroups the MathML. A literal
+   `\vert` pair is not a substitute for the group you wrote either: `\vert -x \vert`
+   produces no `m:d` at all, which changes the rendering (no stretchy fences)
+   rather than fixing it. With the current converter, both `\left…\right` and bare
+   groups are emitted without empty sign slots.
 
 ## How residue is recognised
 
 `latex2mathml` does not fail on a control sequence it does not know. It emits the
 name as literal text, `MML2OMML.XSL` copies that text into an `<m:t>` run, and Word
 draws the backslash inside the equation. Nothing raises, `docx_mathify` reports
-`失败 0` and exits `0`, and `docx_validate` used to have no OMML check at all.
-
-Three layers close that hole, and they do not share a criterion on purpose:
+`失败 0` and exits `0`. Three guards cover this, and they do not share a criterion on purpose:
 the two converter-side layers decide **before** shipping and may therefore be
 strict; the validate check inspects a file that may already be on someone's disk
 and may only warn.
@@ -891,39 +781,31 @@ unknown commands, and there is no way to make it: the set of commands
 construction. The residue layer inverts the trade: it covers everything, but only
 what survives into the output as a standalone token.
 
-### The three candidate criteria, measured
+### How residue differs from ordinary text
 
-The residue check needs a shape test, not a name list. Three shapes were built
-and measured against the same corpus: 25 math-mode leaks, 5 text-mode leaks, and
-3 legitimate formulas that contain Windows paths and therefore a backslash.
+The residue check needs a shape test, not a name list. Three candidate shapes differ:
 
-| Criterion | Math-mode leaks (25) | Text-mode leaks (5) | Legitimate formulas flagged (3) |
+| Criterion | Math-mode leaks | Text-mode leaks | Legitimate formulas with Windows paths |
 |---|---|---|---|
-| the whole `<m:t>` is a command | 25/25 | **0/5** | 0 |
-| a backslash anywhere in the run | 25/25 | 5/5 | **3/3** |
-| **the whitespace token is a command** | **25/25** | **5/5** | **0/3** |
-
-The two rejected rows each fail for a concrete, measured reason.
+| the whole `<m:t>` is a command | caught | missed | not flagged |
+| a backslash anywhere in the run | caught | caught | flagged |
+| **the whitespace token is a command** | **caught** | **caught** | **not flagged** |
 
 **Whole-run anchoring misses text mode.** In math mode `latex2mathml` gives an
 unsupported command its own `<m:t>`, so the run *is* the command. Inside
 `\text{}` it merges the name into one run with the surrounding words:
 `\text{a \zzz b}` becomes the single `<m:t>` `a`+NBSP+`\zzz`+NBSP+`b`. Nothing about that
-run equals a command, so a whole-run match reports zero of the five text-mode
-leaks — the exact shape a document author writes most often (`\text{...}` around
-a label).
+run equals a command, so a whole-run match misses text-mode leaks.
 
 **Substring matching flags ordinary prose.** `\text{C:\Users\me}` is a legitimate
 formula and its run contains `\Users`, which a substring search reads as a command.
-All three path formulas in the corpus were reported, i.e. the check would fire on
-correct documents.
 
 **A whitespace token covers both, because `str.split()` splits on NBSP.**
-This is the pivot the criterion rests on: `latex2mathml` separates words in text
-mode with U+00A0, not U+0020, and Python's argument-less `split()` treats every
-Unicode space character as a separator. `a`+NBSP+`\zzz`+NBSP+`b` therefore yields
-`['a', '\zzz', 'b']` and the command stands alone, while `C:\Users\me` yields one
-token that starts with `C:` and never matches.
+`latex2mathml` separates words in text mode with U+00A0, not U+0020, and
+Python's argument-less `split()` treats every Unicode space character as a
+separator. `a`+NBSP+`\zzz`+NBSP+`b` therefore yields `['a', '\zzz', 'b']` and the
+command stands alone, while `C:\Users\me` yields one token that starts with
+`C:` and never matches.
 
 The same shape test is used in `docx_validate.py` (`LATEX_RESIDUE_RE` — defined in
 `docx_utils`, imported at `scripts/docx_validate.py:201`; applied at `:1341-1349` for `omml_latex_residue`) and in `math_omml.find_latex_residue`
@@ -989,17 +871,17 @@ them. The right-hand column is the replacement that ships in the error message.
 | Command | Write instead |
 |---|---|
 | `\rule` | a paragraph or table border; `\frac` for a fraction, `\overline{…}` for an overline |
-| `\hspace` | legal simple-size forms auto-converted to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt — **Word only**: LibreOffice and WPS ignore `w:spacing`, measured in P35-D); illegal forms (mu units, `plus`/`minus` stretch, malformed widths) refused at layer 1. `\!` (negative thin space) becomes one NBSP — byte-identical to `\,`, ≈3.0pt @ TNR 12pt — and is counted in `stats["negspace_as_thin_space"]` (P35-A; P34-1/1B proved no OMML mechanism achieves real tightening) |
-| `\hskip` | legal simple-size forms auto-converted to NBSP + `w:spacing` (≤0.1pt); illegal forms (stretch/shrink components, malformed widths) refused at layer 1 (`\!` becomes one NBSP, same width as `\,` — P35-A; P34-1 confirmed real tightening is out of reach) |
-| `\kern` | legal simple-size forms auto-converted to NBSP + `w:spacing` (≤0.1pt); illegal forms (stretch/shrink components, malformed widths) refused at layer 1 (`\!` becomes one NBSP, same width as `\,` — P35-A; P34-1 confirmed real tightening is out of reach) |
-| `\mspace` | the MathML spelling (`\mspace{1mu}`) this chain does not know; `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space (`\!` becomes one NBSP, same width as `\,` — P35-A; P34-1 confirmed real tightening is out of reach) |
-| `\enspace` | legal simple-size form (fixed 0.5em) auto-converted to NBSP + `w:spacing` (≤0.1pt); no longer refused |
-| `\medspace` | rewritten to one NBSP before `latex2mathml`, the same product as `\:` (both 4mu — one product per width, not one per spelling; P36-A) |
-| `\thickspace` | rewritten to one NBSP, the same product as `\;` (both 5mu; P36-A) |
-| `\negthinspace` | rewritten to one NBSP, byte-identical to `\!`, counted in `stats["negspace_as_thin_space"]` (P35-A; this spelling added in P36-A) |
-| `\negmedspace` | same product as `\negthinspace` / `\!` — one NBSP, one increment; the three negative widths are not distinguished, because no OMML mechanism produces real tightening (P36-A) |
-| `\negthickspace` | same product as `\negthinspace` / `\!` — one NBSP, one increment (P36-A) |
-| `~` | the LaTeX non-breaking space, one NBSP on both chains: rewritten to a control space in math mode (a literal NBSP there is dropped by `latex2mathml`), kept literal inside `\text{}` / `\textrm{}` (a control space would print its own backslash into `mtext`); `\~{n}` is the tilde accent and is untouched (P36-A) |
+| `\hspace` | legal simple-size forms auto-converted to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt — **Word only**: LibreOffice and WPS ignore `w:spacing`); illegal forms (mu units, `plus`/`minus` stretch, malformed widths) refused at layer 1. `\!` (negative thin space) becomes one NBSP — the same width as `\,` — and is counted in `stats["negspace_as_thin_space"]` |
+| `\hskip` | legal simple-size forms auto-converted to NBSP + `w:spacing` (≤0.1pt); illegal forms (stretch/shrink components, malformed widths) refused at layer 1 (`\!` becomes one NBSP, same width as `\,`) |
+| `\kern` | legal simple-size forms auto-converted to NBSP + `w:spacing` (≤0.1pt); illegal forms (stretch/shrink components, malformed widths) refused at layer 1 (`\!` becomes one NBSP, same width as `\,`) |
+| `\mspace` | the MathML spelling (`\mspace{1mu}`) this chain does not know; use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space instead |
+| `\enspace` | legal simple-size form (fixed 0.5em) auto-converted to NBSP + `w:spacing` (≤0.1pt) |
+| `\medspace` | rewritten to one NBSP before `latex2mathml`, the same product as `\:` (both 4mu) |
+| `\thickspace` | rewritten to one NBSP, the same product as `\;` (both 5mu) |
+| `\negthinspace` | rewritten to one NBSP, the same width as `\!`, counted in `stats["negspace_as_thin_space"]` |
+| `\negmedspace` | same product as `\negthinspace` / `\!` — one NBSP, one increment; the negative widths are not distinguished because OMML has no real tightening |
+| `\negthickspace` | same product as `\negthinspace` / `\!` — one NBSP, one increment |
+| `~` | the LaTeX non-breaking space, one NBSP on both chains: rewritten to a control space in math mode (a literal NBSP there is dropped by `latex2mathml`), kept literal inside `\text{}` / `\textrm{}` (a control space would print its own backslash into `mtext`); `\~{n}` is the tilde accent and is untouched |
 
 `\hspace*{1em}` needs no row: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`.
 
@@ -1030,14 +912,13 @@ them. The right-hand column is the replacement that ships in the error message.
 ### The five context-dependent names
 
 `CONTEXT_RULES` (`scripts/math_omml.py:1137`) holds the names a blacklist cannot
-handle: each converts cleanly in one position and leaks in another, measured in
-both directions on the same build.
+handle: each converts cleanly in one position and leaks in another.
 
-| Name | Rule | Allowed (measured) | Refused (measured) |
+| Name | Rule | Allowed | Refused |
 |---|---|---|---|
 | `\limits` | `bigop_prefix` | `\sum\limits_{i=1}^{n} a_i` → no report, converts | `\sum_{i=1}^{n}\limits a_i` → reported (the character before it is `}`) |
 | `\nolimits` | `bigop_prefix` | `\sum\nolimits_{i=1}^{n} a_i` → no report | `x\nolimits` → reported, `m:t` `['x', '\nolimits']` |
-| `\middle` | `left_right` | `\left(a \middle\| b \right)` → no report | `a \middle\| b` → reported (and the raw library raised with an empty message) |
+| `\middle` | `left_right` | `\left(a \middle\| b \right)` → no report | `a \middle\| b` → reported |
 | `\def` | `macro_use` | `\def\foo{1}\foo` → `['1']` | `\def\foo{1}` alone → reported, empty formula |
 | `\newcommand` | `macro_use` | `\newcommand{\x}{1}\x` → `['1']` | `\newcommand{\x}{1}` alone → reported, empty formula |
 
@@ -1051,65 +932,24 @@ that matches writing nothing at all. Note that with no `\limits` you get `subSup
 even in display mode, which is *not* what LaTeX display style does by habit —
 write `\limits` explicitly when you want the limits stacked.
 
-### Boundaries, measured rather than assumed away
+### Known boundaries of the residue checks
 
-Six shapes came out wrong and were invisible to at least one layer. Rows 1 and 2
-are closed as of P29; the other four are still pinned by tests so they are not
-mistaken for a regression later.
+- **`\rule` and `\mspace` are always refused.** `latex2mathml` maps them to `mspace`, for which `MML2OMML.XSL` has no template; the math element can come out empty or print the argument as text. Layer 1 refuses them in any position with exit `1`, naming the command and what to write instead: a rule as a paragraph or table border, a fraction as `\frac`, an overline as `\overline`. `docx_validate`'s `omml_empty_omath` check reports an already-empty formula as a `warning` and leaves `ok` and the exit code unchanged.
+- **Explicit spaces use a pre-pass.** `\hspace` / `\hskip` / `\kern` / `\enspace` in legal simple-size forms are expanded by `expand_explicit_spaces()` to NBSP + `w:spacing` before layer 1 (target accuracy ≤0.1pt). Illegal forms (mu units, `plus`/`minus` stretch, malformed widths) still reach the refusal table. `\rule` and `\mspace` remain unconditionally refused.
+- **A backslash glued to a word can escape the residue check.** In text mode `\text{a\zzz b}` the token is `a\zzz`, not a standalone command, so layer 2 reports nothing. Punctuation or braces glued to the token (`\text{a \zzz, b}`, `\text{where \zzz{x}}`) have the same blind spot. Layer 1 still refuses every name it knows in that position; an uncatalogued command has no replacement advice to give. Substring matching would catch these but would flag every Windows path, so the check stays whitespace-token based.
+- **`\limits` has a text-mode blind spot.** A top-level `\limits` is harmless, but inside `\text{}` the spelling can leak; layer 1 catches the known name before conversion.
+- **A bare `\middle` is refused by layer 1** with a readable message rather than the raw library error.
 
-| # | Shape | Measured result | Which layer misses it |
-|---|---|---|---|
-| 1 | `\rule{1em}{2pt}` (takes two arguments) | **before P29** empty `m:t`; `a \rule{1em}{2pt} b` → `['a','b']`; **now** layer 1 refuses it and exits `1` | neither — `rule` is in `LATEX_ONLY_COMMANDS` |
-| 2 | `a \hspace{1em} b`, and the five siblings | **before P29** `['a','b']`, the space swallowed; **P29–P32-C** layer 1 refuses all six and exits `1`; **since P32-D** the legal simple-size forms of `\hspace` / `\hskip` / `\kern` / `\enspace` expand to NBSP + `w:spacing` (≤0.1pt **in Word**; LibreOffice and WPS ignore it) before layer 1, so the gap is preserved; only illegal forms still reach the refusal table; `\rule` and `\mspace` remain unconditionally refused | neither — legal forms now handled by pre-pass; illegal forms stay in `LATEX_ONLY_COMMANDS` |
-| 3 | `\text{a\zzz b}` (backslash glued to a word) | one token `a\zzz`, residue `[]` | both |
-| 4 | `\text{a \zzz, b}`, `\text{a (\zzz) b}`, `\text{where \zzz{x}}` | residue `[]` | both — punctuation and braces glue to the token |
-| 5 | `\limits` at top level vs inside `\text{}` | `x\limits` → `['x']` (eaten); `\text{a\limits}` → `['a\limits']` (leaks) | layer 2 for the second form |
-| 6 | bare `\middle` | `ExtraLeftOrMissingRightError`, `str(e) == ''`, `e.args == ()` | not a miss — an unreadable message, now replaced by layer 1 |
-
-Rows 1 and 2 are one family: `latex2mathml` maps `\rule` / `\hspace` / `\hskip` /
-`\kern` / `\mspace` / `\enspace` to `<mspace>`, `MML2OMML.XSL` carries no template for
-it, and the whole math element comes out empty — or, with the starred form
-`\hspace*{1em}`, with the argument printed into the formula as text. P29 put all
-six into layer 1's refusal table. Since P32-D, `\hspace` / `\hskip` / `\kern` /
-`\enspace` have a pre-pass (`expand_explicit_spaces`) that expands their legal
-simple-size forms to NBSP + `w:spacing` before layer 1 runs (target accuracy
-≤0.1pt); only illegal forms (mu units, `plus`/`minus` stretch, malformed widths)
-still reach the refusal table. `\rule` and `\mspace` remain unconditionally
-refused: exit `1`, the message naming the command and the replacement to write
-(a rule as a paragraph or table border, a fraction as `\frac`, an overline as
-`\overline`). They are wrong in every position, so they are name-based and need no
-context rule. For documents that already contain the shape, `docx_validate`'s
-`omml_empty_omath` check reports it as a `warning` and leaves `ok` and the exit code
-alone — the converter treats the cause, the health check reads the history.
-
-Boundary 3 is the deliberate trade. Catching a backslash glued to a word requires
-substring matching, and substring matching is exactly what flags every Windows
-path (row 2 of the criteria table). Layer 1 still refuses every name it knows in
-that position, so the hole is only for commands nobody has catalogued — and for
-those there is no replacement advice to give anyway.
-
-Boundary 4 is the same trade seen through punctuation: splitting on punctuation as
-well was tried and fixed none of the three forms (the brace form still lands as
-`\zzz{x`), while it would start splitting path content. The rule stays
-"whitespace-separated token" because that is the spelling `latex2mathml` actually
-produces in text mode.
-
-Boundary 5 is why `\limits` is on layer 1's list even though top-level use is
-harmless: the text-mode spelling is `a\limits`, which layer 2 cannot see, so the
-name has to be caught before conversion.
-
-**The `≤0.1pt` figure is a Word number, and only a Word number** (P35-D). Every width
-claim above rests on `w:spacing`, and Word is the only renderer here that reads it. On the
-same documents, LibreOffice ignores it outright — −60 and −120 twips render the identical
-3.434pt gap — and swaps the math font for LiberationSerif-Italic, so its preview cannot
-confirm or refute the tuning at all. WPS 12.1.0.29161 ignores it too: the no-spacing case
-measures 2.977pt against Word's 2.976pt, i.e. only the base NBSP width agrees and the
-adjustment is simply absent. Do not carry `≤0.1pt` onto either renderer.
+**The `≤0.1pt` figure applies to Word only.** Width claims above rest on
+`w:spacing`, and Word is the renderer that reads it. LibreOffice ignores the
+adjustment and substitutes a different math font, so its preview cannot confirm
+or refute spacing tuning. WPS ignores `w:spacing` as well. Do not carry the
+`≤0.1pt` tolerance onto either renderer.
 
 ### Which entry point the name list defends
 
 `\label`, `\eqref` and `\ref` are removed before analysis in the whole-document
-chain: `_mark_commands` (`scripts/docx_mathify.py:570`) runs ahead of `_analyze`
+chain: `_mark_commands` (`scripts/docx_mathify.py:611`) runs ahead of `_analyze`
 and turns them into numbering atoms, so they never reach `latex_to_omml_lxml`.
 On that path the guard is neither reached nor needed. The single-formula entry
 points — `insert_formula`, and a `latex` block in `docx_create` — have no such
@@ -1123,7 +963,7 @@ numbering segment or `\tag`; cross-references belong to `docx_crossref`.
 or the exit code, because "this document already shipped residue" is not "this
 run failed". It iterates `<m:t>` only (`part_root.iter` — `scripts/docx_validate.py:1341`), across document,
 headers, footers, footnotes and endnotes — a backslash in `<w:t>` is legitimate body
-text — and a clean document does not grow the key at all. Measured issue:
+text — and a clean document does not grow the key at all. Example issue:
 
 ```json
 {"severity": "warning", "code": "omml_latex_residue", "count": 2, "samples": ["\\zzz", "\\eqno"]}
@@ -1138,73 +978,53 @@ stands alone as its own word. `\text{见 \Users 目录}` yields the token `\User
 reported. It is a warning, and the alternative — substring matching — produces a
 false positive on every path that contains one.
 
-## Two defects fixed in this round
+## Linear-notation edge cases
 
-Both live in `linear_to_latex.py` and both are about source-text shapes that the
-converter used to read wrong. Neither touches `docx_mathify.py`'s tier split.
+The following rules cover source-text shapes handled in `linear_to_latex.py`.
+They do not change `docx_mathify.py`'s tier split.
 
-### Consecutive Unicode superscripts were split into separate groups
+### A numeric coefficient binds before an implicit factor
 
-`_escape_unicode` translated literal Unicode script characters one at a time, so
-each character of a multi-character exponent emitted its own script group.
-`10⁻⁷` is one exponent written as two characters, and it came out as
-`10^{-}^{7}` — an empty superscript group followed by a second superscript. That
-is not merely ugly, it is invalid LaTeX: `latex2mathml` keeps the first group and
-drops or flattens the second, so the document showed a `10` with an empty
-exponent, or a stray body-text `7` beside it. Subscripts had the identical flaw
-(`₁₂`), just unreported.
+A plain numeric coefficient written as number/number keeps the implicit factors that follow it outside the fraction: `E_k=1/2mv^2` → `E_{k}=\frac{1}{2}mv^{2}`, `x=1/2at^2` → `x=\frac{1}{2}at^{2}`, `E=3/2kT` → `E=\frac{3}{2}kT`, and `p=1/2ρv²` → `p=\frac{1}{2}\rho v^{2}`. Subscripts and exponents stay with the variables they belong to. At this linear-to-LaTeX step, numeric coefficients may also use Unicode decimal digits (for example, Arabic-Indic `١/٢` or fullwidth `１/２`), which are preserved in the generated fraction.
 
-The fix merges each maximal run of same-kind characters into one group before the
-per-character loop runs. Only same-kind characters merge, so `x²₁` still yields
-`x^{2}_{1}` in that order. Single-character runs produce byte-identical output to
-the old code, which is why no existing assertion had to change.
+When the entire product is meant to be the denominator, enclose it in parentheses: `1/(2mv^2)` → `\frac{1}{2mv^{2}}` and `1/(2πfC)` → `\frac{1}{2\pi fC}`. This matters for physical reciprocals. Without the parentheses, coefficient precedence makes `1/2πfC` read as `(1/2)·π·f·C` and `1/4πε_0` read as `(1/4)·π·ε_0`. Write `1/(2πfC)` or `1/(4πε_0)` to keep the whole product below the fraction bar.
 
-This also repaired three real classes of error found in the sample corpus:
-chemical charges (`Fe^{3}^{+}` → `Fe^{3+}`, `SO_{4}^{2}^{-}` → `SO_{4}^{2-}`),
-negative unit exponents (`L^{-}^{1}` → `L^{-1}`), and scientific notation
-(`4\times 10^{-}^{7} m` → `4\times 10^{-7} m`).
+### Consecutive Unicode superscripts form one script group
 
-### A unit after an exponent was read as a fraction
+`_escape_unicode` merges each maximal run of same-kind Unicode script
+characters into one group before the per-character loop runs. `10⁻⁷` is one
+exponent written as two characters and becomes `10^{-7}`, not two separate
+groups. Only same-kind characters merge, so `x²₁` still yields `x^{2}_{1}` in
+that order, and single-character runs keep their existing output. This covers
+chemical charges (`Fe^{3+}`, `SO_{4}^{2-}`), negative unit exponents (`L^{-1}`)
+and scientific notation (`4\times 10^{-7} m`).
 
-The dimension-span finder runs before Unicode escapes are applied, so it sees the
-source shape. For `c=3×10⁸m/s` the `⁸` was still a literal character, and it
-satisfied neither anchor the finder accepts: it is not one of the ASCII forms the
-anchor regex knew (a digit, a `^{n}` closing brace, a closing parenthesis), and
-the left-boundary check rejected it because `⁸`.isalnum() is true. With no valid
-anchor the span went to the fraction builder and produced
-`\frac{10^{8}m}{s}`.
+### A unit after an exponent stays outside the power
 
-The anchor regex now also accepts runs of literal superscript *digits*, so
-`c=3×10⁸m/s` becomes `c=3\times 10^{8}\,\text{m/s}`. The character class holds
-digits only: `⁺` and `⁻` are signs with no value to anchor on, and `ⁿ` / `ⁱ` are
-letters, so `xⁿm/s` still reads as a fraction.
+The dimension-span finder runs before Unicode escapes are applied, so it sees
+the source shape. Its anchor regex accepts runs of literal superscript
+*digits*, so `c=3×10⁸m/s` becomes `c=3\times 10^{8}\,\text{m/s}` rather than a
+fraction. The character class holds digits only: `⁺` and `⁻` are signs with no
+value to anchor on, and `ⁿ` / `ⁱ` are letters, so `xⁿm/s` still reads as a
+fraction. Braced and literal superscript spellings of the same quantity give
+the same result.
 
-The governing principle is parity, not permissiveness. The braced spelling
-`c=3×10^{8}m/s` already produced a dimension string before this change; only the
-literal spelling diverged. Both spellings now give the same result, which is the
-point — two spellings of one fact producing two different outputs was the bug.
-The same test already existed for `kg/m3` versus `kg/m³`.
-
-### A vulgar fraction is a value, and a fraction character is evidence
+### Vulgar fractions convert to stacked fractions and act as value anchors
 
 `½` is one code point that fonts draw as a small `1`, a slash and a lowered `2`.
-Left alone it survives a conversion as a raw glyph: it looks *nearly* right in
-the font it was written in and wrong in every other, so nothing reports it and
-the problem shows up at print. All nineteen Unicode fraction code points
-(U+00BC–U+00BE, U+2150–U+215E and U+2189) now translate to `\frac{n}{d}`, and
-the full table lives in `linear_to_latex.VULGAR_FRAC`.
+Left alone it survives conversion as a raw glyph: it looks nearly right in the
+font it was written in and wrong in every other. Unicode fraction code points
+(U+00BC–U+00BE, U+2150–U+215E and U+2189) translate to `\frac{n}{d}`; the full
+table lives in `linear_to_latex.VULGAR_FRAC`.
 
 A fraction character also **opens a span by itself**, on the same footing as
-`√` / `∑` / `∫` and as an explicit `_{...}` group. Two reasons it gets that
-standing rather than being made to earn it with an `=` somewhere: it is a math
-glyph the author typed on purpose, and its untouched form is the worst possible
-rendering. Before this, `x=½` converted while `½+1` stayed as text — the same
-character with two outcomes depending on whether a relation operator happened to
-be nearby. It is also exempt from the `len >= 2` floor, so a lone `½` between
-Chinese characters converts while the framing stays text.
+`√` / `∑` / `∫` and an explicit `_{...}` group. It is a math glyph the author
+typed on purpose, and its untouched form renders poorly. It is also exempt from
+the `len >= 2` floor, so a lone `½` between Chinese characters converts while
+the framing stays text.
 
-And it is a **value anchor** for the unit grammar, which is what keeps the two
-meanings apart:
+And it is a **value anchor** for the unit grammar, which keeps the two meanings
+apart:
 
 ```
 ½ m/s     → \frac{1}{2}\,\text{m/s}     measurement: half a metre per second
@@ -1213,37 +1033,33 @@ v=m/s     → v=\frac{m}{s}               a formula: m divided by s
 m/s       → \,\text{m/s}                a bare unit string
 ```
 
-The rule behind that column is an anchor check, not "both sides look like
-units" — `m/s` and `v=m/s` are identical on that test. Without the fraction
-character in the anchor regex, `½ m/s` fell through to the fraction builder and
-came out as `\frac{1}{2} \frac{m}{s}`, i.e. "half divided by metres per second",
-while `0.5 m/s` on the next line took the unit path. Two adjacent lines of one
-hand-out disagreeing is harder to spot than either being wrong.
+The rule behind that table is an anchor check, not "both sides look like
+units" — `m/s` and `v=m/s` are identical on that test. The fraction character
+in the anchor regex keeps `½ m/s` on the unit path, giving the same quantity
+and layout as `0.5 m/s`, instead of falling through to the fraction builder as
+"half divided by metres per second".
 
-### A spacing command is one token, not a backslash plus punctuation
+### A spacing command is one token
 
 `linear_to_latex` splits its input into atoms before any rewriting. `_CMD_RE`
-matches `\[A-Za-z]+`, so `\,` — two characters, no letter — never matched, and
-`_split_atoms` fell through to its "backslash is a single atom" branch. The comma
-then became an *operator* and the bare backslash an *adjacent factor*:
+matches `\[A-Za-z]+`, so a two-character spacing command such as `\,` does not
+match that name pattern. `linear_to_latex` collects all five two-character
+spacing commands (`\,` `\;` `\:` `\!` `\ `) as a single `space` token before
+operand scanning runs. If the backslash and comma were separate atoms, the comma
+would be read as an operator and the bare backslash as an adjacent factor:
 
 ```
 1/2 m/s  → 1/2\,\text{m/s} → \frac{1}{2\},\text{m/s}   ← denominator is 2\}
 ```
 
-The escaped brace closed the group early: OMML came out with numerator `1`,
-denominator `2},`, then `m/s`. Word draws a stacked fraction whose denominator
-reads `2},`. It opens fine and looks like a fraction from across the desk, so
-nobody reported it — the shape that triggers it is "a fraction followed by a
-unit string", which is most of a physics hand-out. All five two-character
-spacing commands (`\,` `\;` `\:` `\!` `\ `) are now collected as a single
-`space` token before any operand scanning runs. The letter-form names — `\qquad`,
-`\quad` and the five aliases P36-A added — never had this problem: `_CMD_RE`
-matches a whole `[A-Za-z]+` name, so each was one atom from the start.
+The escaped brace would close the group early, giving a denominator that reads
+`2},`. Collecting the command as one token prevents that misparse. The
+letter-form names `\qquad`, `\quad` and their aliases match whole `[A-Za-z]+`
+names and are already single atoms.
 
 This is separate from `keep_spacing()` below: that one is about what survives
 the trip through MathML and the XSLT, this one is about tokenising the LaTeX
-source before the fraction builder ever sees it.
+source before the fraction builder sees it.
 
 ## Escaping traps in source text
 
@@ -1280,46 +1096,23 @@ word for a defect only Word reveals.
 ### LibreOffice cannot see `m:sty` at all
 
 The upright pass above writes `m:rPr/m:sty val="p"`. LibreOffice **ignores that
-element**, so an italic `max` and an upright `max` rasterise to the *same pixels*
-through `docx_preview.py`: measured on one document, the XOR count between the two
-regions was **0** at every DPI tried, while the same pair through `pdf_export.ps1`
-differed in several hundred to several thousand pixels depending on the
-rasterisation DPI (371 at 72 dpi, 1195 at 150 dpi on a 1275x1650 page). A preview
-screenshot therefore cannot confirm or refute the upright fix — it renders both
-forms with the same slant, so a *correct* document looks broken and a *broken* one
-looks fine.
+element** when rendering, so an italic `max` and an upright `max` rasterise to
+the same pixels through `docx_preview.py`. A preview screenshot therefore cannot
+confirm or refute the upright setting: it renders both forms with the same
+slant. Word honours `m:sty`; export through Word COM when upright function names
+must be verified.
 
-The same sample, rasterised through `pdf_export.ps1` at five DPIs:
+### Renderers may size operators and delimiters differently
 
-| Rasterisation DPI | 72 | 96 | 150 | 200 | 300 |
-|---|---|---|---|---|---|
-| `pdf_export.ps1` (Word COM), differing pixels | 371 | 556 | 1195 | 1957 | 3896 |
-| `docx_preview.py` (LibreOffice), differing pixels | 0 | 0 | 0 | 0 | 0 |
-
-**A pixel count is a property of the rasteriser, not of the document.** The same
-pair of forms re-measured through a different pipeline — or the same pipeline at a
-different DPI — gives a different number, so any figure quoted here has to carry
-its page size and DPI or it will not reproduce. The figure that *is* stable is the
-zero: LibreOffice returns 0 no matter how it is rasterised, because it never reads
-the element in the first place.
-
-### The sizes disagree too, and not symmetrically
-
-Measured on one 1275x1650 page rendered at 150 dpi through both paths:
-
-| Feature | LibreOffice | Word |
-|---|---|---|
-| `max` line height | 26 px | 21 px |
-| integral sign, stroke height | 34 px | 35 px |
-| integral sign, whole object incl. limits | 64 px | 58 px |
-| the upper limit digit `1` | 10 px tall | 27 px band |
-| cases closing brace, width x height | 7 x 70 px | 24 x 46 px |
-| `pmatrix` alignment | centred | centred |
-
-Read that table as *these are different renderers*, not *one of them is wrong*:
-LibreOffice draws the integral smaller with its limits tucked closer, and draws the
-cases brace as a thin tall stroke where Word draws a wide heavy one. Both are
-internally consistent; only Word's is what the reader receives.
+LibreOffice and Word can also differ in line height, operator size and
+delimiter proportions. LibreOffice may draw an integral sign smaller with its
+limits tucked closer and a cases brace as a thin tall stroke, where Word draws
+a wider, heavier brace. Both renderers can be internally consistent while the
+sizes they pick differ; only Word's output is what a Word reader receives. Use
+LibreOffice previews to check the formula exists, sits in the right paragraph,
+and has the right inline or display placement, not final glyph shape, upright
+letters, operator size, or delimiter height. Judge those on the Word-exported
+PDF.
 
 ### The division of labour
 
@@ -1365,9 +1158,8 @@ usually does not raise — it converts into a quietly wrong formula.
 
 ### Which commands are hit
 
-Measured by evaluating each command name in a plain literal and inspecting the
-resulting code point (`scripts`-side probe, all 79 names in the chain's own
-vocabulary):
+In an ordinary Python string literal, these escape sequences consume the
+backslash before the converter sees it:
 
 | Escape | Code point | Commands whose backslash disappears |
 |---|---|---|
@@ -1378,19 +1170,19 @@ vocabulary):
 | `\r` | U+000D CR | `\ref`, `\rho`, `\right` |
 | `\t` | U+0009 TAB | `\tag`, `\tan`, `\text`, `\tfrac`, `\theta`, `\tilde`, `\times`, `\top`, `\triangle` |
 | `\v` | U+000B VT | `\varphi`, `\vec`, `\vee` |
-| `\x` | — | `\xi` and friends: **`SyntaxError: (unicode error) 'unicodeescape' codec can't decode`** — the only failure loud enough to stop you |
+| `\x` | — | `\xi` and friends: **`SyntaxError: (unicode error) 'unicodeescape' codec can't decode`** — stops at parse time |
 
-32 names break this way and 4 more raise at parse time. Forty-three others —
-`\sqrt`, `\int`, `\sum`, `\lim`, `\partial`, `\infty`, `\left`, `\mathbb`, `\mathrm`,
-`\lambda`, `\sigma`, `\cdot` and their neighbours — survive by accident: the letter
-after the backslash starts no valid escape, so Python passes the pair through
-untouched. **Do not learn the table. Write `r"..."` and the question never
-arises.**
+Many command names start with one of these escape letters and lose their
+backslash. `\xi` and its neighbours raise at parse time. Commands such as
+`\sqrt`, `\int`, `\sum`, `\lim`, `\partial`, `\infty`, `\left`, `\mathbb`,
+`\mathrm`, `\lambda`, `\sigma`, `\cdot` survive only because the letter after
+the backslash starts no valid escape sequence. **Write `r"..."` and the question
+does not arise.**
 
 ### What actually happens downstream
 
-Feeding the mangled strings to `latex_to_omml_lxml` (seven probes, one per escape
-class):
+A string containing the wrong control character can still reach the converter.
+Some forms convert silently to wrong glyphs; others raise an XML parse error:
 
 | Source text reaching the converter | Result |
 |---|---|
@@ -1402,9 +1194,8 @@ class):
 | U+0008 + `eta` | raises `XMLSyntaxError: PCDATA invalid Char value 8` |
 | U+0007 + `lpha` | raises `XMLSyntaxError: PCDATA invalid Char value 7` |
 
-Five of seven fail **silently** with a plausible-looking but wrong formula. That
-asymmetry is the whole reason this is a hard rule rather than a preference: the
-loud cases get fixed immediately, the quiet ones ship.
+The silent cases are why raw strings are mandatory: a plausible-looking but
+wrong formula can otherwise ship unnoticed.
 
 ### The same rule in JSON and in a spec
 
@@ -1449,13 +1240,12 @@ and exit `1`, because the script is not in the working directory.
 | `--tex` | write a deduplicated list of the LaTeX the run produced |
 | `--no-merged-script-fix` | leave merged sub/superscripts alone (`\omega_{0L}` stays one script) |
 | `--dry-run` | report only; no document is written |
-| `--number-align` | number the rows of an `align`/`gather` that carry no `\tag`; P47 pre-scans these numbers so forward `\eqref`/`\ref` resolve in the same run |
+| `--number-align` | number the rows of an `align`/`gather` that carry no `\tag`; these numbers are pre-scanned so forward `\eqref`/`\ref` resolve in the same run |
 
 At least one landing flag is required, and the three flags are **not** three
 interchangeable choices: each pair is a usage error. `-o` and `--inplace` name two
 different write targets; `--dry-run` writes nothing at all, so a path given to `-o`
-can never come into existence. Measured 2026-11-11 on the same input document
-(SHA256 checked before and after each run):
+can never come into existence. The flags behave as follows:
 
 | Flags | Exit | What is written |
 |---|---|---|
@@ -1484,10 +1274,10 @@ formulas.
 | `2` | usage error, decided **before** any read or write: `--inplace` with `-o`, `--dry-run` with either of them, or none of the three landing flags — and an input path that is missing, is a directory, or is not a Word package |
 | `3` | **partial success**: the document was written, but at least one formula did not convert and that span stays as its source text |
 
-A missing input file used to sit in row `1`. It belongs in row `2`, because the
-path is checked before anything is read: nothing is written either way, but a
-caller that branches on the code wants "your argument was wrong, fix it and retry"
-(`2`) to be distinguishable from "the document itself has a problem" (`1`). The
+A missing input file is a usage error (`2`), because the path is checked before
+anything is read: nothing is written either way, and a caller that branches on
+the code can distinguish "your argument was wrong, fix it and retry" (`2`) from
+"the document itself has a problem" (`1`). The
 `--dry-run` / `-o` conflicts are checked first, so a run with both a bad flag pair
 *and* a missing path reports the flags.
 
@@ -1511,7 +1301,7 @@ linear form reads `F=x/y%`:
 python scripts/docx_mathify.py pct.docx -o pct-out.docx
 ```
 
-Measured: exit `3`; stderr `error: 1 formula(s) failed to convert` plus
+The result is exit `3`; stderr carries `error: 1 formula(s) failed to convert` plus
 `FAIL F=\frac{x}{y^{%}} -> latex2mathml 转换失败`; and `pct-out.docx` **is still
 written** with that span left as source text. `%` is LaTeX's comment character, so
 the group never closes and the converter refuses the whole span — which is exactly
@@ -1543,15 +1333,15 @@ The second is the LaTeX.
 | `--after MARKER` | place the equation after the paragraph containing that text |
 | `--before MARKER` | place it before that paragraph |
 | `--display` | emit `m:oMathPara` — a centred display equation rather than inline |
-| `--raw-spacing` | keep `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as written (the XSLT then drops them; `\!` is also kept literal under this flag, not rewritten by `keep_spacing`, `math_omml.py:955`). Since P36-A `\medspace`, `\thickspace` and the three `\neg*` names are literal under this flag as well — it bypasses `keep_spacing()` entirely. **Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W` are **always** expanded to NBSP + `w:spacing` before this flag takes effect — they are handled by `expand_explicit_spaces()` which runs unconditionally before the `raw_spacing` branch (`expand_explicit_spaces` is called at `math_omml.py:1481`, before the `raw_spacing` branch) |
+| `--raw-spacing` | keep `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as written (the XSLT then drops them; `\!` stays literal under this flag rather than being rewritten by `keep_spacing`). `\medspace`, `\thickspace` and the three `\neg*` names are also literal under this flag: it bypasses `keep_spacing()` entirely. **Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W` are **always** expanded to NBSP + `w:spacing` before this flag takes effect; `expand_explicit_spaces()` runs unconditionally before the `raw_spacing` branch |
 | `--dump` | print the generated OMML and write nothing |
 
 `--after` and `--before` are mutually exclusive, and a marker that is not found is
 an error (`exit 1`), not a fallback to the end of the document. A formula in the
 wrong place is harder to notice than a command that refused.
 
-The other three refusals are usage errors (`exit 2`, decided before anything is
-read or written), because each one used to be a silent swallow:
+The following refusals are usage errors (`exit 2`, decided before anything is
+read or written):
 
 - `--dump` together with `--after`/`--before` — `--dump` only prints the OMML, so
   the anchor would be dropped on the floor;
@@ -1559,7 +1349,7 @@ read or written), because each one used to be a silent swallow:
 - an **empty** marker (`--after ""`) — it would append the formula at the end of
   the document instead of anchoring it.
 
-On success the stdout carries the anchor the script *measured* after inserting,
+On success the stdout carries the actual anchor reported after inserting,
 not the argument echoed back: `Inserted inline formula: E=mc^2  at body[1]`
 (`at body[0]`-style indices are the container's own child order, and `at tc[i]`
 appears when the marker sits inside a table cell). A marker that is missing
@@ -1574,49 +1364,34 @@ Two things the script does for you:
   problem pandoc records as issue #11674.
 - Spacing commands are rewritten before conversion. `\qquad`, `\quad`, `\,`, `\;`, `\:`
   do not survive MathML plus the stylesheet: the characters drop and the formula
-  closes up. `keep_spacing()` rewrites each to `\ `, a control space, which does survive
-  — except `\qquad`, which becomes two control spaces (2 NBSP). Before P30 it became one,
-  indistinguishable from `\quad` on every path that runs this rewrite.
-  Since P36-A the rewrite covers five more spellings and a bare `~`. `\medspace`
-  lands exactly what `\:` lands and `\thickspace` exactly what `\;` lands — one NBSP
-  each, one product per width, so an alias cannot diverge from its canonical
-  spelling — while `\negthinspace` / `\negmedspace` / `\negthickspace` land exactly
-  what `\!` lands and count in the same `stats["negspace_as_thin_space"]`. A bare
-  `~` lands one NBSP as well: a control space outside `\text{}` / `\textrm{}` (a
-  literal NBSP in math mode is dropped by `latex2mathml`), a literal NBSP inside
-  those groups (a control space there would print its own backslash into `mtext`).
-  Since P35-A, `\!` (negative thin space) is rewritten to **one control space**, so it
-  lands as one NBSP — byte-identical to `\,`, ≈3.0pt @ TNR 12pt (two constructions, one
-  read from PDF character boxes and one from a panel build, measured 2.976pt and
-  3.000pt). Each occurrence increments `stats["negspace_as_thin_space"]`; the P32-era key
-  is retired rather than aliased, so anything that parses the stats dict has to change.
-  The OMML chain (`keep_spacing()`) and the plain-text degradation chain
-  (`docx_mathify._PLAIN_CMD`) now agree, pinned by `tests/test_negspace_entry_parity.py`.
-  The semantics are "keep one thin-space marker — direction not inverted, information not
-  lost", not "pull the characters closer". Real tightening stays out of reach: P34-1
-  proved that NBSP + negative `w:spacing` cannot pull two math runs closer than their
-  natural advance width — the gap bottoms out at −0.024pt in TNR 12pt because Word clamps
-  a space to zero width — and P34-1B tested five additional OMML mechanisms (zero-width
-  runs, negative `m:spacing`, `m:phant`, font-size tricks, `m:acc`) with none beating that
-  baseline; a sixth route, `w:spacing` inside `m:ctrlPr`, is an ECMA-376 violation that
-  makes Word report the file as corrupt. See
-  [P34-1-NEGSPACE-PROOF](../docs/reports/P34-1-NEGSPACE-PROOF.md) and
-  [P34-1B-NEGSPACE-MECHANISMS](../docs/reports/P34-1B-NEGSPACE-MECHANISMS.md).
+  closes up. `keep_spacing()` rewrites them to control spaces, which do survive:
+  `\qquad` becomes two control spaces (two NBSPs); `\quad`, `\,`, `\;` and
+  `\:` become one each. `\medspace` produces the same result as `\:`, and
+  `\thickspace` the same as `\;`. `\negthinspace`, `\negmedspace` and
+  `\negthickspace` produce the same result as `\!`. Each occurrence of `\!` or a
+  negative-space alias increments `stats["negspace_as_thin_space"]`.
+  `\!` lands as one NBSP with the same width as `\,`: the conversion keeps one
+  thin-space marker rather than tightening the characters. A bare `~` also lands
+  as one NBSP: outside `\text{}` / `\textrm{}` it is a control space (a literal
+  NBSP in math mode is dropped by `latex2mathml`), while inside those groups it is
+  a literal NBSP (a control space there would print its own backslash into
+  `mtext`). The OMML chain and the plain-text degradation chain
+  (`docx_mathify._PLAIN_CMD`) agree on these spacings.
 
 
-## P47：公式批处理与线性式口径
+## 公式批处理与线性式约定
 
-以下为 P47 代码单已落地并有测试的行为；脚本实现为准，旧文中的过时算法/锚点已同步。
+以下约定以当前脚本实现为准。
 
 ### 编号、对齐与前向引用
 
-- `docx_mathify` 的 `_EQNUM_RE` 要求编号 `(N)` 前至少有**一个非换行空白**，制表符、NBSP、全角空格也算分隔；`_is_complete_formula` 检查剥掉编号后的正文非空、有操作数与运算符/关系符、圆括号配平、不以运算符或反斜杠结尾。`y=sin(2)`、`f(x)=log(2)`、`y=2(3)`、`x=x(2)` 都是完整公式，不再误吞最后括号当编号；`E=mc^2 (1)` 照常识别。
+- `docx_mathify` 的 `_EQNUM_RE` 要求编号 `(N)` 前至少有**一个非换行空白**，制表符、NBSP、全角空格也算分隔；`_is_complete_formula` 检查剥掉编号后的正文非空、有操作数与运算符/关系符、圆括号配平、不以运算符或反斜杠结尾。因此 `y=sin(2)`、`f(x)=log(2)`、`y=2(3)`、`x=x(2)` 都按完整公式处理，最后一个括号不会误当作编号；`E=mc^2 (1)` 照常识别为编号公式。
 - `--number-align` 第一遍预扫描未带 `\tag` 的 `align`/`gather` 行，连续分配编号并存下 `align_plan` / `label_map`；第二遍复用并核对行数，所以前向 `\eqref`/`\ref` 同一趟可取到编号。真正不存在的引用仍写 `?` 并计入 `bad_refs`（`stats` 初始化该键为 `[]`，`align_seq` 照常计数）。
-- `_splice_math` 保留源空白，仅在字母接数字或数字接数字的接缝补一个空格。`_parse_align` 对环境外前缀/后缀不再丢弃：前缀进首行左列，后缀进末行右列（无右列则仍留末行左列）；`gather` 同理。报告保留实际间距。
-- 输出冲突在入口即拒：源文件、`-o`/`--out`、`--report`、`--tex` 与 `--inplace` 备份之间若指向同一目标（两文件都存在时按 `os.path.samefile`，否则按 `normcase(realpath(abspath))` 比较），抛 `OutputPathConflict`；CLI 在复制/建目录/写文件之前单行 `error: 输出路径冲突：…`、exit `2`、零写盘。`--inplace` 自己的独立备份路径合法；`-o` 给源文件本身被拒。路径比较函数 `_target_key` / `_same_target` / `_role_conflicts` / `_conflict_message`。
-- 命令原子性补丁的锚点：`_mark_commands` 位于 `scripts/docx_mathify.py:570`。
+- `_splice_math` 保留源空白，仅在字母接数字或数字接数字的接缝补一个空格。`_parse_align` 保留环境外前缀与后缀：前缀进首行左列，后缀进末行右列（无右列则仍留末行左列）；`gather` 同理。报告保留实际间距。
+- 输出冲突在入口即拒：源文件、`-o`/`--out`、`--report`、`--tex` 与 `--inplace` 备份之间若指向同一目标（两文件都存在时按 `os.path.samefile`，否则按 `normcase(realpath(abspath))` 比较），抛 `OutputPathConflict`；CLI 在复制/建目录/写文件之前单行 `error: 输出路径冲突：…`、exit `2`、零写盘。`--inplace` 自己的独立备份路径合法；`-o` 给源文件本身被拒。路径比较函数为 `_target_key` / `_same_target` / `_role_conflicts` / `_conflict_message`。
+- 负责命令预处理的 `_mark_commands` 位于 `scripts/docx_mathify.py:611`。
 
 ### 线性式：二元减号、一元正负号、组合标记
 
-- `linear_to_latex._OP_SPLIT` 现在含 ASCII `-` 与 Unicode 减号 U+2212。`_split_atoms` 末尾调用 `_bind_unary_signs(tokens)`：出现在开头或运算符之后的连续一元 `+`/`-` 只附着到紧邻的下一个因子原子；已经是原子或分组之后的 `+`/`-` 保留为二元运算符，继续阻止分数扩展。因此 `(a-b)/c` 整个分母/分子关系保持，`a-b/c` 是 `a-\frac{b}{c}`，`-b/c` 的负号只在分子，`a/b-c/d` 是两个分数相减。
-- `_escape_unicode` 用 token 栈重写组合标记（`scripts/linear_to_latex.py:506-622`）：矢量箭头 `\vec`、点 `\dot`、双点 `\ddot`、横线 `\bar`、帽子 `\hat` 包住**完整顶层原子**，不再只吃掉紧邻的一个字符。裸 Unicode 希腊字母先规范成命令，`ω⃗` → `\vec{\omega}`（OMML `m:limUpp` 箭头）；`[v]⃗` → `\vec{[v]}`，`(a+b)⃗` → `\vec{(a+b)}`；点/帽子走 `m:acc`。ASCII 惯例保持（含 `AB⃗` → `A\vec{B}`）。孤立或未知组合标记原样保留，不被吞掉。
+- `linear_to_latex._OP_SPLIT` 含 ASCII `-` 与 Unicode 减号 U+2212。`_split_atoms` 末尾调用 `_bind_unary_signs(tokens)`：出现在开头或运算符之后的连续一元 `+`/`-` 只附着到紧邻的下一个因子原子；已经是原子或分组之后的 `+`/`-` 保留为二元运算符，继续阻止分数扩展。因此 `(a-b)/c` 的分母/分子关系保持，`a-b/c` 是 `a-\frac{b}{c}`，`-b/c` 的负号只在分子，`a/b-c/d` 是两个分数相减。
+- `_escape_unicode` 用 token 栈重写组合标记（`scripts/linear_to_latex.py:506-622`）：矢量箭头 `\vec`、点 `\dot`、双点 `\ddot`、横线 `\bar`、帽子 `\hat` 包住**完整顶层原子**。裸 Unicode 希腊字母先规范成命令，`ω⃗` → `\vec{\omega}`（OMML `m:limUpp` 箭头）；`[v]⃗` → `\vec{[v]}`，`(a+b)⃗` → `\vec{(a+b)}`；点/帽子走 `m:acc`。ASCII 惯例保持（含 `AB⃗` → `A\vec{B}`）。孤立或未知组合标记原样保留，不被吞掉。

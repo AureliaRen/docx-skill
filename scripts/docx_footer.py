@@ -70,7 +70,7 @@ import zipfile
 
 from lxml import etree
 
-from docx_read import InputError, _check_input
+from docx_input import InputError, _check_input
 
 from docx_utils import W, wtag as _w  # noqa: E402
 WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
@@ -1467,7 +1467,7 @@ def main() -> int:
                         "(overrides system font lookup and model fallback)")
     args = ap.parse_args()
 
-    # 用法错误先于任何读取：路径三档（缺失 / 是目录 / 非 ZIP）由 `docx_read` 的
+    # 用法错误先于任何读取：路径三档（缺失 / 是目录 / 非 ZIP）由 `docx_input` 的
     # 三件套单点拥有，这里只把它转成 exit 2 + 一行 stderr + 空 stdout。
     try:
         _check_input(args.path)

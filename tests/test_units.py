@@ -80,13 +80,14 @@ UNIT_CASES = [
 ]
 
 # ---------------------------------------------------------------------------
-# B. 真分式：必须与改造前逐字一致（反向用例比正向更重要）
+# B. 真分式仍保留分数线（反向用例比正向更重要）；混合数值系数按 P49 数值因子规则
 # ---------------------------------------------------------------------------
 FRACTION_CASES = [
     # 两侧根本不是单位
     ("letters_a_b",         "a/b",        r"\frac{a}{b}"),
     ("numbers_1_2",         "1/2",        r"\frac{1}{2}"),
-    ("mixed_10_10k",        "10/10k",     r"\frac{10}{10k}"),
+    # P49：数值系数 10/10 后隐式因子 k 外置（仍不读成单位链，见 unitify 分类）。
+    ("mixed_10_10k",        "10/10k",     r"\frac{10}{10}k"),
     ("parens_6_2p2",        "6/(2+2)",    r"\frac{6}{2+2}"),
     # t / R / M / d / n 刻意不在单位词表里，所以这些真分式毫发无伤
     ("ohm_law_U_R",         "I=U/R",      r"I=\frac{U}{R}"),
@@ -190,11 +191,11 @@ def test_unit_cases_never_produce_frac(linear, _expected):
 
 
 # ---------------------------------------------------------------------------
-# B. 真分式不许被吃掉
+# B. 真分式仍生成分数线；mixed_10_10k 按已批准的 P49 数值系数规则外置 k
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("linear,expected", [c[1:] for c in FRACTION_CASES],
                          ids=[c[0] for c in FRACTION_CASES])
-def test_real_fractions_are_untouched(linear, expected):
+def test_real_fractions_keep_fraction_structure(linear, expected):
     assert L.linear_to_latex(linear) == expected
 
 

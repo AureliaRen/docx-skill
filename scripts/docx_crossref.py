@@ -748,6 +748,20 @@ def _is_wide_caption(p, name: str) -> bool:
     return saw_seq and outside_text
 
 
+def _content_text_from_paragraph(p, name: str) -> str:
+    """Body of :func:`content_text_result` once the owning paragraph is known."""
+    if p is not None and _is_wide_caption(p, name):
+        txt = (bookmark_span_text(p, name) or "").strip()
+        if txt:
+            return txt
+    m = re.search(r"_(\d+)$", name)
+    if m:
+        return m.group(1)
+    if p is None:
+        return ""
+    return (bookmark_span_text(p, name) or "").strip()
+
+
 def content_text_result(doc, name: str) -> str:
     """What Word displays for ``REF <name>`` / ``REF <name> \\h``.
 
@@ -759,17 +773,7 @@ def content_text_result(doc, name: str) -> str:
     Used both when the field is written and by ``renumber``, so the cached
     result and a later Word recalculation agree.
     """
-    p = bookmark_paragraphs(doc).get(name)
-    if p is not None and _is_wide_caption(p, name):
-        txt = (bookmark_span_text(p, name) or "").strip()
-        if txt:
-            return txt
-    m = re.search(r"_(\d+)$", name)
-    if m:
-        return m.group(1)
-    if p is None:
-        return ""
-    return (bookmark_span_text(p, name) or "").strip()
+    return _content_text_from_paragraph(bookmark_paragraphs(doc).get(name), name)
 
 
 def _numpr_of(p):
@@ -970,6 +974,24 @@ def _cached_for(doc, args, fmt: str, target: str | None = None) -> str:
         if isinstance(target, (list, tuple)):
             target = target[0] if target else None
     return cached_result(doc, target, fmt)
+
+
+def _cached_result_from_paragraph(doc, p, name: str, fmt: str) -> str:
+    """Cached value using an already-resolved bookmark paragraph.
+
+    ``p is None`` means the bookmark is absent, exactly as for
+    :func:`bookmark_paragraphs`.  The paragraph itself is read live: fields
+    appended to it earlier in the same build must be visible in a later
+    reference's cached text, just as they are to the stateless path.
+    """
+    kind = CACHED_KIND.get(fmt, "text")
+    if kind == "text":
+        return _content_text_from_paragraph(p, name)
+    if kind == "number":
+        if p is None or _numpr_of(p) is None:
+            return ""
+        return list_number_for(doc, p)
+    return ""
 
 
 def _resolve_ref_targets(args) -> list:
@@ -1233,6 +1255,301 @@ class UsageError(SystemExit):
     """
 
 
+_CAPTION_BATCH_OWNER_ATTR = "_docx_caption_batch_owner"
+
+
+def _revoke_caption_batches(doc) -> None:
+    """Invalidate every existing batch context for *doc* before a stateless write.
+
+    Contexts are not registered here: ownership is an opaque token on the
+    document, checked by ``_CaptionBatch._ensure/ensure_current``.  Removing
+    it does not touch a newer context's token when an old context is invalidated.
+    """
+    try:
+        delattr(doc, _CAPTION_BATCH_OWNER_ATTR)
+    except AttributeError:
+        pass
+
+
+class _CaptionBatch:
+    """Explicit, per-build state for ``docx_create``'s caption/ref loop.
+
+    Deliberately *not* a document-global cache.  The owner creates one with
+    :func:`new_caption_batch`, passes it only to the batch calls and drops it
+    when the build ends.  Construction samples the document once; successful
+    caption/bookmark insertions update only the touched entries.  A branch
+    whose mutations are untracked calls ``invalidate()`` and the next use
+    re-samples instead of trusting stale state.
+
+    Public single-shot ``cmd_caption`` / ``cmd_ref`` callers never pass this
+    object, so their behaviour and the ``_mint`` / ``_reserved_set`` contract
+    stay exactly as before.
+
+    Ownership is an opaque token stored on the owning ``Document`` object.
+    Every fresh sample/claim publishes that token; every stateless caption,
+    reference or bookmark write revokes it before touching XML.  A ready flag
+    alone is therefore never
+    trusted: ``ensure_current`` also checks that this context still owns its
+    document.  Another context (even one created before any writes) takes
+    ownership only by re-sampling first, so alternating contexts never reuse
+    counters from one another's snapshot.  The token is a plain object rather
+    than a weakref to this context: the document never points back at the
+    context, so retaining a token cannot retain a context or create a cycle.
+    """
+
+    def __init__(self, doc):
+        self._doc = doc
+        self._ready = False
+        self._token = object()
+        self.pending_ref_indices: set = set()
+        self._sample()
+
+    def is_valid_for(self, doc) -> bool:
+        return self._doc is doc
+
+    def invalidate(self) -> None:
+        """Relinquish ownership and forget state; the next use re-samples."""
+        self._ready = False
+        self._fresh_ids = set()
+        if getattr(self._doc, _CAPTION_BATCH_OWNER_ATTR, None) is self._token:
+            _revoke_caption_batches(self._doc)
+
+    def _sample(self) -> None:
+        doc = self._doc
+        # If sampling raises, leave this context unready (and release only
+        # our own old claim) so the next call retries instead of using a
+        # half-replaced snapshot.
+        self._ready = False
+        self._fresh_ids = set()
+        if getattr(doc, _CAPTION_BATCH_OWNER_ATTR, None) is self._token:
+            _revoke_caption_batches(doc)
+        self._names = all_bookmarks(doc)
+        self._para_by_bookmark = bookmark_paragraphs(doc)
+        self._seq = seq_counters(doc)
+        self._paragraphs = list(doc.paragraphs)
+        self._paragraph_ids = {id(p._p) for p in self._paragraphs}
+        self._fresh_ids = set()
+        used = set()
+        for bm in doc.element.iter(qn("w:bookmarkStart")):
+            try:
+                used.add(int(bm.get(qn("w:id"), "0")))
+            except ValueError:
+                pass
+        self._used_ids = used
+        self._next_id = 0
+        while self._next_id in used:
+            self._next_id += 1
+        self._ref_max = 0
+        for name in self._names:
+            m = _REF_NUM.match(name or "")
+            if m:
+                self._ref_max = max(self._ref_max, int(m.group(1)))
+        self._expected_body_len = len(doc.element.body)
+        # Publish the token only after the full snapshot exists.  A newer
+        # claim replaces (logically invalidates) the previous owner's token.
+        setattr(doc, _CAPTION_BATCH_OWNER_ATTR, self._token)
+        self._ready = True
+
+    def _ensure(self) -> None:
+        # Do not compare body length here: register_paragraphs legitimately
+        # runs after a new paragraph was inserted but before it is registered.
+        # Top-level operations use ensure_current for that check.  Ownership,
+        # however, is safe to verify everywhere and makes internal helpers
+        # safe after a stateless write revoked this context.
+        if (not self._ready
+                or getattr(self._doc, _CAPTION_BATCH_OWNER_ATTR, None)
+                is not self._token):
+            self._sample()
+
+    def ensure_current(self) -> None:
+        """Claim ownership and re-sample unless our snapshot is still current."""
+        if (not self._ready
+                or getattr(self._doc, _CAPTION_BATCH_OWNER_ATTR, None)
+                is not self._token
+                or len(self._doc.element.body) != self._expected_body_len):
+            self._sample()
+
+    # ---- paragraph list (doc.paragraphs, incrementally maintained) --------
+
+    def paragraph_at(self, index, what: str = "--index"):
+        """Same validation/result as :func:`paragraph_at`, without rebuilding."""
+        self._ensure()
+        paragraphs = self._paragraphs
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise UsageError(
+                f"{what} must be an integer, got {type(index).__name__}: {index!r}")
+        total = len(paragraphs)
+        if total == 0:
+            raise UsageError(
+                f"{what} {index}: this document has no paragraphs to address")
+        if index < 0:
+            raise UsageError(
+                f"{what} {index} is negative: this document has {total} "
+                f"paragraph(s), legal range is 0..{total - 1}")
+        if index >= total:
+            raise UsageError(
+                f"{what} {index} is out of range: this document has {total} "
+                f"paragraph(s), legal range is 0..{total - 1}")
+        return paragraphs[index]
+
+    def last_paragraph(self):
+        self._ensure()
+        return self._paragraphs[-1] if self._paragraphs else None
+
+    def paragraph_count(self) -> int:
+        self._ensure()
+        return len(self._paragraphs)
+
+    def register_paragraphs(self, paragraphs, fresh: bool = False) -> None:
+        """Append newly created direct body paragraphs, idempotently.
+
+        ``fresh=True`` marks the appended objects as created by this batch
+        so an empty one may take the caption fast path exactly once.
+        """
+        self._ensure()
+        body = self._doc.element.body
+        new_paras = []
+        seen = set(self._paragraph_ids)
+        for para in paragraphs:
+            if para is None:
+                continue
+            el = para._p
+            key = id(el)
+            if key in seen:
+                continue
+            if el.getparent() is not body:
+                # Not the list doc.paragraphs exposes: never guess its place.
+                self.invalidate()
+                return
+            seen.add(key)
+            new_paras.append((para, key))
+        # Every new direct child must be one of ours.  A mismatch means an
+        # external/structural edit; drop state rather than keep a shifted list.
+        if len(body) != self._expected_body_len + len(new_paras):
+            self.invalidate()
+            return
+        for para, key in new_paras:
+            self._paragraphs.append(para)
+            self._paragraph_ids.add(key)
+            if fresh:
+                self._fresh_ids.add(key)
+        self._expected_body_len += len(new_paras)
+
+    # ---- bookmarks, ids, _Ref names, SEQ counters -------------------------
+
+    def has_bookmark(self, name) -> bool:
+        self._ensure()
+        return name in self._names
+
+    def bookmark_names(self) -> set:
+        self._ensure()
+        return self._names
+
+    def peek_bm_ids(self, count: int) -> list:
+        """Smallest unused bookmark ids without consuming them."""
+        self._ensure()
+        out = []
+        used = self._used_ids
+        n = self._next_id
+        while len(out) < count:
+            if n not in used:
+                out.append(n)
+            n += 1
+        return out
+
+    def note_bookmark(self, name, bid, paragraph_el) -> None:
+        """Commit one successfully inserted bookmark (name, id, owning p)."""
+        self._ensure()
+        if name:
+            self._names.add(name)
+            self._para_by_bookmark.setdefault(name, paragraph_el)
+            m = _REF_NUM.match(name)
+            if m:
+                self._ref_max = max(self._ref_max, int(m.group(1)))
+        if bid is not None:
+            self._used_ids.add(bid)
+            while self._next_id in self._used_ids:
+                self._next_id += 1
+
+    def next_ref_name(self, extra_names=()) -> str:
+        """Stateless ``next_ref_name`` semantics using the incremental set."""
+        self._ensure()
+        top = self._ref_max
+        extra = set()
+        for name in extra_names:
+            if not name:
+                continue
+            extra.add(name)
+            m = _REF_NUM.match(name or "")
+            if m:
+                top = max(top, int(m.group(1)))
+        n = top + 1
+        while True:
+            candidate = "_Ref" + str(n)
+            if candidate not in self._names and candidate not in extra:
+                return candidate
+            n += 1
+
+    def seq_next(self, label: str) -> int:
+        self._ensure()
+        return self._seq.get(label, 0) + 1
+
+    def commit_caption(self, label: str, name: str, bid: int, p,
+                       ref_name=None, ref_bid=None) -> None:
+        """Update counters/bookmarks only after caption XML is complete."""
+        self._ensure()
+        # seq_counters() credits whatever label the *written* instruction
+        # parses to (first whitespace-delimited token, quotes stripped).
+        # Reproduce that key even for unusual labels such as one with spaces,
+        # where the legacy rescan never credits the literal --label string.
+        instr = f"SEQ {label} \\* ARABIC"
+        m = re.match(r"\s*SEQ\s+(\S+)", instr)
+        counted = m.group(1).strip('"') if m else label
+        self._seq[counted] = self._seq.get(counted, 0) + 1
+        self.note_bookmark(name, bid, p)
+        if ref_name is not None:
+            self.note_bookmark(ref_name, ref_bid, p)
+        self._fresh_ids.discard(id(p))
+
+    def can_caption_fresh(self, target) -> bool:
+        """Fast path only for an empty, newly added direct-body paragraph."""
+        self._ensure()
+        p = target._p
+        return (len(p) == 0 and id(p) in self._fresh_ids
+                and p.getparent() is self._doc.element.body)
+
+    # ---- cached REF values -------------------------------------------------
+
+    def cached_for(self, doc, args, fmt: str, target=None) -> str:
+        self._ensure()
+        if getattr(args, "cached", None) is not None:
+            return str(args.cached)
+        if target is None:
+            target = getattr(args, "target", None)
+            if isinstance(target, (list, tuple)):
+                target = target[0] if target else None
+        p = self._para_by_bookmark.get(target)
+        return _cached_result_from_paragraph(doc, p, target, fmt)
+
+
+def new_caption_batch(doc) -> _CaptionBatch:
+    """Create explicit per-build state for ``docx_create``; never shared.
+
+    Ownership/invalidation covers this module's public ``cmd_caption``,
+    ``cmd_ref``, ``cmd_ref_static`` and ``cmd_bookmark`` (batch or stateless),
+    plus the ``docx_create`` builder loop.  ``cmd_renumber`` only rewrites
+    cached field results; the tracked bookmark/SEQ/name/id state is unchanged,
+    and batch REF results are read live from target XML, so ownership stays
+    valid.  ``cmd_list`` is pure read-only.  Arbitrary direct python-docx
+    operations are outside the interception boundary (for example adding a
+    bookmark or SEQ run by hand, even in place).  Call ``invalidate()`` after
+    such edits.  A changed body child count is detected by the next top-level
+    batch operation as a best-effort guard, not a guarantee for direct
+    mutations.  Concurrent threads are unsupported.
+    """
+    return _CaptionBatch(doc)
+
+
 def open_docx(path: str):
     """``Document(path)``, turning an unreadable input into a usage error.
 
@@ -1275,7 +1592,7 @@ def paragraph_at(doc, index, what: str = "--index"):
 
 # ---- subcommands ------------------------------------------------------------
 
-def cmd_caption(doc, args) -> dict:
+def cmd_caption(doc, args, batch=None) -> dict:
     """Number a paragraph as a caption, or renumber an existing one in place.
 
     Never throws content away: ``w:pPr`` and the original run properties are
@@ -1284,7 +1601,14 @@ def cmd_caption(doc, args) -> dict:
     updated in place so hand-applied formatting (bold label, coloured text,
     hyperlinks) is not silently lost.
     """
-    target = paragraph_at(doc, args.index)
+    # batch is the explicit opt-in from docx_create.  Without it every
+    # lookup below is the original one-shot, full-document implementation.
+    use_batch = batch is not None and batch.is_valid_for(doc)
+    if use_batch:
+        batch.ensure_current()
+        target = batch.paragraph_at(args.index)
+    else:
+        target = paragraph_at(doc, args.index)
     p = target._p
     label = args.label
     rpr = _para_rpr(target)
@@ -1293,12 +1617,24 @@ def cmd_caption(doc, args) -> dict:
 
     existing = seq_instr_in(p, label)
     if existing:
+        # In-place recaption may create a bookmark or a _Ref wrapper.  Those
+        # rare mutations are deliberately handled by the one-shot path.
+        if use_batch:
+            batch.invalidate()
         return _recaption(doc, target, args, label, existing[0], text)
 
-    counters = seq_counters(doc)
-    n = counters.get(label, 0) + 1
+    if use_batch and not batch.can_caption_fresh(target):
+        # Existing or externally modified paragraphs may carry SEQ fields,
+        # bookmarks or text we have not tracked.  Never take a shortcut here.
+        batch.invalidate()
+        use_batch = False
+    if use_batch:
+        n = batch.seq_next(label)
+    else:
+        counters = seq_counters(doc)
+        n = counters.get(label, 0) + 1
     name = args.bookmark or bm_name(label, n)
-    if name in all_bookmarks(doc):
+    if batch.has_bookmark(name) if use_batch else name in all_bookmarks(doc):
         # re-captioning the same paragraph must not duplicate a bookmark
         name = f"{name}_{n}"[:40]
 
@@ -1316,39 +1652,66 @@ def cmd_caption(doc, args) -> dict:
     want_ref = bool(getattr(args, "ref_bookmark", False))
     pstyle = getattr(args, "pstyle", None)
 
-    target.clear()                           # keeps <w:pPr>, drops content
-    if pstyle:
-        # Written after clear(): clear() keeps the pPr element, but a style set
-        # on a paragraph whose pPr is then rebuilt would be silently lost.
-        set_paragraph_style(p, str(pstyle))
-    bid = next_bm_id(doc.element.body)
-    start, end = _bookmark_pair(name, bid)
+    if not use_batch:
+        # Stateless write: invalidate any batch snapshot of this document
+        # before touching XML, even if a later step raises after partial work.
+        _revoke_caption_batches(doc)
+    try:
+        target.clear()                       # keeps <w:pPr>, drops content
+        if pstyle:
+            # Written after clear(): clear() keeps the pPr element, but a style set
+            # on a paragraph whose pPr is then rebuilt would be silently lost.
+            set_paragraph_style(p, str(pstyle))
+        if use_batch:
+            # Peek only: nothing is consumed until the complete caption exists.
+            ids = batch.peek_bm_ids(2 if want_ref else 1)
+            bid = ids[0]
+        else:
+            bid = next_bm_id(doc.element.body)
+        start, end = _bookmark_pair(name, bid)
 
-    field = field_elements(f"SEQ {label} \\* ARABIC", str(n), rpr)
-    if span == "paragraph":
-        # Word's own caption bookmark shape: the whole caption is bookmarked,
-        # so ``REF <name>`` returns the caption text, not just the number.
-        p.append(start)
-        p.append(_text_run(f"{label} ", rpr))
-        for el in field:
-            p.append(el)
-        if text:
-            p.append(_text_run(f"  {text}", rpr))
-        p.append(end)
-    else:
-        p.append(_text_run(f"{label} ", rpr))
-        p.append(start)
-        for el in field:
-            p.append(el)
-        p.append(end)
-        if text:
-            p.append(_text_run(f"  {text}", rpr))
-    ref_name = None
-    if want_ref:
-        # Outermost pair, so _Ref<number> covers label + SEQ + caption text and
-        # both the table of figures and a plain REF see the whole caption.
-        ref_name = next_ref_name(doc)
-        _wrap_whole_paragraph(p, ref_name, next_bm_id(doc.element.body))
+        field = field_elements(f"SEQ {label} \\* ARABIC", str(n), rpr)
+        if span == "paragraph":
+            # Word's own caption bookmark shape: the whole caption is bookmarked,
+            # so ``REF <name>`` returns the caption text, not just the number.
+            p.append(start)
+            p.append(_text_run(f"{label} ", rpr))
+            for el in field:
+                p.append(el)
+            if text:
+                p.append(_text_run(f"  {text}", rpr))
+            p.append(end)
+        else:
+            p.append(_text_run(f"{label} ", rpr))
+            p.append(start)
+            for el in field:
+                p.append(el)
+            p.append(end)
+            if text:
+                p.append(_text_run(f"  {text}", rpr))
+        ref_name = None
+        if want_ref:
+            # Outermost pair, so _Ref<number> covers label + SEQ + caption text and
+            # both the table of figures and a plain REF see the whole caption.
+            if use_batch:
+                # Mirror next_ref_name after the caption bookmark itself has been
+                # inserted; pass that not-yet-committed name as an extra collision.
+                ref_name = batch.next_ref_name((name,))
+                _wrap_whole_paragraph(p, ref_name, ids[1])
+            else:
+                ref_name = next_ref_name(doc)
+                _wrap_whole_paragraph(p, ref_name, next_bm_id(doc.element.body))
+        if use_batch:
+            # One commit per successful insertion: SEQ counter, caption bookmark
+            # and optional _Ref wrapper are all in the XML before state advances.
+            batch.commit_caption(label, name, bid, p, ref_name=ref_name,
+                                 ref_bid=ids[1] if ref_name is not None else None)
+    except BaseException:
+        # The paragraph may now be partially rewritten.  Never leave this
+        # context owning its pre-exception counters; the next use re-samples.
+        if use_batch:
+            batch.invalidate()
+        raise
     return {"ok": True, "index": args.index, "number": n,
             "bookmark": name, "label": label, "recaption": False,
             "bookmark_span": span, "preserved_text": preserved,
@@ -1364,6 +1727,9 @@ def _recaption(doc, target, args, label: str, instr_el, text: str) -> dict:
     text — is rewritten.
     """
     p = target._p
+    # This in-place rewrite is always the single-shot path (batch callers
+    # invalidate first).  Revoke any owner before the first XML mutation.
+    _revoke_caption_batches(doc)
     rpr = _para_rpr(target)
     n = seq_ordinal(doc, target, label)
     _advance_cached(_field_nodes(p), _field_nodes(p).index(instr_el), str(n))
@@ -1452,7 +1818,7 @@ def _wrapping_bookmark_end(p):
     return None
 
 
-def cmd_ref(doc, args) -> dict:
+def cmd_ref(doc, args, batch=None) -> dict:
     """Append one or more cross-reference fields to a paragraph.
 
     By default each reference is a bare REF/PAGEREF complex field, keeping the
@@ -1478,14 +1844,21 @@ def cmd_ref(doc, args) -> dict:
         raise UsageError(f"unknown --format: {fmt} "
                          f"(known: {', '.join(sorted(REF_FORMATS))})")
     if getattr(args, "static", False):
-        return cmd_ref_static(doc, args, fmt)
+        return cmd_ref_static(doc, args, fmt, batch=batch)
     if _merge_contiguous_requested(args):
         raise UsageError("--merge-contiguous requires --static: a Word REF field "
                          "resolves to one bookmark's result and cannot display "
                          "a merged range")
     targets = _resolve_ref_targets(args)
     use_hyperlink = _use_hyperlink(args)
-    names = all_bookmarks(doc)
+    # With a batch, target resolution reads the shared cache and appends only
+    # fields/text to an existing paragraph (no bookmarks, paragraphs or SEQ),
+    # so the owner's snapshot stays valid.  Without one, the original full
+    # scan is used and the write revokes any batch owner before modifying XML.
+    use_batch = batch is not None and batch.is_valid_for(doc)
+    if use_batch:
+        batch.ensure_current()
+    names = batch.bookmark_names() if use_batch else all_bookmarks(doc)
     # A forward reference is the normal shape of a citation: the body says
     # "[1]" and the reference list that owns ref_1 sits further down, so the
     # bookmark does not exist yet while the body is being written.  Bookmarks
@@ -1499,17 +1872,26 @@ def cmd_ref(doc, args) -> dict:
     vert = _vert_from_args(args)
     merge = not getattr(args, "no_mergeformat", False)
     switch = base_switch + MERGE_FORMAT if merge else base_switch
-    target_para = paragraph_at(doc, args.index)
+    target_para = (batch.paragraph_at(args.index) if use_batch
+                   else paragraph_at(doc, args.index))
     rpr = _para_rpr(target_para)
     # Derive every cached value before appending anything: a later target's
     # content must not depend on the fields this very call is inserting.
-    planned = [(t, str(_cached_for(doc, args, fmt, t))) for t in targets]
+    if use_batch:
+        planned = [(t, str(batch.cached_for(doc, args, fmt, t)))
+                   for t in targets]
+    else:
+        planned = [(t, str(_cached_for(doc, args, fmt, t))) for t in targets]
     warnings = {}
     for t, cached in planned:
         tag = _empty_cache_warning(args, fmt, cached, t)
         if tag:
             warnings[t] = tag
 
+    if not use_batch:
+        # A stateless REF write invalidates any earlier batch snapshot.
+        # Batch callers already claimed ownership in ensure_current().
+        _revoke_caption_batches(doc)
     p = target_para._p
     if getattr(args, "prefix", ""):
         p.append(_text_run(args.prefix, rpr))
@@ -1542,7 +1924,7 @@ def cmd_ref(doc, args) -> dict:
     return result
 
 
-def cmd_ref_static(doc, args, fmt: str) -> dict:
+def cmd_ref_static(doc, args, fmt: str, batch=None) -> dict:
     """Write the reference number as literal text, not a field.
 
     Why this exists
@@ -1604,18 +1986,28 @@ def cmd_ref_static(doc, args, fmt: str) -> dict:
             raise UsageError("--merge-contiguous cannot be combined with "
                              "--hyperlink: the merged text is written as one "
                              "plain run")
-    names = all_bookmarks(doc)
+    use_batch = batch is not None and batch.is_valid_for(doc)
+    if use_batch:
+        batch.ensure_current()
+    names = batch.bookmark_names() if use_batch else all_bookmarks(doc)
     _require_bookmarks(targets, names, getattr(args, "allow_missing", False))
 
     vert = _vert_from_args(args)
-    target_para = paragraph_at(doc, args.index)
+    target_para = (batch.paragraph_at(args.index) if use_batch
+                   else paragraph_at(doc, args.index))
     rpr = _para_rpr(target_para)
-    planned = [(t, str(_cached_for(doc, args, fmt, t))) for t in targets]
+    if use_batch:
+        planned = [(t, str(batch.cached_for(doc, args, fmt, t)))
+                   for t in targets]
+    else:
+        planned = [(t, str(_cached_for(doc, args, fmt, t))) for t in targets]
     if merge_contiguous:
         # Validate all derived values before touching the paragraph, and do not
         # run the empty-cache warning path: a blank value is a usage error here.
         display_text, groups = _merge_contiguous_cached(planned)
         p = target_para._p
+        if not use_batch:
+            _revoke_caption_batches(doc)
         if getattr(args, "prefix", ""):
             p.append(_text_run(args.prefix, rpr))
         p.append(_text_run(display_text, with_vert_align(rpr, vert)))
@@ -1637,6 +2029,8 @@ def cmd_ref_static(doc, args, fmt: str) -> dict:
         if tag:
             warnings[t] = tag
 
+    if not use_batch:
+        _revoke_caption_batches(doc)
     p = target_para._p
     if getattr(args, "prefix", ""):
         p.append(_text_run(args.prefix, rpr))
@@ -1792,6 +2186,11 @@ def cmd_bookmark(doc, args) -> dict:
         raise SystemExit(f"bookmark already exists: {name}")
     bid = next_bm_id(doc.element.body)
     start, end = _bookmark_pair(name, bid)
+    # Validation and allocation above are complete.  This public stateless
+    # write can occupy a name/id/_RefN that another batch snapshot has not
+    # seen (in place, so body length is unchanged); revoke ownership before
+    # the first XML mutation.  A rejected duplicate leaves ownership alone.
+    _revoke_caption_batches(doc)
     p = target._p
     ppr = p.pPr
     if ppr is not None:

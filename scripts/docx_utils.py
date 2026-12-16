@@ -380,27 +380,18 @@ def _meta_zero_app_counts(root) -> list:
     return zero
 
 
-def metadata_fingerprints(path: str | Path) -> dict:
-    """Read the python-docx metadata fingerprint fields of *path*.
+def _metadata_report_from_blobs(blobs: dict, has_thumbnail: bool) -> dict:
+    """Fingerprint report for already-read package parts (pure; never raises).
 
-    Returns a dict with the nine METADATA_FIELDS (str or None), thumbnail
-    (bool) and markers (list, fixed order).  Never raises: an unreadable file,
-    a non-zip, or a package missing core.xml / app.xml answers None for the
-    fields it cannot read and omits the corresponding markers.  That keeps the
-    caller's health report a report instead of a traceback - same rule as
-    renderer_of above.
+    Shared by metadata_fingerprints (parts read from disk) and the fused
+    finalize pipeline (parts it already holds in memory), so the two cannot
+    drift apart in what a marker means.
     """
     report = _meta_blank_report()
-    try:
-        with zipfile.ZipFile(str(path)) as zf:
-            names = set(zf.namelist())
-            core_raw = zf.read(CORE_PART) if CORE_PART in names else None
-            app_raw = zf.read(APP_PART) if APP_PART in names else None
-            document_raw = (zf.read(DOCUMENT_PART)
-                            if DOCUMENT_PART in names else None)
-            report["thumbnail"] = THUMB_PART in names
-    except Exception:  # noqa: BLE001 - a health check must not raise
-        return report
+    report["thumbnail"] = bool(has_thumbnail)
+    core_raw = blobs.get(CORE_PART)
+    app_raw = blobs.get(APP_PART)
+    document_raw = blobs.get(DOCUMENT_PART)
 
     title_el = None
     if core_raw is not None:
@@ -461,6 +452,29 @@ def metadata_fingerprints(path: str | Path) -> dict:
 
     report["markers"] = [m for m in METADATA_MARKER_ORDER if m in markers]
     return report
+
+
+def metadata_fingerprints(path: str | Path) -> dict:
+    """Read the python-docx metadata fingerprint fields of *path*.
+
+    Returns a dict with the nine METADATA_FIELDS (str or None), thumbnail
+    (bool) and markers (list, fixed order).  Never raises: an unreadable file,
+    a non-zip, or a package missing core.xml / app.xml answers None for the
+    fields it cannot read and omits the corresponding markers.  That keeps the
+    caller's health report a report instead of a traceback - same rule as
+    renderer_of above.
+    """
+    report = _meta_blank_report()
+    try:
+        with zipfile.ZipFile(str(path)) as zf:
+            names = set(zf.namelist())
+            parts = {name: zf.read(name)
+                     for name in (CORE_PART, APP_PART, DOCUMENT_PART)
+                     if name in names}
+            has_thumbnail = THUMB_PART in names
+    except Exception:  # noqa: BLE001 - a health check must not raise
+        return report
+    return _metadata_report_from_blobs(parts, has_thumbnail)
 
 
 def structure_fingerprints(path: str | Path) -> dict:
@@ -776,6 +790,72 @@ def _meta_write_package(dest: Path, infos, blobs, comment) -> None:
                 pass
 
 
+def _scrub_blobs(src: Path, blobs: dict, *, author=None, last_modified_by=None,
+                 title=None, application: str = "Microsoft Office Word",
+                 app_version: str = "16.0000", created=None, modified=None,
+                 revision=None, company=None, drop_thumbnail: bool = True,
+                 drop_zero_app_counts: bool = True):
+    """Return (scrubbed_copy, written) for parts already held in memory.
+
+    Pure with respect to *blobs*: the input mapping is never mutated, so a
+    caller (the fused finalize pipeline) can still persist the pre-scrub
+    state if the scrub refuses.  The report and validation mirror
+    scrub_metadata, which is this same helper plus package I/O.
+    """
+    missing = [part for part in (CORE_PART, APP_PART) if part not in blobs]
+    if missing:
+        raise ValueError(str(src) + " has no " + ", ".join(missing) + " to scrub")
+
+    now = _meta_utc_now()
+    created_value = now if created is None else _meta_check_iso(created, "created")
+    modified_value = now if modified is None else _meta_check_iso(modified, "modified")
+    if last_modified_by is None and author is not None:
+        last_modified_by = author
+
+    out = dict(blobs)
+    core_bytes, core_set = _meta_scrub_core(
+        out[CORE_PART],
+        author=author,
+        title=title,
+        created=created_value,
+        modified=modified_value,
+        revision=revision,
+    )
+    out[CORE_PART] = core_bytes
+    written = dict(core_set)
+    if last_modified_by is not None and last_modified_by != author:
+        # Re-run only the lastModifiedBy element: the helper above writes one
+        # author to both fields, and an explicit override must win.
+        root = _meta_parse(out[CORE_PART], CORE_PART)
+        el = _meta_child(root, CORE_NS, "lastModifiedBy")
+        if el is None:
+            el = etree.SubElement(root, _meta_q(CORE_NS, "lastModifiedBy"))
+        el.text = last_modified_by
+        out[CORE_PART] = _meta_serialize(root)
+        written["last_modified_by"] = last_modified_by
+
+    app_bytes, app_set = _meta_scrub_app(
+        out[APP_PART],
+        application=application,
+        app_version=app_version,
+        company=company,
+        drop_zero_counts=(drop_zero_app_counts
+                          and bool(_meta_body_text(out).strip())),
+    )
+    out[APP_PART] = app_bytes
+    written.update(app_set)
+
+    if drop_thumbnail:
+        out.pop(THUMB_PART, None)
+        rels = out.get(RELS_PART)
+        if rels is not None:
+            rewritten = _meta_drop_thumbnail_rel(rels)
+            if rewritten is not None:
+                out[RELS_PART] = rewritten
+
+    return out, written
+
+
 def scrub_metadata(
     path: str | Path,
     out: str | Path | None = None,
@@ -826,57 +906,25 @@ def scrub_metadata(
         raise ValueError(str(src) + " has no " + ", ".join(missing) + " to scrub")
 
     before = metadata_fingerprints(src)
-
-    now = _meta_utc_now()
-    created_value = now if created is None else _meta_check_iso(created, "created")
-    modified_value = now if modified is None else _meta_check_iso(modified, "modified")
-    if last_modified_by is None and author is not None:
-        last_modified_by = author
-
-    core_bytes, core_set = _meta_scrub_core(
-        blobs[CORE_PART],
+    scrubbed_blobs, written = _scrub_blobs(
+        src, blobs,
         author=author,
+        last_modified_by=last_modified_by,
         title=title,
-        created=created_value,
-        modified=modified_value,
-        revision=revision,
-    )
-    blobs[CORE_PART] = core_bytes
-    written = dict(core_set)
-    if last_modified_by is not None and last_modified_by != author:
-        # Re-run only the lastModifiedBy element: the helper above writes one
-        # author to both fields, and an explicit override must win.
-        root = _meta_parse(blobs[CORE_PART], CORE_PART)
-        el = _meta_child(root, CORE_NS, "lastModifiedBy")
-        if el is None:
-            el = etree.SubElement(root, _meta_q(CORE_NS, "lastModifiedBy"))
-        el.text = last_modified_by
-        blobs[CORE_PART] = _meta_serialize(root)
-        written["last_modified_by"] = last_modified_by
-
-    app_bytes, app_set = _meta_scrub_app(
-        blobs[APP_PART],
         application=application,
         app_version=app_version,
+        created=created,
+        modified=modified,
+        revision=revision,
         company=company,
-        drop_zero_counts=(drop_zero_app_counts
-                          and bool(_meta_body_text(blobs).strip())),
+        drop_thumbnail=drop_thumbnail,
+        drop_zero_app_counts=drop_zero_app_counts,
     )
-    blobs[APP_PART] = app_bytes
-    written.update(app_set)
-
-    if drop_thumbnail:
-        blobs.pop(THUMB_PART, None)
-        rels = blobs.get(RELS_PART)
-        if rels is not None:
-            rewritten = _meta_drop_thumbnail_rel(rels)
-            if rewritten is not None:
-                blobs[RELS_PART] = rewritten
 
     dest = Path(out) if out is not None else src
     if not dest.parent.exists():
         raise ValueError("output directory does not exist: " + str(dest.parent))
-    _meta_write_package(dest, infos, blobs, comment)
+    _meta_write_package(dest, infos, scrubbed_blobs, comment)
 
     after = metadata_fingerprints(dest)
     removed = [m for m in before["markers"] if m not in after["markers"]]
@@ -1084,6 +1132,28 @@ def _detemplate_zoom(blobs: dict, changed: list, do_it: bool) -> None:
             changed.append(SETTINGS_PART)
 
 
+def _detemplate_apply(blobs: dict, *, drop_styles_with_effects: bool = True,
+                      drop_custom_xml: bool = True,
+                      normalize_rsids: bool = True,
+                      fix_zoom: bool = True, seed=None):
+    """Apply the structural cleanup to an in-memory *blobs* mapping.
+
+    Returns (removed, changed, rsids_mapped).  Mutates *blobs* only; every
+    refusal (ValueError) is raised before the caller writes anything.  Shared
+    by detemplate_structure (which owns the file I/O) and the fused finalize
+    pipeline so both apply exactly the same order of edits.
+    """
+    removed = []
+    changed = []
+    if drop_styles_with_effects:
+        _detemplate_styles_with_effects(blobs, removed, changed)
+    if drop_custom_xml:
+        _detemplate_custom_xml(blobs, removed, changed)
+    mapped = _detemplate_rsids(blobs, changed, seed, normalize_rsids)
+    _detemplate_zoom(blobs, changed, fix_zoom)
+    return removed, changed, mapped
+
+
 def detemplate_structure(path: str | Path, out: str | Path | None = None, *,
                          drop_styles_with_effects: bool = True,
                          drop_custom_xml: bool = True,
@@ -1134,15 +1204,14 @@ def detemplate_structure(path: str | Path, out: str | Path | None = None, *,
         raise ValueError(str(src) + " is not a readable .docx package: "
                          + str(exc)) from None
 
-    removed = []
-    changed = []
-
-    if drop_styles_with_effects:
-        _detemplate_styles_with_effects(blobs, removed, changed)
-    if drop_custom_xml:
-        _detemplate_custom_xml(blobs, removed, changed)
-    mapped = _detemplate_rsids(blobs, changed, seed, normalize_rsids)
-    _detemplate_zoom(blobs, changed, fix_zoom)
+    removed, changed, mapped = _detemplate_apply(
+        blobs,
+        drop_styles_with_effects=drop_styles_with_effects,
+        drop_custom_xml=drop_custom_xml,
+        normalize_rsids=normalize_rsids,
+        fix_zoom=fix_zoom,
+        seed=seed,
+    )
 
     if not removed and not changed:
         if dst != src:
@@ -1181,6 +1250,118 @@ def _meta_error_line(exc: BaseException) -> str:
     return " ".join(str(exc).split()) or exc.__class__.__name__
 
 
+# The two public stages finalize_output used to call back to back.  Kept as
+# module-level references so the fused path can tell "the real functions" from
+# a monkeypatched/replaced one (see finalize_output).
+_DETEMPLATE_STAGE = detemplate_structure
+_SCRUB_STAGE = scrub_metadata
+
+
+def _finalize_fused(src: Path, *, created: str | None,
+                    modified: str | None) -> dict:
+    """One-read/one-write equivalent of detemplate_structure + scrub_metadata.
+
+    finalize_output's detemplate=True path used to run two whole-package RMW
+    passes: detemplate read -> edit -> temp-write -> os.replace, then scrub
+    read -> edit -> temp-write -> os.replace (plus its fingerprint reports).
+    Here the package is read once into memory, detemplate edits a private copy
+    (exactly the _detemplate_apply the public function uses), and scrub then
+    edits a copy of that post-detemplate state via _scrub_blobs - so scrub
+    still sees the final structure - and the result is written with the same
+    _meta_write_package (original ZipInfo order/compression/comment, same
+    directory temp file, os.replace) exactly once.
+
+    Observable contract preserved from the two-pass chain:
+    * return dict shape and keys: scrub report + "scrubbed" + "detemplate";
+    * stage order and independence: a refused detemplate leaves the original
+      parts for scrub, and a refused/failed scrub still reports detemplate's
+      result; if detemplate had changed parts and scrub rejects the package
+      before its write, the detemplate-only state is persisted (as the legacy
+      chain had already written it before scrub ran).  If the one combined
+      write fails, nothing is replaced: scrub reports the write error, and a
+      detemplate that actually needed to persist changes reports that same
+      error instead of claiming success for bytes not on disk;
+    * only the real public functions enable fusion; replacing either with a
+      wrapper keeps the legacy sequential calls so instrumentation and its
+      failure injection still work.
+    * A transient write failure on the single combined write is atomic (old
+      package unchanged), unlike the old two-write chain where the first
+      replace could land and the second fail; persistent write failure keeps
+      the legacy two-error report and leaves the old package unchanged.
+    """
+    try:
+        infos, blobs, comment = _meta_read_package(src)
+    except Exception as exc:  # noqa: BLE001 - finalize reports, never raises
+        if isinstance(exc, (OSError, zipfile.BadZipFile, ValueError)):
+            det_error = _meta_error_line(ValueError(
+                str(src) + " is not a readable .docx package: " + str(exc)))
+        else:
+            det_error = _meta_error_line(exc)
+        if not src.is_file():
+            scrub_error = _meta_error_line(ValueError(
+                str(src) + " does not exist or is not a file"))
+        elif isinstance(exc, (OSError, zipfile.BadZipFile)):
+            scrub_error = _meta_error_line(ValueError(
+                str(src) + " is not a readable .docx (zip) package: "
+                + str(exc)))
+        else:
+            scrub_error = _meta_error_line(exc)
+        return {"scrubbed": False, "error": scrub_error,
+                "detemplate": {"error": det_error}}
+
+    extra = {}
+    det_changed = False
+    try:
+        trial = dict(blobs)
+        removed, changed, mapped = _detemplate_apply(trial)
+    except Exception as exc:  # noqa: BLE001 - reported in "detemplate"
+        extra["detemplate"] = {"error": _meta_error_line(exc)}
+        current = blobs
+    else:
+        current = trial
+        det_changed = bool(removed or changed)
+        extra["detemplate"] = {"removed": removed, "changed": changed,
+                               "rsids_mapped": mapped}
+
+    try:
+        before = _metadata_report_from_blobs(current, THUMB_PART in current)
+        scrubbed_blobs, written = _scrub_blobs(
+            src, current, created=created, modified=modified)
+    except Exception as exc:  # noqa: BLE001 - reported in "error"
+        if det_changed:
+            # The legacy detemplate had already replaced the file before
+            # scrub ran; keep that state if this write succeeds.
+            try:
+                _meta_write_package(src, infos, current, comment)
+            except Exception as wexc:  # noqa: BLE001
+                extra["detemplate"] = {"error": _meta_error_line(wexc)}
+        result = {"scrubbed": False, "error": _meta_error_line(exc)}
+        result.update(extra)
+        return result
+
+    try:
+        _meta_write_package(src, infos, scrubbed_blobs, comment)
+    except Exception as exc:  # noqa: BLE001 - reported in "error"
+        write_error = _meta_error_line(exc)
+        if det_changed:
+            # The combined write was the first replace.  _meta_write_package
+            # cleaned its temp and left the original untouched, so no
+            # detemplate bytes landed either: report the same write error for
+            # that stage rather than a success for state not on disk.
+            extra["detemplate"] = {"error": write_error}
+        result = {"scrubbed": False, "error": write_error}
+        result.update(extra)
+        return result
+
+    after = metadata_fingerprints(src)
+    removed_markers = [m for m in before["markers"]
+                       if m not in after["markers"]]
+    result = {"path": str(src), "removed": removed_markers, "set": written,
+              "scrubbed": True}
+    result.update(extra)
+    return result
+
+
 def finalize_output(path: str | Path, *, created: str | None = None,
                     modified: str | None = None,
                     detemplate: bool = False) -> dict:
@@ -1203,7 +1384,11 @@ def finalize_output(path: str | Path, *, created: str | None = None,
     from someone else's file is a different decision from building a fresh one.
     Order is detemplate, then scrub - the two touch disjoint parts, but the
     scrub must be last so the fingerprints it reports on describe the file as
-    it will ship.
+    it will ship.  When both passes are enabled (and neither public stage has
+    been replaced by a wrapper), the order is executed as one in-memory
+    pipeline with a single package read and a single atomic write - see
+    _finalize_fused.  detemplate=False and the env downgrades keep the
+    single-stage paths unchanged.
 
     Environment variables:
 
@@ -1236,6 +1421,23 @@ def finalize_output(path: str | Path, *, created: str | None = None,
     det_on = detemplate and _meta_switch_on("DOCX_DETEMPLATE")
     if not scrub_on and not det_on:
         return {"scrubbed": False, "skipped": "env"}
+
+    if (det_on and scrub_on
+            and detemplate_structure is _DETEMPLATE_STAGE
+            and scrub_metadata is _SCRUB_STAGE):
+        pinned = (os.environ.get("DOCX_META_NOW") or "").strip()
+        if pinned and ISO_SECONDS.match(pinned):
+            if created is None:
+                created = pinned
+            if modified is None:
+                modified = pinned
+        try:
+            src = Path(path)
+        except Exception as exc:  # noqa: BLE001 - see the docstring above
+            line = _meta_error_line(exc)
+            return {"scrubbed": False, "error": line,
+                    "detemplate": {"error": line}}
+        return _finalize_fused(src, created=created, modified=modified)
 
     extra = {}
     if det_on:

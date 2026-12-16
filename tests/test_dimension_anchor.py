@@ -24,8 +24,9 @@ What this file guards, and what must not move:
 
   A. the anchor fires for a literal exponent, with and without whitespace
   B. it fires identically for the already-braced spelling (parity, not a new rule)
-  C. real fractions survive untouched — ``E=V/m``, ``v=s/t``, ``p=F/A``,
-     ``I=U/R``, ``n=m/M``, ``ρ=m/V``, ``a/b``, ``10/10k``
+  C. fractions survive the unit anchor — ``E=V/m``, ``v=s/t``, ``p=F/A``,
+     ``I=U/R``, ``n=m/M``, ``ρ=m/V``, ``a/b``; P49 numeric-coefficient
+     precedence gives ``10/10k`` -> coefficient 10/10 with k outside, not a unit chain
   D. a letter-base power that is *not* attached to a unit chain stays a fraction
   E. ``_left_boundary_ok`` is unchanged: ``=`` and letters still block a span
 """
@@ -108,7 +109,7 @@ def test_literal_and_braced_exponent_agree(literal: str, braced: str):
     assert conv(literal) == conv(braced), (conv(literal), conv(braced))
 
 
-# ---------------------------------------------------------------- C. 真分式不变
+# ------------------------------------------- C. 分式不被量纲锚点吞并（P49 见 10/10k）
 REAL_FRACTION_CASES = [
     ("E=V/m", r"E=\frac{V}{m}"),
     ("v=s/t", r"v=\frac{s}{t}"),
@@ -117,7 +118,7 @@ REAL_FRACTION_CASES = [
     ("n=m/M", r"n=\frac{m}{M}"),
     ("\u03c1=m/V", r"\rho =\frac{m}{V}"),
     ("a/b", r"\frac{a}{b}"),
-    ("10/10k", r"\frac{10}{10k}"),
+    ("10/10k", r"\frac{10}{10}k"),  # P49: numeric coefficient 10/10, k outside
 ]
 
 

@@ -54,7 +54,8 @@ LATEX_CASES = [
     # original linear form,                expected LaTeX
     (r"a/b",                            r"\frac{a}{b}"),
     (r"6/(2+2)",                        r"\frac{6}{2+2}"),
-    (r"10/10k",                         r"\frac{10}{10k}"),
+    # P49：纯数值系数优先，k 是系数外的隐式因子（原快照为 10/(10k)）。
+    (r"10/10k",                         r"\frac{10}{10}k"),
     (r"I = U_{oc}/(R_{0} + R_{L})",     r"I = \frac{U_{oc}}{R_{0} + R_{L}}"),
     (r"U_{A} = (6/2 + 3)/(1/2 + 1/2)",  r"U_{A} = \frac{\frac{6}{2} + 3}{\frac{1}{2} + \frac{1}{2}}"),
     (r"U=IR",                           r"U=IR"),

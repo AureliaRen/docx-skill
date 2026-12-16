@@ -10,8 +10,8 @@ license: MIT
 
 # docx — 离线 docx 处理
 
-`scripts/` 全平铺，**29 个 `.py` + 1 个 `.ps1` = 30 个文件**。**28 个是 CLI**（各自带 `if __name__ == "__main__"`
-守卫，能直接从命令行跑），**`_bootstrap.py` 是唯一的纯库**；这 28 个里 **21 个有 argparse 表面**（`--help` 打印 `usage: …`），另 7 个有 `__main__` 但没有 argparse——6 个只打印一行「是库模块，import 它」自述（`docx_pack` / `docx_utils` / `encoding` / `linear_to_latex` / `math_omml` / `minidom_compat`），`fix_phasor_dot.py` 跑的是自检。另有 `tools/word_accept.py` 做文档级外挂验收（Word COM 实测页码，`--page-probe` 只属于它）。一律 `python -X utf8 scripts/<名>.py ...`，参数以各文件 `main()` 为准。
+`scripts/` 全平铺，**30 个 `.py` + 1 个 `.ps1` = 31 个文件**。**28 个是 CLI**（各自带 `if __name__ == "__main__"`
+守卫，能直接从命令行跑），**`_bootstrap.py` 与 `docx_input.py` 是两个纯库**；这 28 个里 **21 个有 argparse 表面**（`--help` 打印 `usage: …`），另 7 个有 `__main__` 但没有 argparse——6 个只打印一行「是库模块，import 它」自述（`docx_pack` / `docx_utils` / `encoding` / `linear_to_latex` / `math_omml` / `minidom_compat`），`fix_phasor_dot.py` 跑的是自检。另有 `tools/word_accept.py` 做文档级检查（用 Word COM 读取页码，`--page-probe` 只属于它）。一律 `python -X utf8 scripts/<名>.py ...`，参数以各文件 `main()` 为准。
 
 输出约定按脚本而异，这是刻意的：
 
@@ -61,7 +61,7 @@ import _bootstrap                              # noqa: F401
 import _bootstrap  # noqa: F401 —— sys.path + minidom 兜底 + UTF-8 stdio
 ```
 
-两种都行，之后同级模块一律按裸名 import。最小可跑的一段（在本树上实测：两个 import 都解析成功，`\dot{I}` 出来 `limUpp=0`）：
+两种都行，之后同级模块一律按裸名 import。最小可跑的一段（两个 import 都解析成功，`\dot{I}` 出来 `limUpp=0`）：
 
 ```python
 from math_omml import latex_to_omml_safe    # 转换 + 修相量点 + 自检
@@ -71,7 +71,7 @@ el = latex_to_omml_safe(r"\dot{I} = \frac{U}{Z}")
 paragraph._p.append(el)     # paragraph 是 python-docx 的 Paragraph
 ```
 
-去掉那行 `sys.path.insert`，同一个 import 就会抛 `ModuleNotFoundError` —— 在仓库根、`scripts/` 不在路径上时实测过。
+去掉那行 `sys.path.insert`，同一个 import 就会抛 `ModuleNotFoundError` —— 在仓库根、`scripts/` 不在路径上时会抛 `ModuleNotFoundError`。
 
 ## 在解包目录上工作
 
@@ -96,7 +96,7 @@ pack("unpacked/", "out.docx", original="in.docx")
 
 `pack` 会沿用原文件的条目顺序与压缩方式，所以原样往返得到的是等价归档（字节级 diff 不会因为重新 deflate 而变噪音）。`original=` 给了一份缺失、空、或不是 zip 的原文件时会直接抛错，不会静默打出一个丢了继承信息的包。
 
-`unpack` 把归档当**不可信输入**：凡是会落到解包目录之外的条目一律拒绝，抛 `UnsafeArchiveError`，且在写入任何字节之前就抛。被拒的形态如下，每一条都有测试覆盖：
+`unpack` 把归档当**不可信输入**：凡是会落到解包目录之外的条目一律拒绝，抛 `UnsafeArchiveError`，且在写入任何字节之前就抛。被拒的形态如下：
 
 - **`..` 穿越** —— `../escape.txt`，以及反斜杠写法 `..\..\evil.txt`（Windows 上 `zipfile` 层会先把它规整成 `../../evil.txt`，由 `normpath` 检查兜住）。
 - **POSIX 绝对路径** —— `/abs/evil.txt`。
@@ -166,7 +166,7 @@ pack("unpacked/", "out.docx", original="in.docx")
 | 渲染 + 版面自检（PDF、每页 PNG、半空页报告） | `python scripts/docx_preview.py in.docx --pdf out.pdf --pages png/ --lint --json` |
 | 查 / 洗导出 PDF 上的出处 | `python scripts/pdf_scrub.py out.pdf --check`（有指纹 exit 3）→ `python scripts/pdf_scrub.py out.pdf -o clean.pdf` |
 
-常用命令（均已对本机 `--help` 验过 exit=0）：
+常用命令：
 
 ```bash
 python scripts/docx_mathify.py in.docx -o out.docx --report conv.md --tex formulas.tex
@@ -206,11 +206,11 @@ python scripts/docx_section.py pagenums out.docx --template page_of -o out.docx
 
 中间那行的 `lowerRoman start=1` 正是 `docx_toc` 提醒过的情形：该节会把 `i` 打在它物理起始的那一页上，所以**显示页码**与**物理页序**是两个不同的数。
 
-**`pagenums --template` 有五种形态**，中文交付用 `zh`：`第 <PAGE> 页　共 <NUMPAGES> 页`。`页` 与 `共` 之间那个分隔符是**全角空格 U+3000**，不是普通空格——半角那道缝在印刷尺寸上读起来像排版事故。加 `--total sectionpages` 就把第二个域换成 `SECTIONPAGES`，于是「共 Y 页」数的是本节而不是整篇。`zh` 会忽略 `--prefix` / `--suffix`（它自己拼文本），但**不会静默吞掉**：返回的报告里多一条 `"ignored": ["prefix"]` 自报。
+**`pagenums --template` 有五种形态**，中文交付用 `zh`：`第 <PAGE> 页　共 <NUMPAGES> 页`。`页` 与 `共` 之间那个分隔符是**全角空格 U+3000**，不是普通空格——半角那道缝在印刷尺寸上读起来像排版瑕疵。加 `--total sectionpages` 就把第二个域换成 `SECTIONPAGES`，于是「共 Y 页」数的是本节而不是整篇。`zh` 会忽略 `--prefix` / `--suffix`（它自己拼文本），但**不会静默吞掉**：返回的报告里多一条 `"ignored": ["prefix"]` 自报。
 
 总页数是**域，不是字面文字**，这决定了怎么验它。`第 1 页　共 <NUMPAGES> 页` 落到 `footer*.xml` 里时，总数那一段的缓存值是 `1`——因为包还在写的时候，文档一共几页根本不知道；Word 与 LibreOffice 打开文档时才重算这个域。于是五页的文档，PDF 上写 `共 5 页`，XML 里仍是 `1`。**验页脚要看渲染结果，不要看原始 XML**：拿「XML 里应该是 5 页」去查，会在一个完全正确的文档上报错。
 
-`--template custom` 拿 `--prefix` / `--suffix`，并把里面的 **`{page}`** 与 **`{total}`** 按出现顺序展开成 PAGE 与 total 域，所以 `--prefix "{page}/" --suffix " of {total}"` 得到 `1/ of 12`。两个串里都没有占位符时，`custom` 的行为与从前逐字节一致。同一套键在 spec 里同样成立：顶层 `footer_page_numbers`，或者 `section_break` 里的那一个，都接受 `"template": "zh"`，也接受带占位符的 `custom`。
+**`template custom` 拿 `--prefix` / `--suffix`，并把里面的 **`{page}`** 与 **`{total}`** 按出现顺序展开成 PAGE 与 total 域，所以 `--prefix "{page}/" --suffix " of {total}"` 得到 `1/ of 12`。两个串里都没有占位符时，`custom` 把前缀与后缀原样写出。同一套键在 spec 里同样成立：顶层 `footer_page_numbers`，或者 `section_break` 里的那一个，都接受 `"template": "zh"`，也接受带占位符的 `custom`。
 
 **`docx_template.py apply` 带两条独立的公式通道、两套各自的默认值，命令行上互斥：**
 
@@ -219,9 +219,9 @@ python scripts/docx_section.py pagenums out.docx --template page_of -o out.docx
 | `--no-fix-formulas` | marker 通道 —— 成对 `_xx_` / `^xx^` → `vertAlign` run | **开** |
 | `--fix-formulas` | OMML 通道 —— LaTeX / 线性公式 → 原生 Office Math（内部跑 `docx_mathify`） | 关 |
 
-这两个名字看着像一对 `+`/`-`，实际写的是两个不同的 dest（`fix_formulas` / `omml_formulas`），所以早先同传会一边关掉 marker 通道、一边把裸 `_xx_` 标记交给 OMML 转换器 —— 转换随之失败，而 CLI 仍退 `0`。现在是 argparse 冲突，exit `2`。不给 `-o` 时 `apply --to` 就地改写目标、但先写一份 `<文件>.bak`；给了 `-o`，`--to` 那份原文件一个字节都不动。
+这两个名字看着像一对 `+`/`-`，实际写的是两个不同的 dest（`fix_formulas` / `omml_formulas`）。二者互斥：同时传入时由 argparse 报冲突，exit `2`。不给 `-o` 时 `apply --to` 就地改写目标、但先写一份 `<文件>.bak`；给了 `-o`，`--to` 那份原文件一个字节都不动。
 
-**`--fix-formulas` 会把 `docx_mathify` 的退出码原样往上报，包括 `3`。** OMML 通道是就地跑一遍 mathify，而那边的 `3` 意思是「文档已写出，但至少一条公式还是线性文本」—— 唯一一个「有产物 + 非零码」的出口。这里若仍旧报 `0`，就等于把半成品当完成品交给调用方。所以现在 `apply` 返回的就是 mathify 返回的那个值：`1` 和 `2` 原样透传，`3` 也透传为 `3`，只有 `0` 才归零。`--no-fix-formulas` 压根不调 mathify，行为与从前一致。
+**`--fix-formulas` 会把 `docx_mathify` 的退出码原样往上报，包括 `3`。** OMML 通道是就地跑一遍 mathify，而那边的 `3` 意思是「文档已写出，但至少一条公式还是线性文本」—— 唯一一个「有产物 + 非零码」的出口。`apply` 返回的就是 mathify 返回的那个值：`1`、`2`、`3` 原样透传，只有 `0` 归零。`--no-fix-formulas` 不调 mathify。
 
 **marker 通道拆分 run 时保留完整格式。** 每个片段都 deepcopy 原 `w:rPr`（字体、粗斜体、字号、颜色、语言等）；marker 片段先清掉旧 `w:vertAlign`，再通过 schema 顺序表在 `fitText` 之后、`rtl` 之前插入唯一的上下标值；非 marker 片段原属性（含原有 `vertAlign`）不动。片段的 `w:t` 复制源的 `xml:space` 等属性，只有片段以空格开头或结尾时才补 `xml:space="preserve"`。带 `w:br`、`w:tab`、图形等非纯文本内容的 run 被守卫跳过、不计数、不改写。
 
@@ -229,17 +229,17 @@ python scripts/docx_section.py pagenums out.docx --template page_of -o out.docx
 
 `docx_create.py` 读一份 JSON spec。顶层键：`page`、`styles`、`header`、`footer`、`footer_page_numbers`、`blocks`。每个 block 有一个 `type`：
 
-`footer_page_numbers`（顶层或 `section_break` 里）接受 `fmt`、`start`、`align`、`template`、`total`、`prefix`、`suffix`、`page_type`，以及 `font`、`size_pt`、`bold`——这三个作用于承载页码的 run：`font` 与 `size_pt` 文字 run 和域 run 都吃，`bold` 对承载页码数字的域 run 只在真值时生效（精确口径见下表）。它们早先一设就抛 `ValueError`，现在可用；中英混排的页脚里 `font` 会把四个 `w:rFonts` 槽（`ascii` / `hAnsi` / `eastAsia` / `cs`）一起绑死，`第 X 页　共 Y 页` 这种中文前缀才不会退回主题的东亚字体、让数字单独用你指定的那个。
+`footer_page_numbers`（顶层或 `section_break` 里）接受 `fmt`、`start`、`align`、`template`、`total`、`prefix`、`suffix`、`page_type`，以及 `font`、`size_pt`、`bold`——这三个作用于承载页码的 run：`font` 与 `size_pt` 文字 run 和域 run 都吃，`bold` 对承载页码数字的域 run 只在真值时生效（精确口径见下表）。它们作用于承载页码的 run；中英混排的页脚里 `font` 会把四个 `w:rFonts` 槽（`ascii` / `hAnsi` / `eastAsia` / `cs`）一起绑死，`第 X 页　共 Y 页` 这种中文前缀才不会退回主题的东亚字体、让数字单独用你指定的那个。
 
-**`bold` 作用在两类 run 上，而这两类走两套规则——所以 `"bold": false` 与不传 `bold` 不是同一个请求。** 一份 `page_of` 页脚由文字 run（`"Page "`、`" of "`、中文前后缀）和域 run（`PAGE` / `NUMPAGES` 域：页码数字本身，外加它的 begin / separate / end 三根骨架）混成。文字 run 走 `run.font.bold`，三态；域 run 走 `_rpr()`，那里写的是 `if bold:`，两态。拿同一份页脚、把 `font` 与 `size_pt` 按住不动，XML 里的差别就是这三行：
+**`bold` 作用在两类 run 上，而这两类走两套规则——所以 `"bold": false` 与不传 `bold` 不是同一个请求。** 一份 `page_of` 页脚由文字 run（`"Page "`、`" of "`、中文前后缀）和域 run（`PAGE` / `NUMPAGES` 域：页码数字本身，外加它的 begin / separate / end 三根骨架）混成。文字 run 走 `run.font.bold`，三态；域 run 走 `_rpr()`，只有 `bold` 为真值时才写粗体属性。
 
-| `bold` | 文字 run | 域 run（页码数字） | `word/footer1.xml` | `<w:b` |
-|---|---|---|---|---|
-| `true` | `run.font.bold = True` → `<w:b/>` | 十个域 run 全写 `<w:b w:val="1"/>` **加** `<w:bCs w:val="1"/>` | 4232 字节 | 22 处：12 个 `w:b`（每个 run 一个）+ 10 个 `w:bCs` |
-| `false` | `run.font.bold = False` → `<w:b w:val="0"/>`，显式**关** | **一个字节都不写**；`False` 与「没传」走同一分支 | 3912 字节 | 2 处，只在文字 run 上 |
-| 不传 | 什么都不写，继续继承 | 什么都不写 | 3880 字节 | 0 处 |
+| `bold` | 文字 run | 域 run（页码数字） |
+|---|---|---|
+| `true` | `run.font.bold = True` → `<w:b/>` | 写 `<w:b w:val="1"/>` **加** `<w:bCs w:val="1"/>` |
+| `false` | `run.font.bold = False` → `<w:b w:val="0"/>`，显式**关** | **一个字节都不写**；`False` 与「没传」走同一分支 |
+| 不传 | 什么都不写，继续继承 | 什么都不写 |
 
-这三个数就是全部结论：`false` 与不传**差 32 字节**（每个文字 run 16 字节），**两者不等价**；而且这两种写法**都不会给页码数字取消粗体**——数字在域 run 里，而域 run 只在 `bold` 为真值时才会拿到 `w:b`。所以如果页脚的 `Footer` 样式本身是粗体，`"bold": false` 只把 `"Page "` 与 `" of "` 压成不加粗，数字照旧粗着——看着像 bug，其实是本文写明的行为。要么在样式层关掉粗体，要么让 `bold` 保持真值、两类一起粗。（`section_break` 的 `header_bold` / `footer_bold` 是另一回事：那两个写的是纯文字 run、里面没有域，所以 `false` 是干净的显式关——实测唯一那个 run 上就是一条 `<w:b w:val="0"/>`——「不加粗」这个意思成立。）
+`false` 与不传**不等价**：前者在每个文字 run 上显式写入 `<w:b w:val="0"/>`，后者不写任何东西、让文字 run 继续继承。而且这两种写法**都不会给页码数字取消粗体**——数字在域 run 里，而域 run 只在 `bold` 为真值时才会写 `w:b`。所以如果页脚的 `Footer` 样式本身是粗体，`"bold": false` 只把 `"Page "` 与 `" of "` 压成不加粗，数字照旧粗着——这是本文写明的行为。要么在样式层关掉粗体，要么让 `bold` 保持真值、两类一起粗。（`section_break` 的 `header_bold` / `footer_bold` 是另一回事：那两个写的是纯文字 run、里面没有域，所以 `false` 是干净的显式关，能取消粗体。）
 
 | `type` | 字段 |
 |---|---|
@@ -257,11 +257,11 @@ python scripts/docx_section.py pagenums out.docx --template page_of -o out.docx
 | `section_break` | `start_type`，可选 `page`、`header` / `footer`（及其 `_align` / `_font` / `_size_pt` / `_bold`）、`footer_page_numbers`（`fmt` / `start` / `align` / `template` / `total` / `prefix` / `suffix` / `page_type`，以及给页码 run 用的 `font` / `size_pt` / `bold`——见上面那张 `bold` 表：`false` 管得到文字 run，管不到域 run）、`different_first_page`、`cols`、`no_footer`、`reuse_last_paragraph`、`apply_to` |
 | `toc` | 可选 `instr` —— 默认 `TOC \o "1-3" \h \z \u`；要图目录就传 `TOC \h \c "图"`。**这是一个域**：Word 必须更新（F9）之后才有条目 |
 
-**spec 的类型真查，不玩真值转换。** `hyperlink`、`static`、`no_mergeformat`、`superscript`、`own_paragraph` 一旦出现，就必须是真 JSON bool；字符串 `"false"`、数字、`null` 等一律报 spec 错误（exit `2`、`ok: false`、不写任何输出）。`format` 限八种合法字符串，`vert_align` 限 `normal` / `baseline` / `superscript` / `subscript`。CLI 的 `ref --format` 只有省略或 `None` 才取默认，显式空串、大小写不对或未知值都是用法错误。`docx_create` 批里的 `static` 引用等全部 block 建完、最终书签集合确定后再按源顺序解析并计入最终 resolved/dangling 报告，所以静态引用可以出现在题注之前或同段的域引用之前；自动推导的静态展示值为空直接用法错误（exit `2`、`ok: false`、不存盘），显式 `cached` 指向不存在的目标则由最终校验报告（通常 exit `1`、无产物）。域模式和直接单条调用仍是立即写入。数值型 `header` / `footer` 的 `0`、`0.0` 和负数现在照其文本写出，只有缺失或 `null` 才省略对应页眉页脚部件。
+**spec 的类型真查，不玩真值转换。** `hyperlink`、`static`、`no_mergeformat`、`superscript`、`own_paragraph` 一旦出现，就必须是真 JSON bool；字符串 `"false"`、数字、`null` 等一律报 spec 错误（exit `2`、`ok: false`、不写任何输出）。`format` 限八种合法字符串，`vert_align` 限 `normal` / `baseline` / `superscript` / `subscript`。CLI 的 `ref --format` 只有省略或 `None` 才取默认，显式空串、大小写不对或未知值都是用法错误。`docx_create` 批里的 `static` 引用等全部 block 建完、最终书签集合确定后再按源顺序解析并计入最终 resolved/dangling 报告，所以静态引用可以出现在题注之前或同段的域引用之前；自动推导的静态展示值为空直接用法错误（exit `2`、`ok: false`、不存盘），显式 `cached` 指向不存在的目标则由最终校验报告（通常 exit `1`、无产物）。域模式和直接单条调用仍是立即写入。数值型 `header` / `footer` 的 `0`、`0.0` 和负数照其文本写出，只有缺失或 `null` 才省略对应页眉页脚部件。
 
 **段落的 `bottom_border: false` 是显式关闭，不是空操作。** 先删本段直接的 `w:pBdr`；若样式继承链（按 python-docx 基样式由近到远）仍有有效底边，就按 schema 顺序写显式的 `<w:pBdr><w:bottom w:val="nil"/></w:pBdr>` 将其压掉。继承值本身是 `nil`/`none` 时不重复写，普通无底边段落也不会多出空 `pBdr`；`true` 与其余边框设置行为不变。
 
-**spec 在写出任何一段之前先被校验；未知键与未知 block type 都是错误，不是 no-op。** 早先 `{"blockz": [...]}` 会造出一份合法但空白的文档、打印 `"blocks": 0`、退出 `0`，作者根本看不出内容没进去。现在一律 exit `2`，一行报错点名出问题的键，拼写接近时还给提示：
+**spec 在写出任何一段之前先被校验；未知键与未知 block type 都是错误，不是 no-op。** 例如 `{"blockz": [...]}` 会以 exit `2` 拒绝并报错，而不是造出一份合法但空白的文档、打印 `"blocks": 0`、退出 `0`。一行报错点名出问题的键，拼写接近时还给提示：
 
 ```
 spec: unknown key "blockz" (did you mean "blocks"?); valid keys here: blocks, footer, footer_page_numbers, header, page, styles
@@ -270,9 +270,9 @@ blocks[0]: unknown block type 'paragraf' (did you mean "paragraph"?); choose one
 
 exit `2` 的承诺是**什么都没写**，所以改完 spec 直接重试，不用猜是不是留了半份文档。值也不做钳制：超范围的值会连同它本该被钳进去的区间一起报出来。
 
-**spec 的键名必须是目标命令真正读的那个名字，这一条不是白来的。** 校验器只证明键按**本表**的拼法写对了；随后 builder 把值经一个 namespace 对象交给 `cmd_ref` / `cmd_caption`，而它们用 `getattr(args, "name", 默认值)` 取值——**这个写法分不出「没有这个属性」和「属性是 false」**。所以名字对不上就是**静默 no-op**：修复前实测，`{"type": "crossref", "target": "g1", "hyperlink": false}` 依然产出一份含 `<w:hyperlink>` 的文档，`exit 0` 且 `{"ok": true}`——原因是 spec 的正向 `hyperlink` 根本没被读到，`cmd_ref` 当时只查了反向的 `no_hyperlink`。
+**spec 的键名必须是目标命令真正读的那个名字。** 校验器只证明键按**本表**的拼法写对了；随后 builder 把值经一个 namespace 对象交给 `cmd_ref` / `cmd_caption`，而它们用 `getattr(args, "name", 默认值)` 取值——**这个写法分不出「没有这个属性」和「属性是 false」**，所以名字对不上就会成为静默 no-op。
 
-这段历史定下了现在的规则：spec 的 `hyperlink` 是正向显式开启，默认 **false**，与 CLI 一致——不写或显式 `false` 都写裸域 / 裸静态 run，只有显式 `"hyperlink": true` 才把引用包进 `<w:hyperlink>`。反向别名 `no_hyperlink` 只在 spec 明确写出 `"hyperlink": false` 时才由 builder 置位；不写这个键时两个开关都是 false，结果仍是裸的默认形态。`cmd_ref` 读正向开关，并拒绝两个开关同时为真。`tests/test_create_crossref_args.py` 仍从 `docx_crossref.py` 里把 `getattr` 的名字解析出来做全量对照，builder 少传一个就红。
+spec 的 `hyperlink` 是正向显式开启，默认 **false**，与 CLI 一致——不写或显式 `false` 都写裸域 / 裸静态 run，只有显式 `"hyperlink": true` 才把引用包进 `<w:hyperlink>`。反向别名 `no_hyperlink` 只在 spec 明确写出 `"hyperlink": false` 时才由 builder 置位；不写这个键时两个开关都是 false，结果仍是裸的默认形态。`cmd_ref` 读正向开关，并拒绝两个开关同时为真。
 
 `styles[]` 条目接受 `font`、`font_east_asia`、`size_pt`、`bold`、`italic`、`color`、`base`、`outline_level`——最后一个会写 `<w:pPr><w:outlineLvl>`，Word 才把该样式当标题。缺了它，模板自带的 `卷标题` / `ChapterTitle` 在 Word 眼里就是**正文**，长得再像也没用：导航窗格是空的，`TOC \o` 一条也收不到。
 
@@ -334,7 +334,7 @@ print("FAILS:", FAILS)                # 别让一条公式无声消失
 
 **(a) `display: false` 是「行内公式 + 一个零宽 run」。** 承载行内公式的段落里既有 `m:oMath`，**也**有一个 U+200B run。没有它，一条独占整段的行内公式会被 Word **提升**成行间公式——居中、`\sum` 堆起上下限——版面就在作者眼皮底下变了。此后 `docx_read.py --blocks` 会报出一个 `text` 只有一个不可见字符的段落，那是预期读法，不是文档坏了。与 `insert_formula` 规则 2、`docx_mathify` 的单元格分支是同一个手法、同一个理由。
 
-**(b) 一条公式转不成，不中断整篇。** 在一份第三条公式是 `\frac` 的 spec 上实测：
+**(b) 一条公式转不成，不中断整篇。** 例如第三条公式是 `\frac` 时，输出形如：
 
 ```json
 {"ok": false,
@@ -354,9 +354,9 @@ warning: 1 latex block(s) did not convert; the document was written with the LaT
 
 —— 退出码是 **3**，转不成的那一段里留着 LaTeX 原文（普通文字），不是一块空白。这个 payload 里 `ok` 是 `false`，而 `output` 照样指向那个真写出来的文件：**只看 `ok` 会以为什么都没写，要读 `output`。**
 
-**(c) 转换要 `latex2mathml` *和* `MML2OMML.XSL`。** `math_omml` 是在 block 处理函数里延迟 import 的，这是刻意的，所以两台都没有的机器上 `docx_create` 照样能 import、不含公式的 spec 照样能跑。把 `MML2OMML_XSL` 指向一个不存在的文件实测：三个 `latex` block、`formula_failures` 三条、文档照写且三条公式都留成 LaTeX 文本、exit `3` —— 与 `docx_mathify` 缺 XSL 时的结果一样。
+**(c) 转换要 `latex2mathml` *和* `MML2OMML.XSL`。** `math_omml` 是在 block 处理函数里延迟 import 的，这是刻意的，所以两台都没有的机器上 `docx_create` 照样能 import、不含公式的 spec 照样能跑。把 `MML2OMML_XSL` 指向一个不存在的文件时：三个 `latex` block、`formula_failures` 三条、文档照写且三条公式都留成 LaTeX 文本、exit `3` —— 与 `docx_mathify` 缺 XSL 时的结果一样。
 
-一条校准，不然也要花一小时：**`latex2mathml` 容忍缺右括号。** `\frac{a` 会转成一条完全正常的 `m:oMath`；真会抛错的是 `\frac`、`\sqrt`、`\left(`、`x^{`、`\mathrm`、`\overline{`，以及空字符串。写测试或做校验时别拿 `\frac{a` 当坏样本 —— 它过得去，那条测试是为错的理由绿的。
+一条校准：**`latex2mathml` 容忍缺右括号。** `\frac{a` 会转成一条完全正常的 `m:oMath`；真会抛错的是 `\frac`、`\sqrt`、`\left(`、`x^{`、`\mathrm`、`\overline{`，以及空字符串。做校验时别拿 `\frac{a` 当失败用例——它不会报错。
 
 ### 标题默认是黑的
 
@@ -370,7 +370,7 @@ warning: 1 latex block(s) did not convert; the document was written with the LaT
 
 **`cantSplit` 只禁「拆行」，一整页都放不下的表仍然会跨页。** `keep_together` 是请求不是保证：它救的是那种「本来只差两行、结果被切到下一页」的 8 行表，对一页根本装不下的 60 行表无能为力。
 
-`table_caption` 紧跟一个 `table` 现在**默认联动**，不用任何键：caption 段拿到 `keep_with_next`、表首行拿到 `cantSplit`，于是单行题注不会被孤立在上一页页底。中间插任何东西——段落、分页符、另一张表——都会断掉联动，因为「紧跟」是按 block 列表量的，不是猜的。这个联动会改变在它之前写的 spec 的排版结果，这正是目的；真需要旧行为，就在 caption 与表之间放一个段落。
+`table_caption` 紧跟一个 `table` **默认联动**，不用任何键：caption 段拿到 `keep_with_next`、表首行拿到 `cantSplit`，于是单行题注不会被孤立在上一页页底。中间插任何东西——段落、分页符、另一张表——都会断掉联动，因为「紧跟」是按 block 列表量的，不是猜的。这个联动会改变在它之前写的 spec 的排版结果，这正是目的；真需要题注与表格分开，就在 caption 与表之间放一个段落。
 
 ### 按版心比例给图片定宽
 
@@ -402,7 +402,7 @@ report = toc.build_static_toc(doc, levels=(1, 2, 3), pages=["1", "3", "7"],
 #         dropped_entries / dropped_titles / adopted / section_index / inserted_at
 ```
 
-每条目录项长成 `标题 + <w:tab/> + 页码`，套 `toc 1/2/3` 样式，在版心宽度处设一个右对齐、点引线的制表位。这个宽度由 `docx_create.content_width_mm(section)` 算出来，**绝不要硬编码**——六套测试卷的版心实测就分 170 mm 与 160 mm 两种。
+每条目录项长成 `标题 + <w:tab/> + 页码`，套 `toc 1/2/3` 样式，在版心宽度处设一个右对齐、点引线的制表位。这个宽度由 `docx_create.content_width_mm(section)` 算出来，**绝不要硬编码**——不同纸张与页边距下版心宽度可能不同。
 
 值得记住的几个 flag：
 
@@ -417,13 +417,13 @@ report = toc.build_static_toc(doc, levels=(1, 2, 3), pages=["1", "3", "7"],
 | `--adopt-unmarked` | 连本模块没写的旧目录一起替换——默认关，因为那可能是用户自己的 |
 | `--dry-run` | 只报会写什么，不落盘 |
 
-**页码必须是量出来的，不是猜出来的。** `pages=None` 就把页码位留空；要填就用 `tools/word_accept.py --page-probe` 实测，它报的 `paragraph_pages[].displayed_text` 是**读者实际看到的那个号**，取值来自 `Information(WD_ACTIVE_END_ADJUSTED_PAGE)`。`docx_toc.py` 自己没有测量用的 flag：你用 `word_accept.py` 量，再把数字通过 `--pages` 传回来。注意它**不是物理页序**：一个 `lowerRoman start=1` 的节，会把 `i` 打在物理第 8 页上。两遍法（先测量、再写目录）的完整做法与全部坑表见 `references/toc.md`。
+**页码必须是量出来的，不是猜出来的。** `pages=None` 就把页码位留空；要填就用 `tools/word_accept.py --page-probe` 量出，它报的 `paragraph_pages[].displayed_text` 是**读者实际看到的那个号**，取值来自 `Information(WD_ACTIVE_END_ADJUSTED_PAGE)`。`docx_toc.py` 自己没有测量用的 flag：你用 `word_accept.py` 量，再把数字通过 `--pages` 传回来。注意它**不是物理页序**：一个 `lowerRoman start=1` 的节，会把 `i` 打在物理第 8 页上。两遍法（先测量、再写目录）的完整做法与全部坑表见 `references/toc.md`。
 
 重复构建是安全的、幂等的：每条目录项都挂 `_DocxTocEntry…` 书签，`drop_existing_toc` 只删**本模块自己写的**东西——用户自带的那份用内置 `toc 1` 样式的目录不会被动，除非显式传 `adopt_unmarked=True`。
 
 `report` 里几个字段值得记住：`entries` / `levels` / `styles` 是实际落下的条目；`tab_pos_mm` 与 `tab_pos_source` 记录制表位位置及其来源（是量出来的还是推出来的）；`dropped_entries` / `dropped_titles` 是**被丢弃**的条目与标题——这两个非空就要查原因，别当噪音忽略；`adopted` 是认领的旧目录项；`section_index` / `inserted_at` 是插入位置。
 
-`numbered_list` 现在是真的编号了。早先套的是 Word 的 `List Number` **样式**，那个样式不带 `numPr`，段落渲染出来根本没编号；现在是真定义 `abstractNum` + `num` 并挂真 `numId`。两个 block 传同一个 `num_id` 就接成一条序列，要断开就调 `docx_numbering.py restart`。
+`numbered_list` 使用真正的 Word 编号：定义 `abstractNum` + `num` 并挂上 `numId`，而不是仅套用不带 `numPr` 的 `List Number` 样式。两个 block 传同一个 `num_id` 就接成一条序列，要断开就调 `docx_numbering.py restart`。
 
 ```json
 {
@@ -451,7 +451,7 @@ report = toc.build_static_toc(doc, levels=(1, 2, 3), pages=["1", "3", "7"],
 
 `runs[]` 除了 `bold` / `italic` / `underline` / `vert_align`，还收 `color`（字色）与 `highlight`（荧光笔底色）。两者都按 `docx_edit char-format` 的同一套规则校验——`docx_edit.normalize_color` 与 `normalize_highlight` 是唯一来源，所以这里拒 `"color": "F00"` 的方式和那边拒 `--color F00` 一模一样（三位简写不展开）。`color` 是六位十六进制（`#` 可选）或 `auto`；`highlight` 是 `ST_HighlightColor` 名（`yellow`、`darkMagenta`、`none`…），大小写与下划线写法都认。它们经 `RPR_ORDER` 落到 `w:rPr` 的 schema 位置；顺序写错的 run 属性是合法 XML，但会被 Word **静默丢弃**。
 
-**表格单元格与页眉/页脚行都是纯文本。** `header` / `rows` 收字符串或数字，其他形态一律 exit `2`，不再把它的 Python repr 写进单元格——那正是「把 `{"text": "x", "bold": true}` 粘进单元格，产物里出现字面量 `{'text': 'x', 'bold': True}` 且 exit `0`」这个失效模式。富文本请放 `paragraph` 的 `runs`，单元格里的公式不支持（用 `latex` 块）。顶层与 `section_break` 里的 `header` / `footer` 同理。
+**表格单元格与页眉/页脚行都是纯文本。** `header` / `rows` 收字符串或数字，其他形态一律 exit `2`，不会把它的 Python repr 写进单元格（避免把 `{"text": "x", "bold": true}` 变成字面量 `{'text': 'x', 'bold': True}` 却仍 exit `0`）。富文本请放 `paragraph` 的 `runs`，单元格里的公式不支持（用 `latex` 块）。顶层与 `section_break` 里的 `header` / `footer` 同理。
 
 ## 编号与交叉引用
 
@@ -469,7 +469,7 @@ Word 的编号是**两级间接**，本工具链别的脚本从没暴露过这�
 
 ### `define`：级别 run 属性，以及 `--index` 的计数基准
 
-`docx_numbering define` 现在总是在每个 `lvl` 的 `pPr` 之后写
+`docx_numbering define` 总是在每个 `lvl` 的 `pPr` 之后写
 `<w:rPr><w:rFonts w:hint="default"/></w:rPr>`（按 `CT_Lvl` 的 schema 顺序，
 与 Word 自己写出的形状一致）。两个可选参数负责字体：`--font NAME` 把
 NAME 写进 `rFonts` 的全部四个槽（`ascii`、`hAnsi`、`eastAsia`、`cs`）；
@@ -502,7 +502,7 @@ NAME 写进 `rFonts` 的全部四个槽（`ascii`、`hAnsi`、`eastAsia`、`cs`�
 
 四个开关的差别是「一个数字」和「读者能据此行动的数字」之间的差别：`\p` 回答**在哪一侧**，`PAGEREF` 回答**在第几页**，`\n` 回答**第几个编号项**，`\r` 回答**相对于谁**。**按句子在问什么挑域**，别按哪个输出看着顺眼挑。
 
-**默认写裸域；`--hyperlink` 才显式加包壳。** `--format default` 写出的是一个裸的 5-run `REF <bookmark> \h ...` 复合域——与 Word 自己插普通交叉引用时的形状一致。`\h` 只是域的一个开关，告诉 Word 把重算后的结果当成超链接；它不是包里的 `<w:hyperlink>` 元素。`--hyperlink` 才会把整个域再包进 `<w:hyperlink w:anchor="...">`，提供一个不依赖字段更新的可点击壳。Word COM 实测：裸域默认下 `Document.Hyperlinks.Count` 为 `0`；显式包壳后每个引用都报成一条超链接，`SubAddress` 就是它的书签名。`--no-hyperlink` 保留为裸域默认的兼容别名，与 `--hyperlink` 互斥；两个一起传是用法错误（exit `2`）。`--static` 遵守同一规则：默认一个裸 `<w:r>`，只有 `--hyperlink` 才在它外面包 `<w:hyperlink>`。
+**默认写裸域；`--hyperlink` 才显式加包壳。** `--format default` 写出的是一个裸的 5-run `REF <bookmark> \h ...` 复合域——与 Word 自己插普通交叉引用时的形状一致。`\h` 只是域的一个开关，告诉 Word 把重算后的结果当成超链接；它不是包里的 `<w:hyperlink>` 元素。`--hyperlink` 才会把整个域再包进 `<w:hyperlink w:anchor="...">`，提供一个不依赖字段更新的可点击壳。在 Word COM 中：裸域默认下 `Document.Hyperlinks.Count` 为 `0`；显式包壳后每个引用都报成一条超链接，`SubAddress` 就是它的书签名。`--no-hyperlink` 保留为裸域默认的兼容别名，与 `--hyperlink` 互斥；两个一起传是用法错误（exit `2`）。`--static` 遵守同一规则：默认一个裸 `<w:r>`，只有 `--hyperlink` 才在它外面包 `<w:hyperlink>`。
 
 > **编号参考文献列表的引用。** 读者看到的序号来自段落的列表编号（`w:numPr`），不在书签文字里。对跨住整条文献的书签用 `--format default` 或 `--format full`，取到的是条目正文，不是 `[1]`。从参考文献段引用某条文献要用 `--format relative-context`（`\r`）或 `--format paragraph-number`（`\n`）；它们缓存的结果才是 `[1]` 这样的列表号。
 
@@ -535,8 +535,8 @@ spec builder 用的就是它，等整篇文档写完后统一校验锚点。
 `REF` / `PAGEREF`）或自己的纯文本 run（`--static`）。显式给的
 `--cached` 值对批里每个 target 都生效。
 
-返回的 JSON 保留旧的单目标字段（`target`、`cached`、`switch`、`field`、
-`anchor`、`hyperlink` 等），它们镜像**第一个** target；同时新增
+返回的 JSON 保留单目标字段（`target`、`cached`、`switch`、`field`、
+`anchor`、`hyperlink` 等），它们镜像**第一个** target；另有
 `references`：按输出顺序每个 target 一个对象，含 `target`、`cached`、
 `switch`、`field`、`anchor` 与 `hyperlink`（空缓存时附带
 `warning: "empty-cached"`）。`--static` 下 `switch` 与 `field` 为
@@ -557,16 +557,9 @@ spec builder 用的就是它，等整篇文档写完后统一校验锚点。
 | 在它上面加一张图 | 自动重编号 | 得重跑命令 |
 
 两种形态默认都是裸的；`--hyperlink` 才会给对应的那一种加上
-`<w:hyperlink>` 包壳。咬人的是第三行。Word 16.0 实测，整篇 `Fields.Update()` 后导 PDF，用 PyMuPDF 读回 span：
+`<w:hyperlink>` 包壳。关键在第三行：整篇 `Fields.Update()` 后导出 PDF 时，域结果是否保留上标取决于 `\* MERGEFORMAT`。带它的域结果保持上标；用 `--no-mergeformat` 关闭它，Word 会从书签目标重新渲染域结果，下一次更新就把上抬的效果抹掉；`--static` 没有域可重绘，外观不依赖域更新。
 
-```
-域 + \* MERGEFORMAT     '1'  sz 7.0  y 197.18     上抬 2.52 pt、半字号
-域 + --no-mergeformat   '1'  sz 11.0 y 199.70     上标没了
---static                '1'  sz 7.0  y 197.18     与第一行一致
-正文                    sz 11.0 y 199.70          基线，供对照
-```
-
-所以 `MERGEFORMAT` **不是装饰**：没有它，Word 会从书签目标重新渲染域结果，下一次更新就把上抬的效果抹掉——**而导 PDF 正好就是一次更新**。它默认就写；`--no-mergeformat` 只用来复现这个故障。
+所以 `MERGEFORMAT` **不是装饰**：没有它，Word 在下一次更新时会抹掉上标——**而导 PDF 正好就是一次更新**。它默认就写；`--no-mergeformat` 只用来显式关闭这一行为。
 
 `--static` 用在你要让外观**结构性**成立、而不是靠一个开关撑着的时候——比如流水线上还有别的东西会重建域，或者文档必须在不更新域的阅读器里也是对的。代价要清楚：编号从此不跟题注走，增删图表就得重跑。**文档还在改的时候用域形式（默认）**；`--static` 是收尾那一遍用的。
 
@@ -617,16 +610,18 @@ wrapper 的内层片段，如 `8-10`）、`targets`、`numbers`、`cached`（原
 
 两个入口共用一个引擎（`math_omml.py`）：
 
-- **`docx_mathify.py` —— 批量。** 扫全篇，把写成 Unicode 字符 + 真上下标 run 的公式（`U`+sub`oc`、`√2`、`1kΩ=10³Ω`、`∠53.1°`）转成原生 OMML，中文行文、表格结构、字号都不动。`--dry-run` 只报不写；`--report md` 记下每对 before/after，另给计数与「哪些片段走了免排版阶」的逐段表。`--inplace` 会先写一份 `<名>.bak.docx`；`--inplace` 与 `-o` 同传是用法错误（exit `2`），因为落点无法判定；`-o` 与 `--dry-run` 同传同样是 exit `2` —— dry-run 一个文件都不写，`-o` 指定的落点永远不可能产生，原先却会静默并回显一个根本没被创建的路径。
+- **`docx_mathify.py` —— 批量。** 扫全篇，把写成 Unicode 字符 + 真上下标 run 的公式（`U`+sub`oc`、`√2`、`1kΩ=10³Ω`、`∠53.1°`）转成原生 OMML，中文行文、表格结构、字号都不动。`--dry-run` 只报不写；`--report md` 记下每对 before/after，另给计数与「哪些片段走了免排版阶」的逐段表。`--inplace` 会先写一份 `<名>.bak.docx`；`--inplace` 与 `-o` 同传是用法错误（exit `2`），因为落点无法判定；`-o` 与 `--dry-run` 同传同样是 exit `2` —— dry-run 一个文件都不写，`-o` 指定的落点不可能产生，因此是用法错误。
 - **`insert_formula.py` —— 单条。** 吃 LaTeX，把一条公式插进解包目录的锚点上。
 
-**P47 批处理与线性式行为。** 编号末尾的 `(N)` 前至少要有非换行空白作分隔，剥掉编号后的正文必须仍是完整公式（括号配平、有操作数与运算符、不以运算符或反斜杠结尾）；`y=sin(2)`、`f(x)=log(2)` 不再被误当带编号公式，制表符、NBSP、全角空格可作分隔。`--number-align` 第一遍先给未标号的 `align`/`gather` 行预分配连续编号和标签，第二遍复用并核对行数，因此同一趟里的前向 `\eqref`/`\ref` 能解析；确实缺失的仍为 `?` 并报告。环境外的 align/gather 前缀放首行左列，后缀放末行右列（没有右列则后缀留左列），拼接只在字母接数字或数字接数字处补一个空格并保留源空白。mathify 入口先检查源、输出、报告、TeX 输出与 `--inplace` 备份路径互不冲突（已存在的文件按同文件判定，否则按规范化绝对路径）；冲突时转换前单行 `error: 输出路径冲突：…`、exit `2`、零写盘，`--inplace` 自身独立的 `.bak` 仍合法。守卫 `_mark_commands` 现在 `scripts/docx_mathify.py:570`。
+**批处理与线性式行为。** 编号末尾的 `(N)` 前至少要有非换行空白作分隔，剥掉编号后的正文必须仍是完整公式（括号配平、有操作数与运算符、不以运算符或反斜杠结尾）；`y=sin(2)`、`f(x)=log(2)` 不会被误当带编号公式，制表符、NBSP、全角空格可作分隔。`--number-align` 第一遍先给未标号的 `align`/`gather` 行预分配连续编号和标签，第二遍复用并核对行数，因此同一趟里的前向 `\eqref`/`\ref` 能解析；确实缺失的仍为 `?` 并报告。环境外的 align/gather 前缀放首行左列，后缀放末行右列（没有右列则后缀留左列），拼接只在字母接数字或数字接数字处补一个空格并保留源空白。mathify 入口先检查源、输出、报告、TeX 输出与 `--inplace` 备份路径互不冲突（已存在的文件按同文件判定，否则按规范化绝对路径）；冲突时转换前单行 `error: 输出路径冲突：…`、exit `2`、零写盘，`--inplace` 自身独立的 `.bak` 仍合法。守卫 `_mark_commands` 位于 `scripts/docx_mathify.py:611`。
 
 `linear_to_latex.py` 把 ASCII `-` 与 Unicode 减号 U+2212 都纳入二元运算符边界；一元正负号只出现在表达式开头或运算符之后，且只绑定紧邻的下一个因子（`a-b/c` 仍是减法，`-b/c` 负号只到分子）。组合矢量箭头、点、双点、横线、帽子标记包住完整原子：裸 Unicode 希腊字母先变成命令再包在重音里，方括号与圆括号分组整体包住；孤立或不认识的组合标记原样保留，不吞字符。
 
+纯数值系数后紧邻的隐式因子留在分式外：`E_k=1/2mv^2` → `E_{k}=\frac{1}{2}mv^{2}`，`x=1/2at^2` → `x=\frac{1}{2}at^{2}`，`E=3/2kT` → `E=\frac{3}{2}kT`。整个乘积作为分母时，请用括号把它括住：`1/(2mv^2)` → `\frac{1}{2mv^{2}}`，`1/(2πfC)` → `\frac{1}{2\pi fC}`。物理倒数里的括号尤其重要：不写括号时，`1/2πfC` 按系数优先读作 `(1/2)·π·f·C`，`1/4πε_0` 读作 `(1/4)·π·ε_0`；要保留整个乘积分母，应写成 `1/(2πfC)` 或 `1/(4πε_0)`。
+
 `insert_formula.py` 有三条规矩，每一条都是为了让参数冲突当场报错、而不是静默走偏：
 
-- **带锚点插入要报落点。** 写完之后脚本在树上反查新段落，把**实测坐标**追加到 stdout —— body 级锚点是 `at body[3]`，落进表格单元格的是 `at tc[1]`。下标是**容器自身直接子元素的下标**（含 `w:sectPr`、`w:tbl`），所以能直接和 `<w:body>` 的子元素序列对齐核对；它不是你在命令行里传的那个数。
+- **带锚点插入要报落点。** 写完之后脚本在树上反查新段落，把**实际坐标**追加到 stdout —— body 级锚点是 `at body[3]`，落进表格单元格的是 `at tc[1]`。下标是**容器自身直接子元素的下标**（含 `w:sectPr`、`w:tbl`），所以能直接和 `<w:body>` 的子元素序列对齐核对；它不是你在命令行里传的那个数。
 - **`--dump` 与 `--after` / `--before` 同传是用法错误，exit `2`。** `--dump` 只打印 OMML、从不写文档，锚点会被无声吞掉。`--after` 与 `--before` 之间同理互斥。
 - **空 marker 是用法错误，exit `2`。** `--after ""` 会一边看着像打了锚点、一边把公式追加到文档末尾；真想追加到末尾就别写这个 flag。
 
@@ -641,10 +636,10 @@ marker 一个都没命中时 exit `1`，报错里给出实际可搜范围 ——
 | `2` | 用法错误，或转换环境不可用 —— `--dump` 与 `--after` 同传、空 marker、`MML2OMML_XSL` 指向不存在的文件或非良构的 XSLT |
 
 `MathEnvError` 的消息会被压成单行（`" ".join(str(m).split())`），
-保证下游 stderr 消费者每次故障只看到一行（`collapsed`，`math_omml.py:61`）。
+保证下游 stderr 消费者每次错误只看到一行（`collapsed`，`math_omml.py:61`）。
 | `3` | 本脚本不产生：`3` 的意思是「文档已写出、但有一条公式没转成」，而单条插入转不了时一个字节都不写，没有半成品可报（那一档属于 `docx_mathify`、`docx_create` 的 `latex` block、`docx_template apply --fix-formulas`） |
 
-**stderr 契约。** `2` 档只打**恰好一行**、以 `error: ` 前缀、不含 traceback：调用方必须能一行读完整个诊断，而堆栈是缺陷报告、不是用法消息。`1` 档没有这条限制 —— 守卫会把每一条违规命令连同该改写成什么一并列出，多行是它预期的形态。
+**stderr 契约。** `2` 档只打**恰好一行**、以 `error: ` 前缀、不含 traceback：调用方必须能一行读完整个诊断，而堆栈是问题报告、不是用法消息。`1` 档没有这条限制 —— 守卫会把每一条违规命令连同该改写成什么一并列出，多行是它预期的形态。
 
 `linear_to_latex.py` 决定**什么算公式**。它刻意保守，好让正常行文活下来：`[0, 1]`、`f(x, y)`、中文小标题一律不动；`U=IR`、`ΣI=0` 才转。但「认出是一个式子」不等于「需要一个公式对象」——见下面的三阶分流。
 
@@ -655,7 +650,7 @@ marker 一个都没命中时 exit `1`，报错里给出实际可搜范围 ——
 - 显式角标组 —— `S_{甲}`、`m^{2}`；
 - **vulgar fraction 分数符号** —— `½ ¼ ⅓ ⅕ ⅛ ⅐ ↉` 及其余 11 个。
 
-第二条值得单独说，因为这个字符是**隐患**而不是错误。U+00BD 是单个码位，字体把它渲染成小号 `1` + 斜杠 + 下沉 `2`：在一种字体里**看着差不多**、换一种字体就明显不对，于是没有任何一处会报错，问题一直活到打印。19 个 Unicode 分数码位现在全部翻成 `\frac{n}{d}`，而且**单独一个就足以开一个 span** —— `½+1` 没有 `=` 也照样转，`第½章` 里那个孤立的 `½` 也转，两侧的汉字留作文本。
+第二条值得单独说，因为这个字符是**隐患**而不是错误。U+00BD 是单个码位，字体把它渲染成小号 `1` + 斜杠 + 下沉 `2`：在一种字体里**看着差不多**、换一种字体就明显不对，于是没有任何一处会报错，问题一直活到打印。19 个 Unicode 分数码位全部翻成 `\frac{n}{d}`，而且**单独一个就足以开一个 span** —— `½+1` 没有 `=` 也照样转，`第½章` 里那个孤立的 `½` 也转，两侧的汉字留作文本。
 
 分数符号同时是单位文法的**数值锚点**，这正是两种含义的分界：
 
@@ -666,11 +661,11 @@ v=m/s     → v=\frac{m}{s}               公式：m 除以 s
 m/s       → \,\text{m/s}                裸的单位串
 ```
 
-这一列背后的判据**不是**「两边都像单位」—— `m/s` 与 `v=m/s` 在这条测试上完全一样。判据是锚点：左边有数值（`0.5`、`10⁻⁷`、`½`、右括号或幂次）时，单位串是**测量值**。所以 `½ m/s` 与 `0.5 m/s` 走单位路径，`v=m/s` 不走、仍作分式。
+这一列背后的判据**不是**「两边都像单位」—— `m/s` 与 `v=m/s` 在这点上完全一样。判据是锚点：左边有数值（`0.5`、`10⁻⁷`、`½`、右括号或幂次）时，单位串是**测量值**。所以 `½ m/s` 与 `0.5 m/s` 走单位路径，`v=m/s` 不走、仍作分式。
 
-看中间产物时有一条要知道：间距命令（`\,` `\;` `\:` `\!` `\ `）是**一个 token**，不是「反斜杠 + 标点」。（`\qquad` / `\quad` 是字母形的控制序列，本来就单算一个 token；P30 起 `\qquad` 改写成两个控制空格 —— 2 个 NBSP —— 其余正间距命令仍各是一个。P35-A 起 `\!` 产出的就是 `\,` 的产物 —— 一个控制空格 → 一个 NBSP，Times New Roman 12pt 下 ≈3.0pt（两种构造分别量到 2.976 / 3.000pt）—— 并计入 `stats["negspace_as_thin_space"]`：OMML 没有负间距原语，真靠拢的五条路径实测全死，所以给出的是「保留一个细间距标记、方向不反、信息不丢」，而不是把「靠拢」做成「推开」。纯文字降级链（`docx_mathify._PLAIN_CMD`）落的是同一个 NBSP，由 `tests/test_negspace_entry_parity.py` 钉住两条链口径一致。）必须是 —— 否则分式的操作数扫描会把那个反斜杠并进分母，花括号提前收口：`1/2 m/s` 会出成 `\frac{1}{2\},\text{m/s}`，分母渲染成字面的 `2},`。这是本轮之前一直存在的 bug；触发形态是「分式后紧跟单位串」，而那正是物理讲义的大半篇幅。
+看中间产物时有一条要知道：间距命令（`\,` `\;` `\:` `\!` `\ `）是**一个 token**，不是「反斜杠 + 标点」。（`\qquad` / `\quad` 是字母形的控制序列，本来就单算一个 token；`\qquad` 改写成两个控制空格 —— 2 个 NBSP —— 其余正间距命令仍各是一个。`\!` 产出的就是 `\,` 的产物 —— 一个控制空格 → 一个 NBSP，并计入 `stats["negspace_as_thin_space"]`：OMML 没有负间距原语，所以给出的是「保留一个细间距标记、方向不反、信息不丢」，而不是把「靠拢」做成「推开」。纯文字降级链（`docx_mathify._PLAIN_CMD`）落的是同一个 NBSP。）必须是 —— 否则分式的操作数扫描会把那个反斜杠并进分母，花括号提前收口：`1/2 m/s` 会出成 `\frac{1}{2\},\text{m/s}`，分母渲染成字面的 `2},`。触发形态是「分式后紧跟单位串」，在物理讲义这类内容里很常见。
 
-P36-A 起这一族又扩了五条字母形别名和一个裸 `~`。`\negthinspace` / `\negmedspace` / `\negthickspace` 落的产物与 `\!` 完全相同 —— 一个 NBSP，计入同一个 `stats["negspace_as_thin_space"]`；`\medspace` 落的就是 `\:` 的产物、`\thickspace` 落的就是 `\;` 的产物 —— 一个宽度只有一个产物，别名不会和自己的正名分叉。裸 `~` 是 LaTeX 的**不换行空格**，故意分两种形态：`\text{}` / `\textrm{}` 组外改写成控制空格，因为数学态里的字面 NBSP 会被 `latex2mathml` 吃掉（`a\xa0b` 出来是两个相邻 `<mi>`）、间距凭空消失；组内则落字面 NBSP，因为控制空格会把自己的反斜杠印进 `mtext`（交付物里是 `a\&#xA0;b`）。纯文字降级链（`docx_mathify._PLAIN_CMD`）对这几条拼写落的是同一个 NBSP，两条链仍逐字节一致。
+`\negthinspace` / `\negmedspace` / `\negthickspace` 的产物与 `\!` 相同 —— 一个 NBSP，计入同一个 `stats["negspace_as_thin_space"]`；`\medspace` 落 `\:` 的产物、`\thickspace` 落 `\;` 的产物 —— 一个宽度只有一个产物，别名不会和自己的正名分叉。裸 `~` 是 LaTeX 的**不换行空格**，分两种形态：`\text{}` / `\textrm{}` 组外改写成控制空格，因为数学态里的字面 NBSP 会被 `latex2mathml` 吃掉（`a\xa0b` 出来是两个相邻 `<mi>`）、间距凭空消失；组内则落字面 NBSP，因为控制空格会把自己的反斜杠印进 `mtext`（交付物里是 `a\&#xA0;b`）。纯文字降级链（`docx_mathify._PLAIN_CMD`）对这几条拼写落的是同一个 NBSP，两条链产物一致。
 
 
 公式链是三步，缺一步就是半个公式：
@@ -681,13 +676,11 @@ P36-A 起这一族又扩了五条字母形别名和一个裸 `~`。`\negthinspac
 
 `latex_to_omml_lxml(latex, display=False, raw_spacing=False)` 返回带 `xmlns:m` 的元素，直接 append 进 `w:p` 即可；`assert_legal()` 会拒收两类让 Word 报「文件可能已损坏」的结构（`m:num/m:den/m:e/m:sub/m:sup/m:deg/m:fName/m:lim` 内嵌 `<m:oMath>`、`m:rad` 缺 `m:e`）。
 
-`raw_spacing=True` 保留 `\qquad`、`\quad`、`\,`、`\;`、`\:`、`\!` 的 LaTeX 原文（XSLT 会丢掉它们）；P36-A 起 `\medspace`、`\thickspace` 与三条 `\neg*` 同样保留原文 —— 这个开关整条跳过 `keep_spacing()`，别名在这条路径上不改写。
+`raw_spacing=True` 保留 `\qquad`、`\quad`、`\,`、`\;`、`\:`、`\!` 的 LaTeX 原文（XSLT 会丢掉它们）；`\medspace`、`\thickspace` 与三条 `\neg*` 同样保留原文 —— 这个开关整条跳过 `keep_spacing()`，别名在这条路径上不改写。
 **例外：**`\hspace{W}`、`\hspace*{W}`、`\enspace`、`\hskip W`、`\kern W` **始终**被展开为
 NBSP + `w:spacing`，不受此标志影响——`expand_explicit_spaces()` 在 `raw_spacing`
 分支之前无条件运行（`expand_explicit_spaces` `math_omml.py:726`；`keep_spacing` `math_omml.py:955`）。
-这套换算的 ≤0.1pt 是 **Word 口径**：`w:spacing` 只有 Word 认——LibreOffice 完全不生效
-（−60 与 −120 twips 的间隙同为 3.434pt），WPS 12.1.0.29161 也只认 NBSP 底宽（2.977pt，
-Word 是 2.976pt）。跨渲染器不可外推。
+这套换算的精度上限（≤0.1pt）是 **Word 口径**：`w:spacing` 只有 Word 认——LibreOffice 不生效，WPS 也只认 NBSP 底宽。跨渲染器不可外推。
 
 ### 三阶分流：认得出来，未必需要公式对象
 
@@ -703,7 +696,7 @@ Word 是 2.976pt）。跨渲染器不可外推。
 
 ### 纯上下标阶的代价
 
-落到这一阶的 span 会丢数学斜体，`s` 变正体。这是 2026-11-07 拍定的取舍，不是待修缺陷——凡是压根不需要二维排版的东西，本来就该是文本而不是公式对象；做成公式对象意味着改一个字符要开公式编辑器、粘到别处会掉形、行高还被公式引擎撑开。
+落到这一阶的 span 会丢数学斜体，`s` 变正体。这是有意的设计取舍：凡是压根不需要二维排版的东西，本来就该是文本而不是公式对象；做成公式对象意味着改一个字符要开公式编辑器、粘到别处会掉形、行高还被公式引擎撑开。
 
 要斜体就从**输入形状**给，不要从阶层给：把式子写成带上下标的形式（`a=9.8m/s2`，自然落进纯上下标阶），或者在 `docx_create` 的 run spec 里显式写 `vert_align`——`superscript` / `subscript` 布尔值可作别名，而显式 `vert_align` 优先于别名。
 
@@ -716,28 +709,31 @@ Word 是 2.976pt）。跨渲染器不可外推。
 | `MIXED_SUPERSCRIPT` | `True` | 全部 span 走 OMML —— 这是总开关 |
 | `NO_LAYOUT_NEEDED` | `True` | 只停第三阶，纯上下标阶照旧生效 |
 
-`NO_LAYOUT_NEEDED` 坐在 `MIXED_SUPERSCRIPT` **之内**：关掉总开关两者一起停，这才让「`MIXED_SUPERSCRIPT = False` 等价于旧行为」这句话成立。
+`NO_LAYOUT_NEEDED` 坐在 `MIXED_SUPERSCRIPT` **之内**：关掉总开关两者一起停，因此 `MIXED_SUPERSCRIPT = False` 时全部 span 都走 OMML。
 
-与这三阶同时修掉的两处源文本缺陷（连续 Unicode 上标、指数后的单位被读成分式），都写在 [formula-guide](references/formula-guide.md#two-defects-fixed-in-this-round) 里。
+三阶分流之外，连续 Unicode 上标、指数后的单位被读成分式等源文本坑的说明见 [formula-guide](references/formula-guide.md)。
 
 公式字体默认 **Times New Roman**。用环境变量 `MATH_FONT` 覆盖（`MATH_FONT="Cambria Math"` 还原 Word 默认观感；`MATH_FONT=""` 完全不注入）。
 
-`MATH_FONT_EASTASIA` 可独立控制公式内 CJK 字形槽（`w:rFonts/@w:eastAsia`）。不设则跟随
-`MATH_FONT`；设为具体字体名（如 `"SimSun"`）只覆盖东亚字形；设为 `""` 则省略该属性、
-继承周围样式。即使 `MATH_FONT` 为空也生效——P34 修复了 `math_font()` 返回
-`None` 时早退导致东亚槽失效的边界（`MATH_FONT_EASTASIA` 处理，`math_omml.py:91–140`）。
+`MATH_FONT_EASTASIA` 可独立控制公式内 CJK 字形槽（`w:rFonts/@w:eastAsia`）。不设则跟随 `MATH_FONT`；设为具体字体名（如 `"SimSun"`）只覆盖东亚字形；设为 `""` 则省略该属性、继承周围样式。即使 `MATH_FONT` 为空也生效：`math_font()` 返回 `None` 时东亚槽仍由 `MATH_FONT_EASTASIA` 处理（`math_omml.py:91–140`）。
 
 ### 函数名与微分算子要直立
 
-Word 的数学区里单个字母默认是**斜体**（它当变量处理）。数字、运算符、函数名不是变量，必须直立。`latex2mathml` 只在少数场合自带 `m:sty val="p"`（`\sin` / `\log` / `\mathrm{...}`），微软的样式表不再补，于是 `\max\{x,y\}` 过去会以单个 run 落到文档里、文本是字面的 `max{x,y}`，在 Word 里整串斜体。
+Word 的数学区里单个字母默认是**斜体**（它当变量处理）。数字、运算符、函数名不是变量，必须直立。`latex2mathml` 只在少数场合自带 `m:sty val="p"`（`\sin` / `\log` / `\mathrm{...}`），微软的样式表不再补；若不后处理，`\max\{x,y\}` 会以单个 run 落到文档里、文本是字面的 `max{x,y}`，在 Word 里整串斜体。
 
-现在 `latex_to_omml_lxml()` 每次转换都会修（这是排版正确性，不是开关）：`split_runs_for_upright()` 按字符类给 run 分块重建，数字串、运算符、以及白名单里的 34 个函数名各拿各的 `m:rPr/m:sty val="p"`。
+`latex_to_omml_lxml()` 每次转换都会处理（这是排版正确性，不是开关）：`split_runs_for_upright()` 按字符类给 run 分块重建，数字串、运算符、以及白名单里的 34 个函数名各拿各的 `m:rPr/m:sty val="p"`。
 
 **机制是「拆 run」，不是「补属性」。** `m:sty` 是 run 级属性，而一个 run 经常同时装着两类字符：`\frac{dy}{dx}` 的分子出来是单个 run `dy`、分母是单个 run `dx`。给 `dx` 补 `sty=p` 会把 `d` **和 `x`** 一起变直立，比两个都斜更错。自己写后处理必须按字符类把 `m:r` 切开；只加属性的循环表达不了这件事。
 
-对写法的影响：`\mathrm{max}` 仍然推荐——它对别的渲染器、对读 `.tex` 的人都是明确表态——但它不再是**唯一**正确写法。`\max\{x,y\}` 与 `\mathrm{max}\{x,y\}` 现在产出逐段完全相同的 OMML，在 Word 里渲染成同样的像素（实测差异 0 像素；补丁上线前两种字形相差数百到数千像素，随栅格化 DPI 变化——1275×1650 页上 72 dpi 是 371、150 dpi 是 1195）。`\text{max}` 也能直立，但它强制 `m:nor`（正文样式），直立是「碰巧」而不是「因为它是算子」。
+对写法的影响：`\mathrm{max}` 仍然推荐——它对别的渲染器、对读 `.tex` 的人都是明确表态——但它不是**唯一**正确写法。`\max\{x,y\}` 与 `\mathrm{max}\{x,y\}` 产出相同的 OMML，在 Word 里渲染一致。`\text{max}` 也能直立，但它强制 `m:nor`（正文样式），直立是「碰巧」而不是「因为它是算子」。
 
 `UPRIGHT_FUNCS` 刻意不含 `E`：工程与物理文档里的 `E` 几乎总是电动势或能量（斜体变量），一律直立会大面积误伤，而期望算子 `E[·]` 在中文交付物里极少出现。已经带 `m:nor` 或非空 `m:sty` 的 run 整块跳过，所以 `\text{...}` 与上游的决定都保得住。
+
+**上游线性识别。** `linear_to_latex` 会在边界明确时把受支持的裸函数名写成对应的 LaTeX 命令，因此 `sinθ`、`coshθ`、`arcsin(x)` 进入 OMML 后得到直立的函数算子。长名优先：`sinh`、`cosh`、`tanh` 与受支持的 `arcsin`、`arccos`、`arctan` 不会被短前缀截断。一条有界简写还认直接贴在函数前、由一个可选带 `s` 的大写因子构成的乘积：`Fcosθ` → `F\cos\theta`，`Fscosθ` → `Fs\cos\theta`，`Fscoshθ` → `Fs\cosh\theta`。量符号保持斜体，只有算子直立；直接写 `Fs\cosθ` 得到同一个算子。已有的 `\cos`、`\mathrm{cos}`、`\text{cos}` 写法不会被二次改写。
+
+`mgsinθ`、`mvcosθ`、普通标识（`basinθ`、`xcosθ`、`xcos(x)`）以及其他混合形态如 `Fscosineθ` 都不猜。在这条简写里，函数名后直接跟 ASCII 字母也不算参数边界，`Fscosx` 保持原文。边界不确定时，用显式反斜杠、空格或乘号写清楚：`Fs\cosθ`、`Fs cosθ`、`Fs*cosθ`。
+
+**矩阵输入。** 手写分号矩阵如 `[a_{1},b_{1};a_{2},b_{2}]`，在有多行且各行列数相同、单元格非空时转成原生矩阵。带花括号的脚标仅支持紧贴 ASCII 字母或数字底数、脚本体仅含 ASCII 字母数字的单个简单组；不同底数可以各带一组（如 `[a_{1}b^{2},c;d,e]`）。既有无花括号写法如 `a_1^2`、`a^2_1` 保持可用；同底数重复脚本、带花括号与裸写混用、括号基底以及其他复杂或畸形输入仍走原有文本回退。矩阵里的裸函数识别只覆盖线性简写与 `bmatrix` / `pmatrix`，不是对任意 raw LaTeX 或所有矩阵环境的通用保证。示例和回退边界见 [formula-guide](references/formula-guide.md)。
 
 ### cases 与矩阵在 OMML 里是同一个对象
 
@@ -745,7 +741,7 @@ Word 的数学区里单个字母默认是**斜体**（它当变量处理）。�
 
 区别只存在于上游两处：LaTeX 源里的 `\begin{cases}`，以及 MathML 层（`cases` 的每个 `mtd` 带 `columnalign="left"`，矩阵的 `mtd` 不带）。`align_cases_left()` 读的就是 `latex_to_omml_lxml` 手里还留着的 MathML 树，判出之后只改对应的那一个 `m:m`。
 
-**「遍历 `mcJc` 一律改 left」不是选项**——一行代码，会把全篇矩阵一起带歪。对位是按文档序的：只有列数 ≥ 2 的表才产出 `m:m`，两者 1:1。数量对不上时函数**一个都不改**，把原因写进 `stats["cases_align_skipped"]`；赌一个错位，把左对齐挪到矩阵上，没有任何测试能提前发现。
+**「遍历 `mcJc` 一律改 left」不是选项**——一行代码，会把全篇矩阵一起带歪。对位是按文档序的：只有列数 ≥ 2 的表才产出 `m:m`，两者 1:1。数量对不上时函数**一个都不改**，把原因写进 `stats["cases_align_skipped"]`；赌一个错位，把左对齐挪到矩阵上，因此数量对不上时一个都不改。
 
 还有一条会打破直觉的边界：这个映射与 MathML 的 `mtable` 不是严格 1:1。`pmatrix` 里套 `cases` 会出两个 `mtable`、却只有一个 `m:m`——外层矩阵被折成 `m:d` + `m:eqArr`。数「列数 ≥ 2 的表」，别数全部表。
 
@@ -760,7 +756,7 @@ tex = "\frac{1}{2}"      # U+000C + "rac{1}{2}"
 
 这样中招的常用命令有 32 个（`\frac` `\forall` 走 `\f`；`\times` `\text` `\theta` `\tan` `\top` 走 `\t`；`\nabla` `\neq` `\nu` 走 `\n`；`\beta` `\bar` `\begin` `\bmod` 走 `\b`；`\rho` `\right` `\ref` 走 `\r`；`\alpha` `\approx` `\angle` `\array` 走 `\a`；`\vee` `\vec` `\varphi` 走 `\v`），另有 4 个（`\xi`、`\underbrace`、`\underline`、`\underset`）在解析阶段直接报错。更麻烦的是七类转义里有五类**静默**转成一个错的公式而不是抛异常——`rac12`、`2imes3`、`hoV`——所以这是铁律，不是偏好。
 
-JSON 里反斜杠要双写，`docx_create` 的 spec 因此写成 `"latex": "\\frac{a}{b} = c"`——解码后仍是同一个反斜杠。逐命令全表、下游真实后果见 [formula-guide](references/formula-guide.md#latex-in-python-source-must-be-a-raw-string)。
+JSON 里反斜杠要双写，`docx_create` 的 spec 因此写成 `"latex": "\\frac{a}{b} = c"`——解码后仍是同一个反斜杠。逐命令全表、下游真实后果见 [formula-guide](references/formula-guide.md)。
 
 ### 正文字体与公式字体是两层
 
@@ -805,7 +801,7 @@ def _add_mixed(p, text):
 | `$$\sigma=\frac{F}{A}$$ (3-1)` | `$$$$ (3-1)` | 1 |
 | `σ = F/A`（裸线性式、无标记） | 只剩一个零宽空格 | 1 |
 
-真正的机制：探测器把 LaTeX 片段从 run 里拎出来转掉，**作者写的每个 `$` 都原样留在原处**——`$$x$$` 于是就变成「一个正确的公式 + 前后各一个 `$`」。因为公式本身是对的、摘要行也是干净的，检查它只能回读 `w:t` 去 grep 残留美元符，不能信「失败 0」。行间公式绝不要写成 `$$...$$`：用 `docx_create` 的 `latex` block 配 `"display": true`（或 `insert_formula.py --display`），那条路根本不经过标记层。正文里单独一个货币美元符也不用转义——`单价 $5 一件` 原样保留，写成 `\$` 反而会在页面上留一个可见的反斜杠。完整机制与批量检查片段见 [formula-guide](references/formula-guide.md#doubled-dollars-are-not-a-marker)。
+真正的机制：探测器把 LaTeX 片段从 run 里拎出来转掉，**作者写的每个 `$` 都原样留在原处**——`$$x$$` 于是就变成「一个正确的公式 + 前后各一个 `$`」。因为公式本身是对的、摘要行也是干净的，检查它只能回读 `w:t` 去 grep 残留美元符，不能信「失败 0」。行间公式绝不要写成 `$$...$$`：用 `docx_create` 的 `latex` block 配 `"display": true`（或 `insert_formula.py --display`），那条路根本不经过标记层。正文里单独一个货币美元符也不用转义——`单价 $5 一件` 原样保留，写成 `\$` 反而会在页面上留一个可见的反斜杠。完整机制与批量检查片段见 [formula-guide](references/formula-guide.md)。
 
 ### 相量点（`\dot{}`）必须收尾
 
@@ -814,17 +810,11 @@ def _add_mixed(p, text):
 分三层说清楚，别会错意：
 
 1. **`latex_to_omml_lxml()` 本身不修** —— 它是纯转换函数，`\dot{I}` 出来仍是 `limUpp=1 / acc=0`。
-2. **两个 CLI 已内置修复，正常走 CLI 不会出丑态** —— `docx_mathify.py` 的 `_to_omml()` 是所有转换的唯一出口、`insert_formula.py` 在 `_omml_stdlib()` 内转完即修；两者都计数，汇总行报「修正相量点 N」。
+2. **两个 CLI 已内置处理，正常走 CLI 不会出丑态** —— `docx_mathify.py` 的 `_to_omml()` 是所有转换的唯一出口、`insert_formula.py` 在 `_omml_stdlib()` 内转完即修；两者都计数，汇总行报「修正相量点 N」。
 3. **手写调用方用 `latex_to_omml_safe()`，什么都不用管。** 那个包装器就是「转换 + `fix_phasor_dots` + 再 `assert_legal`」，所以 `\dot{I}` 出来就是 `m:acc`、`limUpp == 0`；`docx_mathify`、`insert_formula` 与 `docx_create` 的 `latex` block 全走它。
-   现在去摸裸的 `latex_to_omml_lxml` 变成一个刻意的选择，它的 docstring 开头就用 ⚠️ 写着：纯转换、不修相量点、不做任何后处理。只有确实要拿未修的原始 OMML 自己再过一遍时才走这条路 —— 那时自己调 `fix_phasor_dots(el)`，顺手断言 `limUpp == 0` 自证。
+   直接调用裸的 `latex_to_omml_lxml` 是刻意的选择，它的 docstring 开头就用 ⚠️ 写着：纯转换、不修相量点、不做任何后处理。只有确实要拿未修的原始 OMML 自己再过一遍时才走这条路 —— 那时自己调 `fix_phasor_dots(el)`，顺手断言 `limUpp == 0` 自证。
 
-实测基准：
-
-```
-İ=U/Z 成立                   → 修正相量点 1 / oMath=1 limUpp=0 acc=2 TNR=16
-电流 İ_{L}+İ_{C} = İ 成立     → 修正相量点 3 / oMath=1 limUpp=0 acc=6
-İ_{L}+İ_{C}（无运算符，不转） → oMath=0   ← 正常：find_math_spans 要求有运算符/等式
-```
+行为要点：带运算符或等式的式子（如 `İ=U/Z`、`İ_{L}+İ_{C} = İ`）会转为公式并修正相量点（`limUpp=0`）；没有运算符或等式的 `İ_{L}+İ_{C}` 不转换（`oMath=0`），因为 `find_math_spans` 要求有运算符或等式。
 
 自检：`python scripts/fix_phasor_dot.py`。
 
@@ -836,44 +826,16 @@ def _add_mixed(p, text):
 <m:d><m:dPr><m:sepChr m:val="−"/></m:dPr><m:e/><m:e>…</m:e></m:d>
 ```
 
-Word 把这个空的 `m:e` 画成**括号里**的一个空方块。别的地方全对，所以它特别能躲过检查：公式本身是对的、分式是真分式、`docx_mathify` 摘要行干净、退出码 `0`；而本轮之前 `docx_validate` 根本没有 OMML 检查——一份带十个空方块的文档照样返回 `{"ok": true}`。
+Word 把这个空的 `m:e` 画成**括号里**的一个空方块。别的地方全对，所以它特别能躲过检查：公式本身是对的、分式是真分式、`docx_mathify` 摘要行干净、退出码 `0`；若校验器不检查 OMML，带空方块的文档仍可能返回 `{"ok": true}`。
 
 先纠正两个想当然的读法：
 
 1. **不是圆括号专属。** `\left[-x\right]`、`\left|-x\right|`、`\left\{-x\right\}` 各产一个空 `m:e`。
 2. **也不是 `\left`/`\right` 专属。** 裸写的 `(-\frac{y}{x})` 一样产 `m:d`、一样空槽——只有 `\left…\right` 才会给 `mo` 打 `fence="true"`，而 XSL 根本不读这个属性。也就是说**没有哪种括号写法可以换**：两种写法都坏，也由下面同一道 pass 一起修好——没有任何组需要手改写。
 
-实测（1.3.0 管线，`latex_to_omml_safe`，数 `m:d` / 空 `m:e` / `m:sepChr`）：
+正常组不变；只有组内首项为一元符号且组内没有后续运算符或分隔符的形态会受影响。该 pass 会把该符号与其后一项包进一个 `mrow`，使转换结果成为一个非空 `m:e`。`\left(…\right)` 与裸括号、方括号、花括号、绝对值与双竖线写法都走同一道 pass；只要组内后面还有 `+` 或 `,`，XSL 就把它当分隔符，负号正常留在第一个槽里，不需要改写。`\left(\right)` 是唯一救不了的形态（组内没有内容可配对），`assert_legal()` 会因空槽直接抛错。不产生 `m:d` 的 `\left.\frac{a}{b}\right|` 与 `\left\langle -x\right\rangle` 不适用此规则。因此正常写法无需改写，只有本来就空的 `()` 或 `\left(\right)` 会被拦下——要补的是内容，不是换括号。
 
-| LaTeX | 空 `m:e` | `sepChr` |
-|---|---|---|
-| `\left(x\right)` / `\left(x+y\right)` / `\left(\frac{a}{b}\right)` | 0 | `''` / `'+'` / `''` |
-| `\left(-x\right)` | **1** | `'−'` |
-| `\left(-x y\right)` | **1** | `'−'` |
-| `\left(-1\right)` | **1** | `'−'` |
-| `\left(-\frac{y}{x}\right)` | **1** | `'−'` |
-| `\left(+\frac{a}{b}\right)` | **1** | `'+'` |
-| `\left(\mp x\right)` | **1** | `'∓'` |
-| `\left[-x\right]` / `\left\{-x\right\}` | **1** | `'−'` |
-| `(-\frac{y}{x})` / `(-x)` / `[-x]` / `\{-x\}` | **1** | `'−'` |
-| `\left(\right)` | **1**（现在会被 `assert_legal` 拦下） | `''` |
-| `\left(-x+y\right)` | 0 | `'+'` |
-| `(-\frac{a}{b}+1)` | 0 | `'+'` |
-| `(-x,\ y)` | 0 | `','` |
-| `\left(-1+2\right)` / `\left(-\infty\right)` / `\left(\pm x\right)` | 0 | `''` |
-| `\left[-(a+b)\right]` / `\left(\frac{-y}{x}\right)` | 0 | `''` |
-
-`sepChr` 这一列是 **pass 之后**的值。三行「本来不坏」的——`\left(-x+y\right)`、`(-\frac{a}{b}+1)`、`(-x,\ y)`——pass 之前是「一个槽装全部、`sepChr` 为空」，表里写的是 pass 之后读到的值。
-
-绝对值组不例外：`\left| -x \right|` 与裸写的 `|-x|` 各产一个空 `m:e`；双竖线写法一样——`\left\|-x\right\|`、`\|-x\|`、`\left\Vert -x\right\Vert` 在 pass 之前都是 `['', 'x']` + `sepChr='−'`，pass 之后都是 `['−x']` + `''`。竖线会把 Markdown 表格的单元格切断，所以这几条写在表外。压根不产 `m:d` 的形态——`\left.\frac{a}{b}\right|` 与 `\left\langle -x\right\rangle`——不在此列。
-
-表里最后五行说明判据比「组首有一元符号」要窄：只要组内后面还有 `+`（或 `,`），XSL 就把它当分隔符，负号正常留在第一个槽里——`(-\frac{a}{b}+1)` 实测 `sepChr='+'`、`(-x,\ y)` 实测 `','`，两者都是 0 空槽。
-
-`\left(\right)` 是 wrap pass 唯一救不了的形态：组内没有第二项可以跟符号配对。但它也不会再静默落地——`assert_legal()` 现在会因这个空槽直接抛错，转换当场失败，而不是把空方块写进文档。
-
-**所以键盘上不用改任何东西。** 升级之后，`\left(…\right)` 组与普通 `(…)` 组都是 **0** 空槽：哪种读着顺就写哪种，不必为了绕坑去套花括号、也不必把 `\left`/`\right` 拆掉。唯一仍会被拦下的，是**本来就空**的组——`()` 或 `\left(\right)`——那个要补的是内容，不是换括号。
-
-**根因在样式表，不在本 skill。** 把 `latex2mathml` 产出的 MathML 直接喂微软的 `MML2OMML.XSL`，中间不经过任何 skill 代码，出来的还是同一个坏 `m:d`：
+**源头在样式表，不在本 skill。** 把 `latex2mathml` 产出的 MathML 直接喂微软的 `MML2OMML.XSL`，中间不经过任何 skill 代码，出来的还是同一个坏 `m:d`：
 
 ```python
 from lxml import etree
@@ -885,9 +847,9 @@ out = xslt()[0](mml).getroot()
 print(etree.tostring(out, encoding='unicode').count('<m:e/>'))   # 1
 ```
 
-**修法在 XSL 上游。** `wrap_leading_unary_in_delim()`（`scripts/math_omml.py`）在转换之前走一遍 MathML 树：某个定界组以一元 `−` / `-` / `+` / `±` / `∓` 开头、且组内还有第二项时，把这个符号和它后面那一项一起包进一个 `mrow`。XSL 于是只看到一个项（原来是两个）、不产生分隔符，本来坏掉的那一组就变成一个非空 `m:e`。`\left…\right` 与裸括号两种写法都走这道 pass，所以本轮都归零；次数累进 `stats["delim_wraps"]`。
+**修法在 XSL 上游。** `wrap_leading_unary_in_delim()`（`scripts/math_omml.py`）在转换之前走一遍 MathML 树：某个定界组以一元 `−` / `-` / `+` / `±` / `∓` 开头、且组内还有第二项时，把这个符号和它后面那一项一起包进一个 `mrow`。XSL 于是只看到一个项（原来是两个）、不产生分隔符，本来坏掉的那一组就变成一个非空 `m:e`。`\left…\right` 与裸括号两种写法都走这道 pass，次数累进 `stats["delim_wraps"]`。
 
-pass 碰不到的组逐字节不变：`\left(a+b\right)` 原本就是 `sepChr='+'` 两槽，现在还是；`\left(a,\ b\right)` 原本是 `','`，现在还是。另有三个「没有空槽」的组**会**被重新分组，动的只是结构：pass 之前是一个槽装下整段、`sepChr` 为空；pass 之后是两个槽、分隔符是组内真正的运算符——`\left(-x+y\right)` `['−x+y'], ''` → `['−x','y'], '+'`，`(-\frac{a}{b}+1)` `['−a/b+1'], ''` → `['−a/b','1'], '+'`，`(-x,\ y)` `['−x, y'], ''` → `['−x',' y'], ','`。三者 Word 画出来一样，空分隔符不是渲染特性，只是转换在还没有槽边界时的默认形态。
+pass 不碰的组逐字节不变（如 `\left(a+b\right)`、`\left(a,\ b\right)`）。另有三个没有空槽的组会被重新分组，动的只是结构：`\left(-x+y\right)`、`(-\frac{a}{b}+1)`、`(-x,\ y)` 由「一个槽装下整段、空分隔符」变为「两个槽、分隔符是组内真正的运算符」。三者 Word 画出来一样，空分隔符只是转换在还没有槽边界时的默认形态。
 
 **查一份已经交付出去的文档**，数 `m:d` 底下带空 `m:e` 的：
 
@@ -903,27 +865,11 @@ bad = [d for d in root.iter("{%s}d" % M)
 print(len(bad))          # 0 才是干净的
 ```
 
-`docx_validate` 现在把同一件事报成 `omml_empty_slot` issue（只报不崩：`ok` 与退出码都不变），`assert_legal()` 也把「`m:d` 里的空 `m:e`」列为第三类结构错误，与 `m:oMath` 嵌套、`m:rad` 缺 `m:e` 并列，所以刚转出来的公式不可能再无声无息地落进文档。完整机制、更宽矩阵与相邻的坑见 [formula-guide](references/formula-guide.md#a-unary-sign-at-the-head-of-a-delimiter-group)。
+`docx_validate` 把同一件事报成 `omml_empty_slot` issue（只报不崩：`ok` 与退出码都不变），`assert_legal()` 也把「`m:d` 里的空 `m:e`」列为第三类结构错误，与 `m:oMath` 嵌套、`m:rad` 缺 `m:e` 并列，所以刚转出来的公式不会无声无息地落进文档。完整机制、更宽矩阵与相邻的坑见 [formula-guide](references/formula-guide.md)。
 
 ### OMML 表达不了的 54 个命令
 
-LaTeX 源文本里到处是只对排版引擎有意义的命令：`\eqno`、`\nonumber`、`\textwidth`、`\hline`、`\newpage`。
-OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它们也**没有任何意见**：`latex2mathml`
-把不认识的控制序列当字面量输出，`MML2OMML.XSL` 把它搬进一个 `m:t` run，Word 就**在公式里**画出
-那个反斜杠和命令名。公式其余部分都是对的：分式是真的分式，文档也照常打开。
-
-**真正的缺陷是：没有任何一处报错。** 在一份四段文档上实测（里面带 `\eqno`、`\nonumber`、`\textwidth`），
-把两个守卫层都摘掉后：
-
-| 读数 | 值 |
-|---|---|
-| `docx_mathify` 汇总行 | `… 失败 0 …`，失败字段读作零 |
-| `docx_mathify` 退出码 | `0` |
-| `docx_validate` | `ok: true`，连 `omml_latex_residue` 这个键都没有 |
-| 整段文本就是一条反斜杠命令的 `m:t` run | **3** 条（`\eqno`、`\nonumber`、`\textwidth`） |
-
-工具集的每一项检查都是绿的，而交付物里躺着三条字面命令。同一份文档换上守卫后报
-`失败 3（拒收 3，转换 0）`、退出 `3`、回读反斜杠 run 为 0。这一轮修的是**静默交付缺陷**，不是补功能。
+LaTeX 源文本里常有只对排版引擎有意义的命令：`\eqno`、`\nonumber`、`\textwidth`、`\hline`、`\newpage`。OMML 里没有它们的任何对应结构；`latex2mathml` 会把不认识的控制序列当字面量输出，`MML2OMML.XSL` 把它搬进一个 `m:t` run，Word 就会**在公式里**画出那个反斜杠和命令名。公式其余部分可能都正常，因此需要显式守卫，避免静默交付带残留的公式。
 
 **三层，各答一个另外两层答不了的问题。**
 
@@ -933,10 +879,7 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 | 2. 事后残留扫描 | `scripts/math_omml.py:1399`（`assert_no_latex_residue`），在 `split_runs_for_upright` 之后 | **任意**命令，包括没听说过的 | 抛错，把在产物里查到的命令照原样报出来 |
 | 3. 事后体检 | `scripts/docx_validate.py`，code `omml_latex_residue` | 已经落盘的文档 | 加一条 warning；`ok` 与退出码都不动 |
 
-层 1 是唯一能解释**为什么**的一层，因为它在源文本上工作、命令名那时还是名字 —— 但它需要一张清单，
-而清单是封闭的。层 2 读产物，所以它覆盖的是「未知命令」这个无界集合；它的短板是只看得见以独立 token
-形态活下来的命令。层 3 跑在两个转换器侧守卫都到不了的地方：上个月由旧版本写出来、今天才被打开的文件。
-它必须不动任何退出码，因为「这份存档有残留」不等于「这一次运行失败了」。
+层 1 是唯一能解释**为什么**的一层，因为它在源文本上工作、命令名那时还是名字 —— 但它需要一张清单，而清单是封闭的。层 2 读产物，所以它覆盖的是「未知命令」这个无界集合；它的短板是只看得见以独立 token 形态活下来的命令。层 3 跑在两个转换器侧守卫都到不了的地方：已经写出的文件（例如由其他工具或较早版本产生的文档）。它不改变任何退出码，因为「这份存档有残留」不等于「这一次运行失败了」。
 
 **54 个命令名，按源码的分组列出。** 层 1 按命令名精确匹配，所以下面每一个名字出现在任何位置都会被拒；
 右列就是错误信息里打印的替代写法。
@@ -1008,22 +951,20 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 |---|---|
 | `\rule` | 去掉 `\rule`：公式里不画横线 —— 横线用段落边框或表格边框；分数用 `\frac`；要上划线用 `\overline{…}` |
 | `\hspace` | 合法简单尺寸形态（`\hspace{W}`、`\hspace*{W}`）会在进 `latex2mathml` **之前**自动换算成 NBSP + `w:spacing`（精度 ≤0.1pt **是 Word 口径**——`w:spacing` 只有 Word 认，LibreOffice / WPS 复现不出来，别外推）；非法形态（mu 单位、带 `plus`/`minus` 伸缩量、宽度写错、**宽度为 0 或负数**）仍被层 1 拒收。`\!` 与 `\,` 同产物，计入 `stats["negspace_as_thin_space"]`：OMML 没有负间距原语 |
-| `\hskip` | 合法简单尺寸形态（`\hskip W`）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt）；非法形态（带伸缩量、宽度写错）仍被层 1 拒收（`\!` 与 `\,` 同产物，P35-A） |
-| `\kern` | 合法简单尺寸形态（`\kern W`）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt）；非法形态（带伸缩量、宽度写错）仍被层 1 拒收（`\!` 与 `\,` 同产物，P35-A） |
-| `\mspace` | 去掉 `\mspace`：它是 MathML 风格的间距写法（`\mspace{1mu}`），本链路只认 LaTeX 那一族；改用 `\qquad`（2em）/ `\quad` / `\,` / `\;` / `\:` / `\` 控制空格（`\!` 与 `\,` 同产物，P35-A） |
-| `\enspace` | 合法形态（固定 0.5em）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt，Word 口径），不再被拒收 |
-| `\medspace` | 进 `latex2mathml` 之前改写成 1 个 NBSP，与 `\:` 产物完全相同 —— 同为 4mu，本链一个宽度只有一个产物，不按拼写分叉（P36-A） |
-| `\thickspace` | 改写成 1 个 NBSP，与 `\;` 产物相同 —— 同为 5mu（P36-A） |
-| `\negthinspace` | 改写成 1 个 NBSP，与 `\!` 逐字节相同，计入 `stats["negspace_as_thin_space"]`；OMML 没有负间距原语，所以保留标记而不反向（P35-A 定口径，本条拼写由 P36-A 补） |
-| `\negmedspace` | 与 `\negthinspace` / `\!` 同产物 —— 1 个 NBSP、同一个计数器 +1；三个负宽度不做区分，因为没有 OMML 机制能真靠拢（P36-A） |
-| `\negthickspace` | 与 `\negthinspace` / `\!` 同产物 —— 1 个 NBSP、同一个计数器 +1（P36-A） |
-| `~` | 不是命令，是 LaTeX 的不换行空格：两条链都落 1 个 NBSP。数学态先改写成控制空格，否则字面 NBSP 被 `latex2mathml` 丢掉；`\text{}` / `\textrm{}` 组内落字面 NBSP，否则控制空格的反斜杠会印进 `mtext`。`\~{n}` 是波浪号重音，原样放过（P36-A） |
+| `\hskip` | 合法简单尺寸形态（`\hskip W`）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt）；非法形态（带伸缩量、宽度写错）仍被层 1 拒收（`\!` 与 `\,` 同产物） |
+| `\kern` | 合法简单尺寸形态（`\kern W`）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt）；非法形态（带伸缩量、宽度写错）仍被层 1 拒收（`\!` 与 `\,` 同产物） |
+| `\mspace` | 去掉 `\mspace`：它是 MathML 风格的间距写法（`\mspace{1mu}`），本链路只认 LaTeX 那一族；改用 `\qquad`（2em）/ `\quad` / `\,` / `\;` / `\:` / `\` 控制空格（`\!` 与 `\,` 同产物） |
+| `\enspace` | 合法形态（固定 0.5em）会在进 `latex2mathml` 之前自动换算成 NBSP + `w:spacing`（≤0.1pt，Word 口径），不会被拒收 |
+| `\medspace` | 进 `latex2mathml` 之前改写成 1 个 NBSP，与 `\:` 产物完全相同 —— 同为 4mu，本链一个宽度只有一个产物，不按拼写分叉 |
+| `\thickspace` | 改写成 1 个 NBSP，与 `\;` 产物相同 —— 同为 5mu |
+| `\negthinspace` | 改写成 1 个 NBSP，与 `\!` 逐字节相同，计入 `stats["negspace_as_thin_space"]`；OMML 没有负间距原语，所以保留标记而不反向 |
+| `\negmedspace` | 与 `\negthinspace` / `\!` 同产物 —— 1 个 NBSP、同一个计数器 +1；三个负宽度不做区分，因为没有 OMML 机制能真靠拢 |
+| `\negthickspace` | 与 `\negthinspace` / `\!` 同产物 —— 1 个 NBSP、同一个计数器 +1 |
+| `~` | 不是命令，是 LaTeX 的不换行空格：两条链都落 1 个 NBSP。数学态先改写成控制空格，否则字面 NBSP 被 `latex2mathml` 丢掉；`\text{}` / `\textrm{}` 组内落字面 NBSP，否则控制空格的反斜杠会印进 `mtext`。`\~{n}` 是波浪号重音，原样放过 |
 
-`\hspace*{1em}` 不单列：`_CMD_RE` 的 `(\*?)` 把星号吃掉、命令名仍是 `hspace`，一样命中上表那一行（实测，不是读正则推的）。
+`\hspace*{1em}` 不单列：`_CMD_RE` 的 `(\*?)` 把星号吃掉、命令名仍是 `hspace`，一样命中上表那一行。
 
-**宽度写 0 会被拒收，不会被近似。** 本链路最窄的单位是一个 NBSP，`\hspace{0pt}` 若放行会得到「1 个 NBSP + `w:spacing="0"`」——
-实测 **3.000pt**（Times New Roman 12pt），也就是用户要 0 却拿到 3pt 的间隙。所以 `0` 与负宽度走同一条拒收路径（与单位写错同级），
-层 1 的文案会把「宽度不是正数」说成原因（命令本身是支持的）。不需要间隙就把命令删掉。
+**宽度写 0 会被拒收，不会被近似。** 本链路最窄的单位是一个 NBSP，`\hspace{0pt}` 若放行会得到「1 个 NBSP + `w:spacing="0"`」，实际仍有一个空格的间隙，而不是 0。所以 `0` 与负宽度走同一条拒收路径（与单位写错同级），层 1 的文案会把「宽度不是正数」说成原因（命令本身是支持的）。不需要间隙就把命令删掉。
 
 盒子 —— OMML 无对应结构：
 
@@ -1036,7 +977,7 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 
 | 命令 | 替代写法 |
 |---|---|
-| `\renewcommand` | 去掉 `\renewcommand`：`latex2mathml` 不展开它（实测整串泄漏），改写成可直接转换的命令 |
+| `\renewcommand` | 去掉 `\renewcommand`：`latex2mathml` 不展开它（会整串泄漏），改写成可直接转换的命令 |
 | `\settowidth` | 去掉 `\settowidth`：它量的是 LaTeX 版面长度，OMML 无等价物；要控制宽度请用表格列宽 |
 | `\ignorespaces` | 去掉 `\ignorespaces`：空格由源文本直接控制 |
 | `\unskip` | 去掉 `\unskip`：它撤掉的是一个 LaTeX 间距节点，OMML 里没有 |
@@ -1057,18 +998,15 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
 | `\shortintertext` | 去掉 `\shortintertext{}`：同 `\intertext`，拆成公式与段落 |
 | `\qed` | 去掉 `\qed`：证明结束符用 `\square` / `\Box`，或在正文里手写 ∎ |
 
-**另有 5 个名字合法与否取决于位置，所以不进上面那张表。** 这正也是「按命令名一刀切行不通」的原因：
-同一个名字在一处转得干干净净，在另一处就泄漏。两个方向都实测过：
+**另有 5 个名字合法与否取决于位置，所以不进上面那张表。** 同一个名字在一处转得干干净净，在另一处就泄漏：
 
-| 名字 | 只在什么位置合法 | 非法位置实测 |
+| 名字 | 只在什么位置合法 | 非法位置的结果 |
 |---|---|---|
 | `\limits`、`\nolimits` | 紧跟大算符（`bigop_prefix`） | `x\nolimits` 命中 `\nolimits`，`m:t` 是 `['x', '\nolimits']` |
 | `\middle` | 在一个未闭合的 `\left`/`\right` 对里（`left_right`） | 裸用命中并抛错 |
 | `\def`、`\newcommand` | 定义了**且**后面真的引用（`macro_use`） | 只定义不引用命中，并产出**空**公式 |
 
-合法的一侧也实测了：大算符后接带下标的 `\sum` 再写 `\nolimits`，零命中；真的放在定界组里 `\middle` 形式零命中；
-`\def`+`\foo{1}` 后接 `\foo` 转出 `['1']`，`\newcommand`+`{`+`\x`+`}{1}` 后接 `\x` 同样转出 `['1']`。这条规则认的大算符
-就是 `BIG_OPERATORS` 里那 25 个（`scripts/math_omml.py:1022`）。
+合法位置也正常：大算符后接带下标的 `\sum` 再写 `\nolimits`，零命中；真的放在定界组里 `\middle` 形式零命中；`\def`+`\foo{1}` 后接 `\foo` 转出 `['1']`，`\newcommand`+`{`+`\x`+`}{1}` 后接 `\x` 同样转出 `['1']`。这条规则认的大算符就是 `BIG_OPERATORS` 里那 25 个（`scripts/math_omml.py:1022`）。
 
 动手改公式前值得知道的两个细节：
 
@@ -1083,39 +1021,26 @@ OMML 里没有它们的任何对应结构，而这一轮之前，转换链对它
   token（`\text{a\limits}` 得 `['a\limits']`），层 2 看不见 —— 名字留在层 1 而不是交给产物扫描，就是为了这个。
 
 **`\label`、`\eqref`、`\ref`：先分清守卫是给哪条入口的。** 整篇链路上 `docx_mathify` 在分析之前就把这三个
-摘掉了（`_mark_commands`，`scripts/docx_mathify.py:570`，在 `_analyze` 之前跑），它们变成编号原子、根本到不了
+摘掉了（`_mark_commands`，`scripts/docx_mathify.py:611`，在 `_analyze` 之前跑），它们变成编号原子、根本到不了
 转换器 —— 层 1 既看不见也不需要看见。这条守卫是**单条公式**入口的防线：`insert_formula` 和
 `docx_create` 的 `latex` block 没有那层预处理，在那里 `\label` 会一路走到转换器变成字面量。整篇编号请用
 编号段或 `\tag`，交叉引用请用 `docx_crossref`。
 
-**六条边界：前两条已在 P29 收口，后四条仍是「这一轮不修」。** 六条都是把两层守卫全关掉测出来的，
-后四条每条都有测试钉住，免得被当成新 bug：
+**六条边界。** 以下说明转换守卫与校验器的覆盖范围及已知盲点：
 
-1. **`\rule` 与 `\mspace` 仍被层 1 硬拒；其余四条自 P32-D 起有预改写，合法形态不再走到拒收表。** 以前 `\rule{1em}{2pt}` 单独出现给出空 `m:t`、
-   `a \rule{1em}{2pt} b` 给出 `['a','b']`（横线直接消失），`a \hspace{1em} b` 同样只剩 `['a','b']`
-   （间距没了）—— 都是转换失真不是泄漏，两层都不报，`\hspace` 当时既不在命令表也不在位置规则里。
-   P29 起六条全进了层 1 硬拒表；P32-D 起 `\hspace` / `\hskip` / `\kern` / `\enspace` 有了预改写，
-   合法简单尺寸形态在进 `latex2mathml` 之前就被展开成 NBSP + `w:spacing`（精度 ≤0.1pt，Word 口径），只有非法形态
-   （mu 单位、带 `plus`/`minus` 伸缩量、宽度写错）才走到层 1 拒收表。`\rule` 与 `\mspace` 仍然无条件拒收。
-   它们在哪都是错的，所以留在命令表、不需要位置规则；带星号走同一条预改写 —— `\hspace*{1em}` 的星号被
-   `_CMD_RE` 的 `(\*?)` 吃掉、命令名仍是 `hspace`。
-2. **已经产出的文档由 `docx_validate` 兜。** 新增体检项 `omml_empty_omath`：`<m:oMath>` 一个子元素
-   都没有就报一条 `warning`（带 `count`），`ok` 与退出码都不动 —— 这类文档 Word 打得开，只是在该
-   出现公式的地方画成空白。与 `omml_latex_residue` 同一分工：转换侧拒收治因，体检侧查历史文档。
-3. **反斜杠贴在前一个词上时两层都漏。** `\text{a\zzz b}` 变成单个 token `a\zzz`，`find_latex_residue` 返回空。
-   要抓它只能回到子串匹配，而那样会误伤正常的路径内容：`\text{C:\Users\me}` 是合法公式，不该被报。
+1. **`\rule` 与 `\mspace` 被层 1 无条件硬拒。** `\hspace` / `\hskip` / `\kern` / `\enspace` 则有预改写：合法简单尺寸形态在进 `latex2mathml` 之前被展开成 NBSP + `w:spacing`（精度 ≤0.1pt，Word 口径），只有非法形态（mu 单位、带 `plus` / `minus` 伸缩量、宽度写错、宽度非正）才走到层 1 的拒收。带星号走同一条预改写——`\hspace*{1em}` 的星号被 `_CMD_RE` 的 `(\*?)` 吃掉、命令名仍是 `hspace`。`\rule` 与 `\mspace` 在任何位置都不受支持。
+2. **已经产出的文档由 `docx_validate` 兜。** 体检项 `omml_empty_omath`：`<m:oMath>` 一个子元素都没有就报一条 `warning`（带 `count`），`ok` 与退出码都不动 —— 这类文档 Word 打得开，只是在该出现公式的地方画成空白。与 `omml_latex_residue` 同一分工：转换侧拒收治因，体检侧查已有文档。
+3. **反斜杠贴在前一个词上时两层都漏。** `\text{a\zzz b}` 变成单个 token `a\zzz`，`find_latex_residue` 返回空。要抓它只能回到子串匹配，而那样会误伤正常的路径内容：`\text{C:\Users\me}` 是合法公式，不该被报。
 4. **标点或花括号贴着命令也会把它藏起来。** `\text{a \zzz, b}`、`\text{a (\zzz) b}`、`\text{where \zzz{x}}` 残留都是空。
-5. **`\limits` 在不同位置表现不一致。** 顶层被吃掉（`x`+`\limits` 得 `['x']`），放进 `\text{}` 却泄漏成 `a\limits`，
-   层 2 看不见。名字留在层 1 就为了这一条。
-6. **裸 `\middle` 抛出的异常没人看得懂。** `latex2mathml` 抛 `ExtraLeftOrMissingRightError`，`str(e)` 是空串、
-   `e.args` 也是空的。层 1 现在把它换成一条说清该写什么的错误信息。
+5. **`\limits` 在不同位置表现不一致。** 顶层被吃掉（`x`+`\limits` 得 `['x']`），放进 `\text{}` 却泄漏成 `a\limits`，层 2 看不见。名字留在层 1 就为了这一条。
+6. **裸 `\middle` 抛出的异常没有可读信息。** `latex2mathml` 抛 `ExtraLeftOrMissingRightError`，`str(e)` 是空串、`e.args` 也是空的。层 1 把它换成一条说清该写什么的错误信息。
 
-层 2 的判据连同三条候选规则的实测对照（为什么「整段 `m:t` 匹配」漏文本模式、为什么「任意位置匹配」误伤每一条
-Windows 路径）完整写在这里：[formula-guide](references/formula-guide.md#how-residue-is-recognised)。
+层 2 的判据、为什么采用 token 匹配以及它的已知误报，见 [formula-guide](references/formula-guide.md)。
+Windows 路径）完整写在这里：[formula-guide](references/formula-guide.md)。
 
-**两类失败，汇总行会把它们分开说。** `docx_mathify` 记下的每一条失败现在都带一个 kind。
+**两类失败，汇总行会把它们分开说。** `docx_mathify` 记下的每一条失败都带一个 `kind`。
 `latex_guard` 表示源文本里有 OMML 表达不了的命令 —— **改文档**；`convert` 表示转换器自己抛了错 ——
-**查环境**（缺 `MML2OMML.XSL`、语法错、结构非法）。两类各跑一次，实测输出：
+**查环境**（缺 `MML2OMML.XSL`、语法错、结构非法）。两类失败分别形如：
 
 ```text
 $ python scripts/docx_mathify.py report.docx --out report-fixed.docx
@@ -1137,9 +1062,9 @@ error: 2 formula(s) failed to convert
 `失败` 是失败总数，`拒收` 是被守卫拒掉的条数，`转换` 是转换器报错的条数。两类都退出 `3`，文档两种情况下都会写出来。
 关于这一行有三条规矩：
 
-- **括号里的拆解只在有失败时出现。** 干净的运行只打 `失败 0`，与上一版**逐字一致**（有测试钉住），所以解析这一行
+- **括号里的拆解只在有失败时出现。** 干净的运行只打 `失败 0`，保持稳定的汇总行格式，便于解析这一行
   的东西不会坏。
-- **不新增退出码。** D-024 不变：部分成功就是 `3`，类别靠 stdout 上的 `FAIL[guard]` / `FAIL[convert]` 前缀和失败
+- **退出码仍是四档。** 部分成功就是 `3`，类别靠 stdout 上的 `FAIL[guard]` / `FAIL[convert]` 前缀和失败记录本身携带，绝不靠进程状态。
   记录本身携带，绝不靠进程状态。
 - **stdout 上每类最多打 10 条**；其余在 `--report` 指定的文件里，那份报告写**两节**，一节一类，因为它们的
   修法正好相反：
@@ -1149,21 +1074,13 @@ error: 2 formula(s) failed to convert
 ## 转换失败 · 转换器报错（多为环境问题：缺 XSL / 语法错 / 结构非法，已保留原文）
 ```
 
-**`docx_validate` 负责事后把伤报出来。** 它的判据**故意**与转换器不共用。转换器问的是「这样转会不会产生
-残留」，它可以严，因为一次误报停掉的是一个有人在看的运行。validate 问的是「这份文档是不是已经把残留交付
-出去了」，它走的是可能一年前写下的文件，所以只报不拦：`ok` 保持 `true`，退出码不动。它只扫 `<m:t>`、
-从不扫 `<w:t>` —— 正文里的反斜杠是合法内容（段落里的 `C:\Users\me` 是对的）—— 而且在干净的文档上
-它一个键都不长。它加的 issue 实测长这样：
+**`docx_validate` 负责事后把伤报出来。** 它的判据**故意**与转换器不共用。转换器问的是「这样转会不会产生残留」，可以更严，因为一次误报影响的是正在进行的转换。validate 问的是「这份文档是不是已经把残留交付出去了」，它面对的是已经写下的文件，所以只报不拦：`ok` 保持 `true`，退出码不动。它只扫 `<m:t>`、从不扫 `<w:t>` —— 正文里的反斜杠是合法内容（段落里的 `C:\Users\me` 是对的）—— 而且在干净的文档上它一个键都不长。它加的 issue 形如：
 
 ```json
 {"severity": "warning", "code": "omml_latex_residue", "count": 2, "samples": ["\\zzz", "\\eqno"]}
 ```
 
-`count` 是出错 `m:t` run 的条数 —— 调用方真正要行动的那个数；`samples` 是去重后的前三个命令名，
-让报告说得清**是哪几个**命令，又不用把整份文档倒出来。两侧都是把 run 按空白切词、再对 **token** 做锚定：
-三条候选规则里，只有它能抓到文本模式残留（5/5）且一条合法路径公式都不误报（0/3）—— 用一个认下的盲点换掉
-三条误报。代价是多一类误报：单独成词的路径片段，`\text{见 \Users 目录}` 的 token 是 `\Users`，实测会被报。
-那是 warning 不是失败，比整片漏掉文本模式便宜。
+`count` 是出错 `m:t` run 的条数 —— 调用方真正要行动的那个数；`samples` 是去重后的前三个命令名，让报告说得清**是哪几个**命令，又不用把整份文档倒出来。两侧都是把 run 按空白切词、再对 **token** 做锚定：只有它能抓到文本模式残留，同时避免对合法的路径公式误报。代价是多一类误报：单独成词的路径片段，`\text{见 \Users 目录}` 的 token 是 `\Users`，会被报。那是 warning 不是失败，换取的是不整片漏掉文本模式。
 
 ### 正文里裸着的 `_` / `^`
 
@@ -1178,6 +1095,16 @@ error: 2 formula(s) failed to convert
 ```bash
 python scripts/docx_validate.py report.docx
 ```
+
+## 读取公式与指定段落样式
+
+`docx_read --text`、`--blocks` 与 `--md` 会在普通读取中按原有次序保留原生 Office Math（OMML），覆盖正文段落、各级表格单元格、文本框、页眉与页脚。行内 `m:oMath` 用 `⟦…⟧` 定界，独立公式 `m:oMathPara` 用 `⟦⟦…⟧⟧` 定界；边界内转成确定、可读的线性记法，例如 `\frac{…}{…}`、`\sqrt{…}`、上下标与矩阵行。它是文本视图，不承诺无损往返或可直接编译的 LaTeX，也不编码分式横线样式、运算符上下限位置等排版选择。未识别的 OMML 继续遍历保留其中的文本。Markdown 表格沿用普通单元格转义：原始表格源码里的反斜杠写两遍、竖线加转义。
+
+旧式 MathType / Equation Editor OLE 是二进制对象，不解读其中的数学内容。普通读取在每个公式类 `Equation.*`、`DSMT4*` 或 `MathType*` 对象的位置输出 `[legacy equation: MathType OLE]`，明确表示「此处有旧式公式，尚未解析」；需要公式内容时另行转换这些对象。其他嵌入对象不加此占位。不含公式的段落保持原有文本表示。
+
+`docx_read --revisions` 以批注故事里有实际 `w:comment` 元素为据，残留的空批注部件不再让 `comments` 或 `has_tracked_changes` 为真。
+
+`docx_edit style`、`insert --style` 与 `insert-many --style` 会按文档实际存储的段落样式名与样式 ID 解析，名称优先并容忍 ASCII 大小写差异。例如包内保存 `w:name="Heading 1"` 或实际 ID 为 `Heading1` 时，`--style "Heading 1"` 会写回真实的 `w:pStyle`。匹配不做模糊纠错。包内省略 Normal 定义，且没有另一段落样式标记为默认时，请求 `Normal` 会清除显式 `w:pStyle`，沿用 Word 内置的 Normal。若文档把另一段落样式标记为默认，请求缺失的 `Normal` 会明确报错，不会静默落到那一个样式。空样式名始终拒绝；未知样式仍报错，需要段落样式时仍拒绝字符样式等非段落样式。
 
 ## 改表格单元格而不毁掉它的格式
 
@@ -1199,7 +1126,7 @@ run 级属性全丢掉**——段落对齐、字号、字体、`vertAlign`，一
 |---|---|---|
 | 格里只有 1 个可写 run | 替换该 run 的文字，`rPr` 原样不动 | `preserve` |
 | 格里有多个 run | 文字写进**第一个**可写 run，其余 run 被移除；该 run 若带 `vertAlign` 会被剥掉，免得新文字继承一个野下标 | `preserve` + `warnings` |
-| 传 `--replace-cell` | 旧行为，一模一样：清空、一个段落、一个 run、零格式 | `replace-cell` |
+| 传 `--replace-cell` | 与 `cell.text =` 的结果一致：清空、一个段落、一个 run、零格式 | `replace-cell` |
 
 **不可写的 run** 指域（`w:fldChar` / `w:instrText`）、`drawing`、图片——这些一律
 保留而不覆盖，因为换掉产生域结果的那个 run，域就废了。
@@ -1212,7 +1139,7 @@ python scripts/docx_read.py in.docx --runs
 
 它会按段落打印 `mixed_format` 标志，以及每个 run 的 `text` / `vert_align` /
 `bold` / `italic` / `size_pt` / `font` / `is_field` / `is_drawing`，并带一个形如
-`table[0].r0.c0` 的 `path` 供你定位。`--runs` 的 run 清单、`text` 与 `mixed_format` 现在统一来自按 XML 顺序递归走出的可见 run：覆盖 `hyperlink`、`fldSimple`、`ins`、`moveTo`、`smartTag`、内联 `sdt` 等包装层；排除 `w:del`、`w:moveFrom` 整棵子树及域指令 `w:instrText`（复杂域的 begin/separate/end 控制 run 仍列出并标 `is_field`，结果 run 保留）。`text` 恒等于各可见 run 文本拼接；`--text`、`--blocks`、`--md` 不改，仍可能看不到非 hyperlink 包装层里的文字。`mixed_format: true` 的意思是「一段平字符串
+`table[0].r0.c0` 的 `path` 供你定位。`--runs` 的 run 清单、`text` 与 `mixed_format` 统一来自按 XML 顺序递归走出的可见 run：覆盖 `hyperlink`、`fldSimple`、`ins`、`moveTo`、`smartTag`、内联 `sdt` 等包装层；排除 `w:del`、`w:moveFrom` 整棵子树及域指令 `w:instrText`（复杂域的 begin/separate/end 控制 run 仍列出并标 `is_field`，结果 run 保留）。`text` 恒等于各可见 run 文本拼接；`--text`、`--blocks`、`--md` 不改，仍可能看不到非 hyperlink 包装层里的文字。`mixed_format: true` 的意思是「一段平字符串
 表达不了这个格子」——要么明知后果地传 `--replace-cell`，要么用 `python-docx`
 深拷贝要保留的那个 run 再重写（姿势见 `references/editing-traps.md`）。
 
@@ -1246,7 +1173,7 @@ python scripts/docx_edit.py insert-many in.docx --index 0 --texts-file paras.jso
 
 ### 跨 run 替换
 
-`docx_edit replace` 支持命中横跨同一段多个 run，且不再分「先单 run 再跨 run」：取 `para.runs` 原文快照拼成整段，从左到右一次非重叠扫描，每个命中归属它覆盖的原 run；每个 run 内的改动从右到左应用以稳住偏移。新文字继承命中起点那个 run 的格式，命中里的换行/制表保留；新文字包含旧文字也不会抢走后续命中。返回值仍是原文快照里的出现次数（旧文与新文相同也照数）。只覆盖直接 `para.runs`，不处理 hyperlink 等包装层里的 run。
+`docx_edit replace` 支持命中横跨同一段多个 run，且统一扫描整段：取 `para.runs` 原文快照拼成整段，从左到右一次非重叠扫描，每个命中归属它覆盖的原 run；每个 run 内的改动从右到左应用以稳住偏移。新文字继承命中起点那个 run 的格式，命中里的换行/制表保留；新文字包含旧文字也不会抢走后续命中。返回值仍是原文快照里的出现次数（旧文与新文相同也照数）。只覆盖直接 `para.runs`，不处理 hyperlink 等包装层里的 run。
 
 ## 字符级格式：给锚点文字设高亮 / 颜色 / 粗体 / 斜体
 
@@ -1260,7 +1187,7 @@ python scripts/docx_edit.py char-format in.docx --find "关键词" --bold --ital
 ```
 
 **选择器是锚点字符串，而且命中几处就改几处。** `--find` 逐段比对（正文、表格、
-嵌套表格、页眉页脚），每一处都算 —— 两段各含一个 `重点` 时实测报告
+嵌套表格、页眉页脚），每一处都算 —— 两段各含一个 `重点` 时，报告形如
 `{"occurrences": 2, "runs_changed": 2, "paragraphs_touched": 2,
 "paragraphs_searched": 8}`。这里刻意**没有** `--index`：`docx_read --runs` 的段落
 编号横跨正文 + 单元格 + 文本框，而 `doc.paragraphs` 只数正文段落，同一个工具对里
@@ -1268,7 +1195,7 @@ python scripts/docx_edit.py char-format in.docx --find "关键词" --bold --ital
 的位置整体平移，而平移后的位置照样「能用」，只是格式落到了别的行上。
 
 **锚点只占某个 run 的一部分时，会把这个 run 切开**，前后文字保住自己原有的格式。
-实测：`本段包含重点两个字，其余不变。` 上执行 `--find 重点` 之后，`--runs` 报出三个
+例如：`本段包含重点两个字，其余不变。` 上执行 `--find 重点` 之后，`--runs` 报出三个
 run —— `本段包含` / `重点` / `两个字，其余不变。`，只有中间那个带上了新属性。切不动
 的 run（里面还有制表符、换行、域或图片）会被**拒收**而不是整块改掉：「比你要求的
 多高亮了几个字」和 bug 在调用方眼里分不出来。
@@ -1283,7 +1210,7 @@ darkYellow green lightGray magenta none red white yellow
 ```
 
 **拼法自由，值不自由。** `darkMagenta` / `DARK_MAGENTA` / `dark_magenta` 以及
-python-docx 的成员名 `VIOLET` 都会归一成 `darkMagenta` —— 实测 `--highlight
+python-docx 的成员名 `VIOLET` 都会归一成 `darkMagenta` —— 例如 `--highlight
 violet` 退出 `0`，落盘是 `w:highlight w:val="darkMagenta"`。走别名路线是刻意
 设计的：`WD_COLOR_INDEX` 有 18 个成员，其中只有 16 个在这里合法（`AUTO` 写的是
 `default`、`INHERITED` 什么都不写），而且它**没有 `darkMagenta`** —— 恰恰是这个
@@ -1305,7 +1232,7 @@ XML：
 
 ### `--highlight none` 与 `--highlight inherit` 不是一回事
 
-在一个干净的 run 上两者看着都是「没有高亮」，所以这个区别必须写清楚。实测在一个
+在一个干净的 run 上两者看着都是「没有高亮」，所以这个区别必须写清楚。例如在一个
 **本来就带** `w:highlight w:val="yellow"` 的 run 上：
 
 | 旗标 | 调用后的 `w:rPr` | 含义 |
@@ -1318,7 +1245,7 @@ XML：
 `--highlight` 的合法*取值*，而且都不写假值。
 
 粗体斜体是同一套三态逻辑，`w:val="0"` 表示显式关：`--bold` 写 `<w:b/>`，
-`--no-bold` 写 `<w:b w:val="0"/>`（实测 `<w:rPr><w:b w:val="0"/><w:highlight
+`--no-bold` 写 `<w:b w:val="0"/>`（例如 `<w:rPr><w:b w:val="0"/><w:highlight
 w:val="yellow"/></w:rPr>`），两个都不给就什么都不写。只写拉丁孪生 `w:b` / `w:i`，
 从不写 `w:bCs` —— 一个和 `w:b` 打架的 `w:bCs` 本身就是另一种惊吓。
 
@@ -1326,14 +1253,14 @@ w:val="yellow"/></w:rPr>`），两个都不给就什么都不写。只写拉丁�
 
 下面每一条都发生在 `doc.save()` **之前**，所以输入文件逐字节不变、stdout 保持空：
 
-| 情形 | stderr（实测原文） |
+| 情形 | stderr（示例） |
 |---|---|
 | 值不在那 17 个里 | `error: --highlight 'purple' is not a legal w:highlight value; legal: black, blue, cyan, … (any spelling, e.g. darkMagenta / DARK_MAGENTA / dark_magenta)` |
 | 没有任何 run 带这个锚点 | `error: char-format --find '不存在的字': no run in the document carries this text. Searched 8 paragraph(s) across body, tables, headers and footers (text boxes and tracked-change content are out of scope, as for every other run-level writer).` |
 | 一个格式旗标都没给 | `error: char-format needs at least one format to set: --highlight, --color, --bold/--no-bold, --italic/--no-italic` |
 | `--color` 不是十六进制 | `error: --color 'red' is not a colour: expected 6 hex digits (FF0000 or #00a0ff) or 'auto'` |
 
-拼错的颜色从前是**原样写进去**的，结果是文档能校验、能打开、**一点高亮都不显示**，
+颜色值拼错若原样写进去，文档能校验、能打开，却一点高亮都不显示，也没有任何提示。因此非法颜色值当场拒收；锚点一处都没命中同样拒收，理由和 `replace` 一样（见[第 4 条：改文本不要用 shell 的字符串替换](#4-改文本不要用-shell-的字符串替换)）：零改动不能伪装成成功。
 而且没有任何东西解释为什么。锚点一处都没命中同样拒收，理由和 `replace` 那条一样
 （见[第 4 条：改文本不要用 shell 的字符串替换](#4-改文本不要用-shell-的字符串替换)）：
 静默的零看起来就像成功。
@@ -1348,7 +1275,7 @@ python scripts/docx_edit.py char-format in.docx --find "重点" --highlight dark
 python scripts/docx_read.py out.docx --runs
 ```
 
-实测切开后的读回：带 `重点` 的那个 run 报
+切开后的读回形如：带 `重点` 的那个 run 报
 `{"text": "重点", "highlight": "darkMagenta", "color": "00A0FF", "bold": true}`，
 左右两个邻居三项全是 `null`。**邻居为 null 才是真正的检查** —— 它证明切 run 没有
 把格式渗到周围文字上。
@@ -1359,12 +1286,9 @@ python scripts/docx_read.py out.docx --runs
 `wps:txbx`（DrawingML `w:drawing` 内）或 `v:textbox`（VML `w:pict` 内），
 **永远不是 `w:body` 的直接子元素**。于是 `doc.paragraphs` 不列它们、
 `body.iterchildren()` 到不了它们、`Paragraph.text` 也只停在自己的 `w:r` 子元素上：
-**任何沿 body 段落遍历的模式都会把这种文档读成空的**。真实文件实测：一份阅读
-批注作业有 43 条批注全在浮动框里，`--text` / `--blocks` / `--runs` 三个模式
-**各读到 0 条** —— 这就是「用 `python-docx` 扫一遍，判定 43 处全是色块、没有
-批注文字」的来源。
+**任何沿 body 段落遍历的模式都会把这类文档读成空的**：例如只遍历 body 段落时，浮动框里的批注会全部漏掉，看起来像框里全是色块、没有文字。
 
-四种读取模式现在都覆盖它们：
+四种读取模式都覆盖它们：
 
 | 模式 | 框里的文字出现在哪 |
 |---|---|
@@ -1373,22 +1297,18 @@ python scripts/docx_read.py out.docx --runs
 | `--runs` | 框自己的段落，每段带 `textbox: <n>`，`path` 形如 `body textbox[<n>]` |
 | `--md` | 框里的文字作为引用块（`>`）输出 |
 
-body 段落与表格单元格不受影响：无框文档的块序列与从前一致，`body` 的语义不变，
+body 段落与表格单元格不受影响：无框文档的块序列保持不变，`body` 的语义不变，
 每段的 run 字段也一个不少 —— 新增的只有恒为空的 `textboxes` 列表和每条 `--runs`
 记录上恒为 `null` 的 `textbox` 字段。最后这一点正是为什么「不变」不能读成
 「逐字节相同」：`--runs` 多了一个键，所以它的输出是**超集**，不是同一批字节。
 
-**有框**的文档里序号会平移，这没法避免：`textbox` 块插在宿主段落之后，于是插入点
-之后的每一条都往下挪（实测：六个无框段落编号 0-5；四个框锚在第 1 段里，正文第 5
-段的 `index` 从 `4` 变成 `12`——每个框既带来自己的段落记录，又带来一个 `textbox`
-块）。跨一次编辑缓存 index 之前要知道这件事 —— 稳定的是块的 `type` / `text` /
-`style` 这几个键，不是它的位置。
+**有框**的文档里序号会平移，这没法避免：`textbox` 块插在宿主段落之后，于是插入点之后的每一条都往下挪——每个框既带来自己的段落记录，又带来一个 `textbox` 块。跨一次编辑缓存 index 之前要知道这件事——稳定的是块的 `type` / `text` / `style` 这几个键，不是它的位置。
 
 读输出时要知道两件事：
 
 - **一个框一条**。Word / WPS 把框写成 `mc:AlternateContent`，里面 `mc:Choice`
   （DrawingML）与 `mc:Fallback`（VML）**各存一份同样的文本**。读者在有文本的
-  Choice 里取，Choice 没文本时才退到 Fallback —— 所以 43 个框报 **43**，不是 86。
+  Choice 里取，Choice 没文本时才退到 Fallback —— 所以每个框只报一次，不会翻倍。
   自己写遍历时必须合并这一对，否则每个计数都会静默翻倍。
 - **`index` 是框的序号**，`--blocks` 与 `--runs` 用同一个号码指同一个框。
 
@@ -1404,9 +1324,9 @@ Word 算列宽的方式会让人踩空：
 
 `table.autofit = False` 写的正是那个 `fixed`，所以只设 `cell.width` 会静默出等宽列。三处必须同时一致：`tblW` + `gridCol` + `tcW`，单位 dxa（1 cm = 566.93 dxa）。
 
-`table_width.py` 干的就是这件事。先 `report` 看清现状：`sync` 现在会校验表宽后推导 grid，`set --widths` 显式钉死，`auto` 按可用版心均分（`--content-width`，默认 14.6 cm = A4 减去 3.17 cm 页边距）。
+`table_width.py` 干的就是这件事。先 `report` 看清现状：`sync` 会先校验表宽再推导 grid，`set --widths` 显式钉死，`auto` 按可用版心均分（`--content-width`，默认 14.6 cm = A4 减去 3.17 cm 页边距）。
 
-`sync` 不再照抄碰到的第一个 `tcW`：它按每行的 `gridSpan` 展开并要求每行覆盖全部列、每个 `tcW` 都是正的整数 dxa；多行通过前缀和约束联合检查，真正一致的不等宽也可以。行间矛盾、信息不足、缺列、非 dxa 或非正值都会报出原因；只有**没有任何一行**带 dxa `tcW` 时才退回 `tblGrid`，要求恰好 n 个正整数，否则同样跳过。整表规划通过后才写。坏表在 stderr 记 `skip table N: <原因>`，其余好表仍写出并 exit `0`；所有表都被跳过时零写盘、stdout 为空、exit `1`。共用宽度拆分时余数按 1 twip 优先分给靠前列（6001 分两列是 3001+3000）。
+`sync` 不照抄碰到的第一个 `tcW`：它按每行的 `gridSpan` 展开并要求每行覆盖全部列、每个 `tcW` 都是正的整数 dxa；多行通过前缀和约束联合检查，真正一致的不等宽也可以。行间矛盾、信息不足、缺列、非 dxa 或非正值都会报出原因；只有**没有任何一行**带 dxa `tcW` 时才退回 `tblGrid`，要求恰好 n 个正整数，否则同样跳过。整表规划通过后才写。坏表在 stderr 记 `skip table N: <原因>`，其余好表仍写出并 exit `0`；所有表都被跳过时零写盘、stdout 为空、exit `1`。共用宽度拆分时余数按 1 twip 优先分给靠前列（6001 分两列是 3001+3000）。
 
 所有宽度参数在打开包之前先验：`--content-width` 必须是有限正数（cm），`--widths` 每项有限为正且换算后是正整数 dxa；nan、inf、0、负数、空串、非数字都以单行 error、exit `2` 拒绝且原件不动。`set --widths` 多于列数仍 exit `2` 拒绝丢弃多余值，少于列数则仍保留最后列填充并告警：
 
@@ -1421,7 +1341,7 @@ error: table 1: --widths has 5 values but the table has 3 columns; refusing to d
 1. **`w:rPr` 内同名子元素重复就是非法。** `w:rPr` 是 `xsd:sequence`、多数子元素声明 `maxOccurs="1"`，所以第二个 `w:rFonts` 就是 schema 违规——尽管解析器照样读得出来。真 Word 与 WPS 打开带重复的文件都会弹修复提示。`dedupe_rpr(rpr)` 在任何事之前先把同名子元素压到**最后一个**，于是后写的属性胜出——与宽容的读取器采用的优先级一致。
 2. **`w:rFonts` 必须是 `w:rPr` 的第一个子元素。** 它开的是 `CT_RPr` 序列。删掉旧 `rFonts` 之后，新元素必须用 `rpr.insert(0, rf)` 塞回去；用 `append` 会把它停在末尾——那是一棵合法 XML 树、一个非法 `w:rPr`，Word 直接拒。那一行就是 `set_fonts(rpr, ea)`。
 
-普通 run 的字体遍历改走 `_owned_runs(p)`（`scripts/fix_fonts.py:176-194`）：按 XML 顺序收下所有后代 `w:r`，覆盖 `hyperlink`、`ins`、`sdt`、`smartTag`、`fldSimple` 等包装层，但遇到嵌套段落或 `w:txbxContent` 就停止，让内层段落按自己的规则处理。计数包含这些包装层里的 run；只有直接 run 的普通文档行为逐字节不变。
+普通 run 的字体遍历走 `_owned_runs(p)`（`scripts/fix_fonts.py:176-194`）：按 XML 顺序收下所有后代 `w:r`，覆盖 `hyperlink`、`ins`、`sdt`、`smartTag`、`fldSimple` 等包装层，但遇到嵌套段落或 `w:txbxContent` 就停止，让内层段落按自己的规则处理。计数包含这些包装层里的 run；只有直接 run 的普通文档保持原有行为。
 
 ```
 python scripts/fix_fonts.py in.docx [more.docx ...] [--heading-threshold 14]
@@ -1432,8 +1352,6 @@ run 按所在段落是不是标题分派；一个没有 `w:pStyle`、字号又�
 **上面四层都对五类部件各跑一遍，不止正文**：`word/document.xml`、`word/header*.xml`、`word/footer*.xml`、`word/footnotes.xml`、`word/endnotes.xml`。部件按**成员名正则**选（与 `docx_validate._OMML_PARTS` 同一条规则），不硬编码 `header1.xml`——有几份是这个文档的属性。正则没命中的部件**逐字节原样写回**，这是「就地改写敢不敢用」的边界。
 
 正文解析失败照旧抛；页眉解析失败则跳过该部件、stderr 一行、收尾行记一笔。这个不对称是刻意的：正文读不出来说明文件坏了，而这是个编辑工具，一个坏页眉不该让整份文档失败。
-
-> v1.3.11 之前**只读正文**。一份页眉楷体、正文宋体的文档跑完只报「正文 4 标题 1」，页眉一个字节没动，`exit 0`、stderr 空。页眉里的公式同样被漏掉。语料里 21 份文档有页眉页脚文字、其中 1 份页眉里还有公式——不是边角情况。
 
 文件经临时文件 + `shutil.move` 就地改写，中断不会毁原文件。**但它不留额外副本**：与 `docx_mathify --inplace`、`docx_template apply --to` 不同，`fix_fonts` 不产 `.bak`，原件重要就自己先复制。
 
@@ -1453,14 +1371,14 @@ Word 容忍它，XSD 不容忍，任何按 schema 校验的流水线都会在这
 python scripts/fix_zoom.py in.docx [-o out.docx] [--percent 120]
 ```
 
-有三件事脚本做对了，随手打的补丁做不到：
+三个实现细节：
 
 - 已经带 `w:percent` 的 `<w:zoom>` 原样返回，不碰。再加一个 `percent` 就是重复属性——畸形 XML，比缺属性更糟。它幂等：第二次跑只报 `zoom element already valid`。
-- 匹配改成 lxml 命名空间感知的 XML 解析，不再用正则：单双引号、额外空白、自闭合或配对写法、别的命名空间前缀都能识别。已存在的展开名 `percent`（含 `bestFit` 与 `percent` 并存的混合态）一律不动；只给真正缺 percent 的 zoom 按真实命名空间补上，外来命名空间的同名假元素忽略。畸形 `settings.xml` 抛错，CLI 单行报错、返回 `1`、不产出也不覆盖；完全没改动的文档逐字节原样返回。
+- 匹配使用 lxml 命名空间感知的 XML 解析，而不是正则：单双引号、额外空白、自闭合或配对写法、别的命名空间前缀都能识别。已存在的展开名 `percent`（含 `bestFit` 与 `percent` 并存的混合态）一律不动；只给真正缺 percent 的 zoom 按真实命名空间补上，外来命名空间的同名假元素忽略。畸形 `settings.xml` 抛错，CLI 单行报错、返回 `1`、不产出也不覆盖；完全没改动的文档逐字节原样返回。
 - 重写 zip 时复用原来的 `ZipInfo` 条目，条目顺序与压缩方式都活下来。
 - 包里没有 `word/settings.xml` 是合法的，不是坏了：脚本报 `nothing to do`、exit `0`，不去凭空造这个 part。
 
-纯函数入口是 `fix_settings_xml(xml, percent) -> tuple[str, int]`：进 XML、出 `(patched_xml, sites_changed)`，不碰文件 I/O——测试就是直接 import 它、不 shell 出去。
+纯函数入口是 `fix_settings_xml(xml, percent) -> tuple[str, int]`：进 XML、出 `(patched_xml, sites_changed)`，不碰文件 I/O，可直接 import。
 
 ## 合并文档
 
@@ -1499,7 +1417,7 @@ pwsh scripts/pdf_export.ps1 -DocxPath in.docx [-PdfPath out.pdf] [-UpdateFields]
 - **`/CreationDate` 与 `/ModDate`** —— 本地时间且把时区写全（`+08'00'`），等于把机器的时区范围缩小到一档。
 - **`/ID` 以及 `xmpMM:DocumentID` / `InstanceID`** —— 每次导出都是新的 uuid，于是两份 PDF 能被认出「同一次导出」。这也意味着导出永远不可字节复现。
 
-这些都不影响正文；审计或法务留证时你反而**想要**它。所以工具链自己从不清洗。`pdf_scrub.py` 只服务一种场景：PDF 要交出去、而出处不必跟着走 —— 且它只能从命令行点名调用：
+这些都不影响正文；需要保留出处信息的场景反而**想要**它。所以工具链自己从不清洗。`pdf_scrub.py` 只服务一种场景：PDF 要交出去、而出处不必跟着走 —— 且它只能从命令行点名调用：
 
 ```bash
 python scripts/pdf_scrub.py out.pdf --check          # 只报不写，有指纹 exit 3
@@ -1514,16 +1432,7 @@ python scripts/pdf_scrub.py out.pdf                  # 原地清洗
 
 ## 工作流程：每次存盘之后的那几项检查
 
-四条规矩，每一条都是真实交付事故换来的。有人给一份「阅读批注作业」做 Word 排版，成品要交。工具链就在手边，他一个检测器都没用，改走「转 PDF → 转 PNG → 肉眼看图 → 手动量 y 坐标」这一套，前后返工了**十几轮**。事后对成品跑一次 `--lint`，它当场说出了他肉眼追了十几轮的同一批问题：
-
-```
-lint: 2 issue(s), 5 page(s)
-lint: sparse_pages=[3, 5] blank_pages=[]
-  warning sparse-page page 3: fill_ratio 0.213 < 0.40 (content covers 21.3% of the page height; …)
-  warning sparse-page page 5: fill_ratio 0.117 < 0.40 (content covers 11.7% of the page height; …)
-```
-
-十几轮手工丈量，一条命令说完。当前版本那行 `lint:` 还会带上 `content_width_mm`。下面按「单位时间收益」排序。
+每次存盘后检查版面、内容与结构。下面按优先级列出几项检查与判定口径。
 
 ### 1. 每次存盘后跑 lint——最高优先级
 
@@ -1544,13 +1453,13 @@ python scripts/docx_preview.py FILE.docx --lint --text
 | `issues` | `section-margins-differ`（warning） | 多个节的边距不一致，而几何只取第 1 节，所以后面几节的 `head_gap_mm` / `tail_gap_mm` 是拿错的正文区边界量出来的 |
 | `gap_pages`（需 `--gaps`） | `tail-gap`（warning） | `tail_gap_mm` 超过 `--max-tail-gap`（默认 `60`） |
 
-**`exit 0` 不代表版面没问题。** lint 的结果是**输出**，不是失败：`main()` 打完报告就返回 `0`，与严重性无关。实测一份单页文件，末行只剩一个 `脚`：它打出 `warning orphan-last page 1 ends with a lone '脚' on its last line`，退出码仍是 `0`。所以要去 grep 报告里的 `sparse_pages`、`blank_pages`、`issues`，**绝不能拿退出码当判据**。这与 `docx_validate` 那一侧是同一个坑的镜像：那边 `1` 才是答案。
+**`exit 0` 不代表版面没问题。** lint 的结果是**输出**，不是失败：`main()` 打完报告就返回 `0`，与严重性无关。例如末行只剩一个字时，可能打出 `warning orphan-last page 1 ends with a lone '脚' on its last line`，退出码仍是 `0`。所以要去 grep 报告里的 `sparse_pages`、`blank_pages`、`issues`，**绝不能拿退出码当判据**。这与 `docx_validate` 那一侧是同一个坑的镜像：那边 `1` 才是答案。
 
 `fill_ratio` 给的是**比例**；`--gaps` 另给**毫米绝对值**。两个数回答的是不同问题——文字起始位置靠下时，某页可能只有 `0.213` 而页尾空白并不大。给人类看报告时引用毫米：`tail_gap_mm` 与 `head_gap_mm` 才是尺子量出来的那个数（「空了 8.3 厘米」），而且 `top_margin_mm + head_gap_mm` 可以拿去和渲染出的正文首行对账。
 
 ### 2. 断定「文档里没有 X」之前，必须换一个读者交叉验证
 
-`python-docx` 只走一棵树，另一棵**静默跳过**。`paragraph.runs` 只覆盖**直属 run**：`w:txbxContent`（文本框内容）与 `mc:AlternateContent`（兼容包）不在那条路径上，会被无声丢掉、不报错。同一份批注文件实测：**43 条批注全在浮动框里**，`paragraph.runs` 扫出来是 **0 条**——于是被判定成「43 处全是色块、没有一处批注文字」，核心成果被当成主要缺陷，后续修改建议整个建在这个误判上。循环看着完全正确，结论是错的。
+`python-docx` 只走一棵树，另一棵**静默跳过**。`paragraph.runs` 只覆盖**直属 run**：`w:txbxContent`（文本框内容）与 `mc:AlternateContent`（兼容包）不在那条路径上，会被无声丢掉、不报错。只靠它读取，浮动框里的批注会全部漏掉，看起来像没有文字。循环看着完全正确，结论却可能是错的。
 
 改用三种模式交叉看：
 
@@ -1560,7 +1469,7 @@ python scripts/docx_read.py FILE.docx --text     # 正文 + 独立 textboxes 列
 python scripts/docx_read.py FILE.docx --runs     # 每段 run，带 textbox: <n>
 ```
 
-三种现在都能读到浮动框——`--text` 有独立键 `textboxes`，`--blocks` 出 `textbox` 块，`--runs` 给框内每段打 `textbox: <n>`。机制、`mc:Choice` / `mc:Fallback` 计数翻倍的坑、以及两边共用的框序号，都在[浮动文本框](#浮动文本框)那一节；自己写遍历之前先读它。
+三种都能读到浮动框——`--text` 有独立键 `textboxes`，`--blocks` 出 `textbox` 块，`--runs` 给框内每段打 `textbox: <n>`。机制、`mc:Choice` / `mc:Fallback` 计数翻倍的坑、以及两边共用的框序号，都在[浮动文本框](#浮动文本框)那一节；自己写遍历之前先读它。
 
 原则一句话：**「我扫了一遍没看到」不等于「文档里没有」——换工具再扫一遍。** 一个读者报 0，量的是那个读者，不是那个文件。
 
@@ -1570,14 +1479,14 @@ python scripts/docx_read.py FILE.docx --runs     # 每段 run，带 textbox: <n>
 python scripts/docx_validate.py FILE.docx
 ```
 
-`docx_validate` 回答 lint 答不了的那个结构问题：这个包本身是否健全。它能抓空 `<w:drawing/>`（Word 直接拒开）、内容部件的**非法嵌套**、悬空关系（`dangling-rel`）、`r:embed` / `r:id` 找不到关系（`unresolved-reference`）、引用了不存在的样式（`missing-style`）、run 属性里 Word 不收的值（`invalid-run-property` / `nonstandard-run-property`，见下），以及页脚那几项：浮动页脚框窄到装不下那一行字（`footer-textbox-overflow`——实测一个 4.56 pt 的框被要求装 121 pt 的文字）、页脚没有 PAGE 域（`footer-no-page-field`）、页脚部件读不出来。交叉引用锚点另加两条 warning：`dangling-ref` 与 `orphan-ref-bookmark`，详见下。
+`docx_validate` 回答 lint 答不了的那个结构问题：这个包本身是否健全。它能抓空 `<w:drawing/>`（Word 直接拒开）、内容部件的**非法嵌套**、悬空关系（`dangling-rel`）、`r:embed` / `r:id` 找不到关系（`unresolved-reference`）、引用了不存在的样式（`missing-style`）、run 属性里 Word 不收的值（`invalid-run-property` / `nonstandard-run-property`，见下），以及页脚那几项：浮动页脚框窄到装不下那一行字（`footer-textbox-overflow`——框宽装不下一行文字）、页脚没有 PAGE 域（`footer-no-page-field`）、页脚部件读不出来。交叉引用锚点另加两条 warning：`dangling-ref` 与 `orphan-ref-bookmark`，详见下。
 
 **交叉引用锚点的两条 warning。** 两者都不改 `ok` 与退出码：包能打开，缓存的文字也照常显示。
 
 - `dangling-ref` —— 一条 `REF` / `PAGEREF` 域指令（来自 body 的 `w:instrText`，包括嵌在 `w:hyperlink` 里的指令）或一个 `w:hyperlink/@w:anchor` 指向的 bookmarks 在 body 里不存在。聚合成一条 issue：`targets` 列出全部缺失目标，`count` 是总引用次数，`detail` 按目标列出 REF/PAGEREF 域与 hyperlink anchor 各自的出现次数。
 - `orphan-ref-bookmark` —— 名为 `_Ref` 后跟可选数字的书签（Word 题注交叉引用留下的隐藏书签）没有被任何 `REF` / `PAGEREF` 域或 hyperlink anchor 引用。聚合成一条 issue，带 `count`（书签出现总次数）与 `targets`。`_Toc*`、`_Reference` 与普通自定义书签不属于这一族，保持静默。
 
-两次扫描都只看 body——与 `docx_crossref.check_crossref_anchors` 同范围，现在共用 `collect_ref_field_targets`：按文档顺序用 `w:fldChar` 栈跟踪复合域，`begin` 开新帧，`instrText` 只进栈顶，`separate` 结束指令阶段，`end` 弹出一帧并解析整段拼接后的指令；拆在多个 run 的指令、多个域和嵌套域各自独立，自包含的 `w:fldSimple/@w:instr` 也读；只算完整闭合的域，孤立或未闭合的忽略。关系 id（`r:id`、`r:embed`）两条检查都不碰，仍归 `unresolved-reference` 管。
+两次扫描都只看 body——与 `docx_crossref.check_crossref_anchors` 同范围，共用 `collect_ref_field_targets`：按文档顺序用 `w:fldChar` 栈跟踪复合域，`begin` 开新帧，`instrText` 只进栈顶，`separate` 结束指令阶段，`end` 弹出一帧并解析整段拼接后的指令；拆在多个 run 的指令、多个域和嵌套域各自独立，自包含的 `w:fldSimple/@w:instr` 也读；只算完整闭合的域，孤立或未闭合的忽略。关系 id（`r:id`、`r:embed`）两条检查都不碰，仍归 `unresolved-reference` 管。
 
 ### `invalid-run-property` 与 `nonstandard-run-property`
 
@@ -1588,21 +1497,21 @@ python scripts/docx_validate.py FILE.docx
 | `invalid-run-property` | **error**（退 `1`） | 这个值让 Word **拒绝打开整个包**——「文件可能已经损坏」，COM `Documents.Open` 报 `com_error` `0x800A1529`。这种文件里每一条关系都解析得通、python-docx 也照样能打开，所以本工具其他任何检查都看不见它 |
 | `nonstandard-run-property` | **warning**（退 `0`） | 值不合 schema，但 Word **能打开、只是重新解释**。是真事、值得说一句，但不构成拒收 |
 
-实测反例，两个方向各一条：
+两个方向的反例如下：
 
 - `w:highlight="purple"` → **文件打不开**，判 `invalid-run-property`。同档的还有 `DARK_MAGENTA`、`Magenta`、`FF0000`、`darkMagento`、`vertAlign="SUPERSCRIPT"`、`vertAlign="Baseline"`、`effect="blink"`，以及 `<w:highlight/>` / `<w:vertAlign/>` / `<w:effect/>` 这三种**缺 `w:val`** 的写法。
 - `w:u="SINGLE"` → **文件能打开**，Word 只是把它重读成 `single`，判 `nonstandard-run-property`。`w:color="#FF0000"`、`w:color="F00"`、`w:color="red"`、`w:color="ZZZZZZ"`、`w:color=""` 同样如此。
 
-**为什么要分两档而不是一档。** 这份报告被 `docx_edit`、`docx_template`、`docx_mathify` 下游消费，`ok: false` 会让它们拒收文档。把 `w:color="red"` 判成 error，等于拒收一份 Word 打得开的文件——**校验器自己成了缺陷**。所以分档才是本轮的设计要点：**严重度由 Word 实测决定，永远不由 schema 决定**，因为 schema 与 Word 在**两个方向上都**会打架：
+**为什么要分两档而不是一档。** 这份报告被 `docx_edit`、`docx_template`、`docx_mathify` 下游消费，`ok: false` 会让它们拒收文档。把 `w:color="red"` 判成 error，等于拒收一份 Word 打得开的文件。所以严重度按 Word 的实际表现决定，而不是只看 schema，因为 schema 与 Word 在**两个方向上都**会打架：
 
 | 值 | 在 schema 里？ | Word 能打开？ | 判决 |
 |---|---|---|---|
 | `vertAlign="normal"` | **不在** | **能**（等同 baseline，`Superscript=0 Subscript=0`，存盘时元素被丢掉） | 放行，一条 issue 都不报 |
 | `effect="ants"` | **在** | **不能** | `invalid-run-property` |
 
-`normal` 同时也是 `docx_crossref.py` 里「不偏移」的写侧拼法，也就是 `--vert-align` 的默认值：判它 error 等于拒收本仓自己产出的文档。`ants` 是反向陷阱——一个 schema 合法、却被列进合法集合的值，而 Word 根本打不开；这是校验器绝不能产出的那一种结果。两条都用 Word 16.0 COM 实测，一个值一份新造的文档。
+`normal` 同时也是 `docx_crossref.py` 里「不偏移」的写侧拼法，也就是 `--vert-align` 的默认值：判它 error 等于拒收本仓自己产出的文档。`ants` 是反向陷阱——一个 schema 合法、却被列进合法集合的值，而 Word 根本打不开；对 `normal` 放行、对 `ants` 报错，才是按 Word 的实际表现判。
 
-`missing-style` 仍然是 **error**，虽然 Word 也打得开，这个区别值得知道：Word 对未知样式 id 不是「重读」，而是在存盘时**换成另一个样式**（实测 `NoSuchStyleXyz` 存回来变成了 `aa`），页面被静默重排。那是内容损失，不是拼法差异。
+`missing-style` 仍然是 **error**，虽然 Word 也打得开，这个区别值得知道：Word 对未知样式 id 不是「重读」，而是在存盘时**换成另一个样式**，页面可能被静默重排。那是内容损失，不是拼法差异。
 
 它是**结构**检查，不判版面。一份文件完全可以返回 `{"ok": true, "issues": []}`，同时有三个半空页和一张越出版心的图——那个判决属于 `--lint`。两个都跑，它们不重叠。
 
@@ -1610,7 +1519,7 @@ python scripts/docx_validate.py FILE.docx
 
 ### 4. 改文本不要用 shell 的字符串替换
 
-PowerShell 的 `-replace`、以及任何 .NET 字符串的 `.Replace()`，**匹配不上时原样返回输入**，什么都不报。脚本在那之后打一行 `saved: …`，只证明调用返回过。同一份文件上它**静默失败至少 6 次**；发现的原因是日志文案不对，不是有任何东西抛了异常。多行文本、中文、带缩进的块最容易匹配不上——一个看不见的空白差异或软换行就够了。
+PowerShell 的 `-replace`、以及任何 .NET 字符串的 `.Replace()`，**匹配不上时原样返回输入**，什么都不报。脚本在那之后打一行 `saved: …`，只证明调用返回过。多行文本、中文、带缩进的块最容易匹配不上——一个看不见的空白差异或软换行就够了。
 
 用精确匹配的单点替换：
 
@@ -1618,7 +1527,7 @@ PowerShell 的 `-replace`、以及任何 .NET 字符串的 `.Replace()`，**匹�
 python scripts/docx_edit.py replace FILE.docx --find "原文精确片段" --replace "新文本" -o OUT.docx
 ```
 
-然后读那个计数。`docx_edit.py` 返回 `{"replacements": n, …}`；实测**匹配不上的 `--find` 照样退 `0`、照样写出输出文件、照样声称 `"ok": true`**，只是 `"replacements": 0`。这个计数是「替换真的发生了」的唯一信号，所以**改完必须回读**：对输出跑 `--text` 或 `--runs`，确认旧串没了、新串在。编辑器的精确 edit 或 agent 的 `edit` 工具同样够用；拿正则去刷整个文件不行。
+然后读那个计数。`docx_edit.py` 返回 `{"replacements": n, …}`；注意**匹配不上的 `--find` 照样退 `0`、照样写出输出文件、照样声称 `"ok": true`**，只是 `"replacements": 0`。这个计数是「替换真的发生了」的唯一信号，所以**改完必须回读**：对输出跑 `--text` 或 `--runs`，确认旧串没了、新串在。编辑器的精确 edit 或 agent 的 `edit` 工具同样够用；拿正则去刷整个文件不行。
 
 ### 检查序列（一块看全）
 
@@ -1634,11 +1543,11 @@ python scripts/docx_edit.py replace FILE.docx --find "原文精确片段" --repl
 
 `docx_preview.py` 回答的是工具链其余部分答不出的那个问题：**第 4 页到底对不对？** 它把文档交给无头 LibreOffice 渲染，产出 PDF 与每页一张 PNG，再把「这一页填了多少」量成报告。不用 Word、不走 COM、不需要 Office 授权：
 
-> **交付时刻的 LibreOffice 不是 Word。** 同一份 `.docx`，两者断行的词不同、一页装的东西不同，页数也可能变。这个差距被报上来时实测过：一份交付文档走 `docx_preview.py` 是 **6 页**，走 `pdf_export.ps1` 是 **5 页**。写这一条时又在新的样本上复测：页数这次一致（都是 3），但第 1 页在 LibreOffice 下装了 **36 行字**、在 Word 下是 **31 行** —— 断点确实挪了。**交付版面（分页、页数、填充率）以 `pdf_export.ps1` 出的 PDF 为准**；preview 用来快速看版面、跑结构 lint，它量的是几何，不靠某个渲染器的脸色。
+> **交付时刻的 LibreOffice 不是 Word。** 同一份 `.docx`，两者断行的词不同、一页装的东西不同，页数也可能变。**交付版面（分页、页数、填充率）以 `pdf_export.ps1` 出的 PDF 为准**；preview 用来快速看版面、跑结构 lint，它量的是几何，不靠某个渲染器的脸色。
 >
 > **扫描版书的书内页码不是 PDF 页索引。** 前置部分自带编号，书内第 137 页可能是 PDF 第 149 页——按公式编号或所在章节标题定位，绝不要拿印刷页码去加减偏移。
 >
-> **而且它完全看不见 `m:sty`。** LibreOffice 不认这个直立标记：斜体 `max` 与直立 `max` 经 preview 出来是**同样的像素**（实测 XOR 计数 0，任何 DPI 都一样；同一样本走 `pdf_export.ps1` 时两种字形相差数百到数千像素，随栅格化 DPI 变化——72 dpi 是 371、150 dpi 是 1195）。公式的字形——字母直不直立、积分号多大、括号多高——只在 Word 导出的 PDF 上说了算；preview 只告诉你公式生成了没有、落在哪一段、有没有被升成独立公式行。逐项数字见 [formula-guide](references/formula-guide.md#checking-a-formula-what-each-renderer-can-and-cannot-tell-you)。
+> **而且它完全看不见 `m:sty`。** LibreOffice 不认这个直立标记：斜体 `max` 与直立 `max` 经 preview 出来看起来一样。公式的字形——字母直不直立、积分号多大、括号多高——只在 Word 导出的 PDF 上说了算；preview 只告诉你公式生成了没有、落在哪一段、有没有被升成独立公式行。更多说明见 [formula-guide](references/formula-guide.md)。
 
 ```bash
 # 一次转换拿到三样东西
@@ -1659,7 +1568,7 @@ python scripts/docx_preview.py in.docx --lint --json
 | `--gaps` | 另报绝对空白（mm）：`text_bottom_mm`、`tail_gap_mm`、`head_gap_mm`、`top_margin_mm`，以及 `next_page_lead` 与 `gap_pages` |
 | `--max-tail-gap MM` | 正文墨迹停在该页正文区底之上超过这个距离，就算 `gap_page`（默认 `60`） |
 | `--skip-last-page-gap` | **不**报末页的页尾空白。默认关闭：末页算不算「半空」是判断题，不是测量结果 |
-| `--no-header-band` | 把页眉算成正文墨迹（P18 之前的读法）。只用于复现旧报告 |
+| `--no-header-band` | 把页眉算成正文墨迹（更早的报告口径）。只用于复现旧报告 |
 | `--timeout SECONDS` | soffice 转换超时（默认 `180`） |
 | `--json` / `--text` | 打一个 JSON 对象，或打人类可读的行（默认后者） |
 
@@ -1672,15 +1581,13 @@ python scripts/docx_preview.py in.docx --lint --json
 - **页脚**：起始位置低于 `0.88 × 页高` 的块是页码，不是正文；
 - **页眉**：结束位置高于**正文区顶**的块是页眉。
 
-页眉这条判据锚在**该文档自己的上边距**上，不是页高的固定比例。这个区别是量出来的、不是口味问题：A4 上 12% 的带结束于 101 pt，而一份上边距 36 pt 的文档，它合法的正文首行结束于 92 pt——按固定比例切，会把每一份紧边距文档的首行悄悄删掉。由 `tests/test_preview_header_band.py::test_a_body_line_near_the_top_is_not_mistaken_for_a_header` 钉住。
+页眉这条判据锚在**该文档自己的上边距**上，不是页高的固定比例。按页高固定比例切，会把上边距较窄的文档合法的正文首行误判成页眉并悄悄删掉。
 
 这些数字能自己对上，所以你可以**验算而不是相信**：
 
 ```
 top_margin_mm + head_gap_mm == 正文首行的 y（mm）
 ```
-
-在 `source-snapshot/test_unpack/test_input.docx` 上：`24.99 + 9.56 = 34.55 mm`，正好是正文首行所在位置（97.9 pt）。切页眉之前，同一页报的是 `head_gap_mm = −9.76`——页眉（`TEST HEADER`，结束于正文区顶之上 12 pt）被当成了正文墨迹。
 
 拿不到上边距时，页眉这条判据是**跳过而不是猜**。这个不对称是故意的：漏掉的页眉会以**负的** `head_gap_mm` 呈现、人会看出来；而被猜出来的切法删掉的正文行，在报告里是看不见的。
 
@@ -1690,7 +1597,7 @@ top_margin_mm + head_gap_mm == 正文首行的 y（mm）
 
 ## 库模块（只能 import）
 
-**`_bootstrap.py` 是唯一的纯库**：没有 `__main__`、没有 argparse，每个脚本都在解析参数之前先 import 它——**新脚本第一件事就是 `import _bootstrap`**，一行覆盖 `sys.path` 自举、minidom 兜底与 UTF-8 stdio。下面七个模块同样以 import 为用途——其中六个带一行 `__main__` 自述、`fix_phasor_dot` 带自检，裸跑都不干活。它们一律按裸模块名 reach，因为每个脚本都把自己所在目录塞进 `sys.path`（见[约定](#约定conventions)）。**你自己的脚本也得自举一次** —— 在 `scripts/` 外裸写 `from math_omml import …` 是 `ModuleNotFoundError`，不是拼错字；见[在自己的脚本里 import 这套脚本](#在自己的脚本里-import-这套脚本)。
+**`_bootstrap.py` 与 `docx_input.py` 是两个纯库**：没有 `__main__`、没有 argparse。每个脚本都在解析参数之前先 import `_bootstrap`——**新脚本第一件事就是 `import _bootstrap`**，一行覆盖 `sys.path` 自举、minidom 兜底与 UTF-8 stdio。下面七个模块同样以 import 为用途——其中六个带一行 `__main__` 自述、`fix_phasor_dot` 带自检，裸跑都不干活。它们一律按裸模块名 reach，因为每个脚本都把自己所在目录塞进 `sys.path`（见[约定](#约定conventions)）。**你自己的脚本也得自举一次** —— 在 `scripts/` 外裸写 `from math_omml import …` 是 `ModuleNotFoundError`，不是拼错字；见[在自己的脚本里 import 这套脚本](#在自己的脚本里-import-这套脚本)。
 
 | 模块 | 提供什么 |
 |---|---|
@@ -1702,15 +1609,17 @@ top_margin_mm + head_gap_mm == 正文首行的 y（mm）
 | `encoding.py` | `_fix_stdio()` / `harden_stream()`：Windows 下把 stdio 抬到 UTF-8，带一道复核与 `TextIOWrapper` 兜底；`STDIO_MODE` / `STDIO_MODES` 报走的是哪一支 |
 | `minidom_compat.py` | `defusedxml.minidom` 缺失时兜底 stdlib |
 
+`docx_input.py` 是仅依赖标准库的输入守卫叶子：`InputError` 与 `_check_input(path)` 保留三种输入报错，由 `docx_read` 原样再导出。轻量 CLI 直接 import 它，import 本身与 `--help` 无需加载 `python-docx`。
+
 `docx_common.py` **故意不在这张表里**：它有真 argparse 表面（`--api` 打印它导出的辅助函数），按判据算 CLI。
 
-`minidom_compat` 比看上去重要。`defusedxml` 给 XML 解析加了防实体膨胀的硬化，但随包而来的解释器——DSH runtime、便携版 Python、精简容器——往往一个第三方包都没有，于是每个碰 docx XML 的脚本都在 **import 阶段**就死。这个模块在真包缺失时装一个基于 `xml.dom.minidom` 的替身，调用点完全不变；解析只是没有硬化，对「本工具链自己写的文档」这是可接受的取舍。
+`minidom_compat` 比看上去重要。`defusedxml` 给 XML 解析加了防实体膨胀的硬化，但便携版 Python、精简容器等精简解释器往往一个第三方包都没有，于是每个碰 docx XML 的脚本都在 **import 阶段**就死。这个模块在真包缺失时装一个基于 `xml.dom.minidom` 的替身，调用点完全不变；解析只是没有硬化，对「本工具链自己写的文档」这是可接受的取舍。
 
 `_bootstrap.py` 是把这一切接起来的唯一入口，**每个新脚本的第一行都是 `import _bootstrap`**——一次 import 同时覆盖 `sys.path` 自定位、minidom 兜底、UTF-8 stdio。`encoding.py` 是最后一件事的具体实现；只想拿 stdio 修复、不要其余部分时才直接 import 它。
 
 ## references/：细节在这里，别塞进本文件
 
-本文件写的是**决定**。实测出来的细节——做法、坑表、schema 原文——在 `references/`，需要时才读。
+本文件写的是**决定**。更细的说明、做法、坑表与 schema 原文——在 `references/`，需要时才读。
 
 | 文件 | 什么时候读 |
 |---|---|
@@ -1725,10 +1634,9 @@ top_margin_mm + head_gap_mm == 正文首行的 y（mm）
 ## 目录结构
 
 ```
-scripts/     平铺，按裸模块名 import —— 29 个 .py + 1 个 .ps1 = 30 个文件（28 个 CLI，1 个纯库）
+scripts/     平铺，按裸模块名 import —— 30 个 .py + 1 个 .ps1 = 31 个文件（28 个 CLI，2 个纯库）
 references/  较长的做法笔记，按需加载 —— 7 篇
 tools/       Word COM 验收辅助；--page-probe 在这里，即 word_accept.py
-tests/       pytest 套件 —— 134 个 .py（132 个 test_*.py + _helpers.py 与 _omml.py 两个辅助）
 ```
 
 ## 写到哪儿去，以及有什么保护
@@ -1756,7 +1664,7 @@ tests/       pytest 套件 —— 134 个 .py（132 个 test_*.py + _helpers.py 
 | `docx_mathify --inplace` | `doc.save()` 之后原件被改名成 `<名>.bak.docx` | 会，`.bak.docx` |
 | `merge_docs` | 合并结果在内存里拼好，直接写到位置参数 `out` | 不留 |
 
-`fix_zoom` 是原子写那一组里的例外：它**收 `-o`**（默认「就地打补丁」），所以能把
+`fix_zoom` 是原子写那一组里的例外：它**收 `-o`**（默认「就地修改」），所以能把
 结果写到别处——但换文件依旧走临时文件 + 替换，且照样不留输入副本。`fix_fonts`
 **完全没收输出参数**：你给它哪几个文件，它就改哪几个。两者都**崩溃安全**（换文件
 是原子的）但**不误操作安全**——参数写错照样得到一个被改写、且没有第二份的文件，
@@ -1771,39 +1679,20 @@ tests/       pytest 套件 —— 134 个 .py（132 个 test_*.py + _helpers.py 
 
 ## 交付文件里的「写入者指纹」
 
-这套工具造出来的文档，原本会主动自我介绍。`python-docx` 把模板自带的
-`docProps/core.xml` 与 `docProps/app.xml` 原样复制，一个字段都不改，于是每份
-文件都带着同一套签名：
+`python-docx` 会把模板自带的 `docProps/core.xml` 与 `docProps/app.xml` 原样复制，一个字段都不改，于是每份文件都带着同一套模板签名：
 
 | 位置 | 模板留下的东西 |
 |---|---|
-| `core.xml` | `creator` = `python-docx`、描述写着 generated by python-docx、空的 `<dc:title/>`、两个时间戳都是 `2013-12-23T23:15:00Z` |
+| `core.xml` | `creator` = `python-docx`、描述写着 generated by python-docx、空的 `<dc:title/>`、两个时间戳都是模板自带的旧值 |
 | `app.xml` | `Application` = `Microsoft Macintosh Word`、`AppVersion` = `14.0000`、`Words` / `Characters` / `Lines` / `Paragraphs` / `CharactersWithSpaces` 全是 `0` |
-| `docProps/thumbnail.jpeg` | 模板缩略图（8,324 B）以及它在 `_rels/.rels` 里的关系 |
-| 整个包 | `word/stylesWithEffects.xml`（438,131 B）、一个 `customXml` 存储、四个模板 rsid、`<w:zoom w:val="bestFit"/>`（缺 `w:percent` 的那种） |
+| `docProps/thumbnail.jpeg` | 模板缩略图以及它在 `_rels/.rels` 里的关系 |
+| 整个包 | `word/stylesWithEffects.xml`、一个 `customXml` 存储、模板 rsid、`<w:zoom w:val="bestFit"/>`（缺 `w:percent` 的那种） |
 
-满是正文却写着 `Words` = `0`，这件事错在两处：它是假话——**缺字段**表示「不知道」，
-`0` 表示「量过了，是空的」；而且它是读者第一眼就能看见的那一项，因为 Word 每次
-存盘都会重写这些计数（同一量级的文档在 Word 16 里存出来是 Words 16 / Characters 97 /
-Paragraphs 1）。其余几项同理：那儿没有作者写过 `python-docx`，Word 16 也不会写
-`stylesWithEffects`。`bestFit` 它倒是会写，但一定自己带上 `w:percent`——指纹在缺
-属性上，不在这个值上（Word 16 探针在「按页最佳」视图下亲笔写出
-`<w:zoom w:val="bestFit" w:percent="138"/>`）。
+满是正文却写着 `Words` = `0` 是自相矛盾的：**缺字段**表示「不知道」，`0` 表示「量过了、是空的」；而且它是读者第一眼就能看见的那一项，因为 Word 每次存盘都会重写这些计数。其余几项同理：那儿没有作者写过 `python-docx`，Word 也不会把模板的 `stylesWithEffects` 写进去。`bestFit` Word 自己也会写，但一定带上 `w:percent`——指纹在缺属性上，不在这个值上。
 
-**每个写入者自己收尾，你不用额外调任何东西。** `docx_utils.finalize_output()` 就挂在
-每次存盘之后——十个 `doc.save()` 落点加四个自己重打 zip 的写入者。它原地擦掉元数据
-这一族，并且**吞掉自己的异常**（以 `{"scrubbed": false, "error": ...}` 返回）：那一刻
-盘上的文档已经是交付物，收尾失败不许把一次成功的写作变成失败。`docx_create` 多走
-一步，传 `detemplate=True`：刚造出来的文档还没有作者，所以连 `stylesWithEffects`、
-`customXml` 存储、模板 rsid 和缺 `w:percent` 的 `bestFit` 缩放一起清掉。编辑类 CLI
-**刻意不做**——从别人正在用的文件里删 part，是另一个量级的决定。
+**每个写入者自己收尾，你不用额外调任何东西。** `docx_utils.finalize_output()` 挂在每次存盘之后（包括直接 `doc.save()` 与自行重打 zip 的写入者）。它原地擦掉元数据这一族，并**吞掉自己的异常**（以 `{"scrubbed": false, "error": ...}` 返回）：那一刻盘上的文档已经是交付物，收尾失败不把一次成功的写作变成失败。`docx_create` 多走一步，传 `detemplate=True`：刚造出来的文档还没有作者，所以连 `stylesWithEffects`、`customXml` 存储、模板 rsid 和缺 `w:percent` 的 `bestFit` 缩放一起清掉。编辑类 CLI **刻意不做**——从别人正在用的文件里删 part 是另一个量级的决定。
 
-改了之后什么样，按 P37-C 的样本（三段正文 + 一张表）实测：
-**17 个 part / 827,420 B → 13 个 part / 387,858 B**，没被碰过的 part 逐字节相同、
-zip 条目顺序与压缩方式保持、正文与表格一致，Word 16 在前后报的段落 / 表格 / 字数 /
-页数也一致。`docx_validate` 在两种文件上都仍返回 `{"ok": true}`——指纹是**交付**
-问题，不是良构问题——只多一条 `metadata-fingerprint` **警告**，把命中的 marker
-逐个列出来。
+清洗后的文档不再带这些模板残留，没被碰过的 part 逐字节相同、zip 条目顺序与压缩方式保持。`docx_validate` 对带指纹的文件仍返回 `{"ok": true}`——指纹是**交付**问题，不是良构问题——并多一条 `metadata-fingerprint` **警告**，把命中的 marker 逐个列出来。
 
 要手工查一份文件，或者给一份别人给的稿子写上真名，用 CLI，不必开 Python 会话：
 
@@ -1829,7 +1718,7 @@ Word 自己的 `creator` 是空的，`lastModifiedBy` 是当时登录的那个�
 
 | 变量 | 作用 |
 |---|---|
-| `DOCX_META_SCRUB=off`（`0` / `no` / `false`，大小写不敏感） | 跳过元数据清洗，**一个字节都不写**；拿字节做对比的用例才有意义 |
+| `DOCX_META_SCRUB=off`（`0` / `no` / `false`，大小写不敏感） | 跳过元数据清洗，**一个字节都不写**；需要做逐字节对比时才有意义 |
 | `DOCX_DETEMPLATE=off` | 跳过 `docx_create` 的结构清洗；它自己不会把清洗**打开** |
 | `DOCX_META_NOW=YYYY-MM-DDTHH:MM:SSZ` | 钉住 `created` / `modified`，产物才可复现；格式写错会被忽略，不至于弄坏一次写盘 |
 
@@ -1846,12 +1735,12 @@ Word 自己的 `creator` 是空的，`lastModifiedBy` 是当时登录的那个�
 
 `docx_validate` 只回答一个问题：**这个 Word 包是不是结构完好、内部自洽？** `{"ok": true, "issues": []}` 的意思是部件齐全、关系能解析、XML 元素顺序合 schema、没有空的 `<w:drawing/>`、python-docx 打得开。这个结论值得知道，但它**不等于「这份文档看起来是对的」**。
 
-**它是 XML 合法，不是排版健康。** 本工具链自己的产物上量到过两个缺陷，两次都返 `{"ok": true, "issues": []}`：
+**它是 XML 合法，不是排版健康。** 以下问题都可能得到 `{"ok": true, "issues": []}`：
 
-- 一张**在 16 cm 版心上宽 19.05 cm 的表**——越出页边距，Word 直接画到纸外，而包里没有任何一样东西是畸形的；
-- 一个**浮动文本框页脚**，框宽只有 4.56 pt——页码一进位到两位数就被裁，而所有部件依旧合法。
+- 一张**宽于版心的表**——越出页边距，Word 直接画到纸外，而包里没有任何一样东西是畸形的；
+- 一个**过窄的浮动文本框页脚**——页码一进位到两位数就被裁，而所有部件依旧合法。
 
-所以 `docx_validate` 绿了是必要条件，不是交付判据。版面相关的问题要另外问：
+所以 `docx_validate` 通过是必要条件，不是交付判据。版面相关的问题要另外问：
 
 | 要问的问题 | 用哪条命令 |
 |---|---|
@@ -1870,16 +1759,16 @@ Word 自己的 `creator` 是空的，`lastModifiedBy` 是当时登录的那个�
 
 | 情形 | 模型 | 真实 | 后果 |
 |---|---|---|---|
-| CJK 卡在框宽上 | 约**低估** 11% | 更宽 | 85 pt 框装 `第 12 页　共 12 页` 实际要 90 pt → 报 `ok`，纸上裁字 |
-| 罗马数字 | 约**高估** 80% | 更窄 | 10 pt 框里的 `iii` 只有 7.48 pt，却被报成 error |
+| CJK 卡在框宽上 | **低估** | 实际更宽 | 可能报 `ok`，纸上却裁字 |
+| 罗马数字 | **高估** | 实际更窄 | 本来放得下也可能被报成 error |
 
-所以把这个判定读成**两头可信、边界不可信**：4.56 pt 的框装 88 pt 的行是确凿的发现；而框宽与估算值只差几个点时，应该渲染一页确认（`docx_preview.py --pages`）。`usable_width_pt`（框宽减去内缩）正是为这个比对给的。
+所以把这个判定读成**两头可信、边界不可信**：框远窄于估算的行宽时是确凿的问题；而框宽与估算值只差几个点时，应该渲染一页确认（`docx_preview.py --pages`）。`usable_width_pt`（框宽减去内缩）正是为这个比对给的。
 
 还有一件数字不会说的事：文本框是不是**浮动**的。浮动框不参与重排、也不推挤邻居，所以那里裁字就是内容丢失；行内框会换行。报告里的 `shape: "floating-textbox"` 就是把这件事挑明的那一项。
 
 ## 更新域：`Fields.Update()` 会连 SEQ 一起重排
 
-文档从 Word 回来、交叉引用是旧的，第一反应是 `doc.Fields.Update()`。那是**全篇、按顺序**的重算，不是「刷新某一个东西」：它按正文顺序走遍每一个域、逐个改写结果——**`SEQ` 计数器也在内**。所以在一份题注本来好好的文档上，一次全量更新反而**会改动**编号（两个题注家族的手工顺序一旦被打散，把表 3 和表 4 弄颠倒的正是这一步）；它还会抹掉那些「手工调过格式、而域指令没把格式钉住」的域结果（`\* MERGEFORMAT`，见上面的上标对照表）。
+文档从 Word 回来、交叉引用是旧的，第一反应是 `doc.Fields.Update()`。那是**全篇、按顺序**的重算，不是「刷新某一个东西」：它按正文顺序走遍每一个域、逐个改写结果——**`SEQ` 计数器也在内**。所以在一份题注本来好好的文档上，一次全量更新反而**会改动**编号（例如手工题注顺序与域顺序不一致时，全量更新可能让编号对调）；它还会抹掉那些「手工调过格式、而域指令没把格式钉住」的域结果（`\* MERGEFORMAT`，见上面的上标对照表）。
 
 按意图选做法：
 
@@ -1931,4 +1820,4 @@ Word 自己的 `creator` 是空的，`lastModifiedBy` 是当时登录的那个�
 - 就地改写前先备份。`docx_mathify --inplace` 会写 `<名>.bak.docx`，`docx_template.py apply --to` 不带 `-o` 时写 `<文件>.bak`；`fix_fonts.py`、`fix_zoom.py`、`merge_docs.py` 不留副本，原件重要就自己先复制。
 - 需要 node 的只有 `docx_template.py apply -o`（docx-js 骨架）；断链时用 `apply --to`。
 - **绝不要用 `cell.text =` 往模板单元格里写。** 它会清空单元格并丢掉全部 run 级属性。用 `docx_edit.py set-cell`（默认 `preserve`）；格子可能不止一个 run 时，先读 `docx_read.py --runs`。
-- **`exit 0` 不等于文档是对的。** 输出要读回来——填完模板读 `docx_read.py --runs`，交付前跑 `docx_validate.py`——并且至少用真渲染器打开一次。P13 有四种静默损坏是从全绿的一跑里溜过去的，见 `references/editing-traps.md`。
+- **`exit 0` 不等于文档是对的。** 输出要读回来——填完模板读 `docx_read.py --runs`，交付前跑 `docx_validate.py`——并且至少用真渲染器打开一次；静默损坏可能不改变退出码。常见陷阱见 [references/editing-traps.md](references/editing-traps.md)。

@@ -139,7 +139,7 @@ python scripts/docx_comments.py delete in.docx --id 1
 ```
 
 每个命令都接受 `-o/--output`；不给就**原地改**。原地改之前先备份，或者干脆每次都显式给 `-o`。
-命令都在**仓库根**执行（`scripts/` 前缀不能省）。退出码（2026-11-11 实测）：
+命令都在**仓库根**执行（`scripts/` 前缀不能省）。退出码：
 
 - `0` —— 成功；文档干净时 `list` 报空、`accept-all` / `reject-all` 报 `resolved: 0` 也算成功。
 - `1` —— **预期内的失败**，输出是 `{"ok": false, "error": …}` 的 JSON：未知批注 id

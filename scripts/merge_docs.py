@@ -64,9 +64,10 @@ import _bootstrap  # noqa: F401 - flat-layout bootstrap + minidom / UTF-8 fallba
 
 from lxml import etree  # noqa: E402
 
-# 输入校验的三件套由 `docx_read` 单一拥有（`InputError` / `_check_input` /
-# `_open_document`），这里只 import，不复制判定 —— 与 `docx_edit.py` 同形。
-from docx_read import InputError, _check_input, _open_document  # noqa: E402
+# `InputError` / `_check_input` 定义在仅 stdlib 的 `docx_input`，`docx_read` 重导出同一对象。
+# `_open_document` 真正打开 python-docx，仍在 `docx_read` 单一拥有；只在 CLI 校验时局部加载，
+# 让模块 import / --help 不必先拉起 python-docx。
+from docx_input import InputError, _check_input  # noqa: E402
 from docx_utils import W, finalize_output, wtag as q  # noqa: E402
 
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -439,7 +440,9 @@ def main_cli() -> int:
     # `_open_document` 也跑一遍（不做 `_check_input` 单点）：本脚本不用 python-docx
     # 解析文档，`is_zipfile` 只读文件尾，一个 zip 壳子（有 foo.txt、无
     # `word/document.xml`）能过检却在 `bb["word/document.xml"]` 上抛 KeyError。
+    # 它归 `docx_read` 单一拥有；这里局部 import，保留原语义但避免顶层加载 python-docx。
     try:
+        from docx_read import _open_document
         for p in (args.base, args.src):
             _check_input(p)
             _open_document(p)

@@ -12,9 +12,9 @@ license: MIT
 
 # Word documents (.docx)
 
-Scripts live flat in `scripts/` — **29 `.py` + 1 `.ps1` = 30 files**, no
+Scripts live flat in `scripts/` — **30 `.py` + 1 `.ps1` = 31 files**, no
 sub-package, no `__init__.py`. **28 are CLIs** (each carries an
-`if __name__ == "__main__"` guard); **`_bootstrap.py` is the one pure library**.
+`if __name__ == "__main__"` guard); **`_bootstrap.py` and `docx_input.py` are the two pure libraries**.
 Of the 28, **21 expose an argparse surface** with `--help` and the other 7 print a
 one-line self-description or run a self-check. Run them with any Python 3.10+ that
 has `python-docx` and `lxml` installed.
@@ -87,9 +87,8 @@ installs the `minidom` fallback and switches stdio to UTF-8:
 import _bootstrap  # noqa: F401 — sys.path + minidom fallback + UTF-8 stdio
 ```
 
-Either way, sibling modules then import by bare name. A minimal runnable pair,
-measured on this tree (both imports resolve, and `\dot{I}` comes out with
-`limUpp=0`):
+Either way, sibling modules then import by bare name. A minimal runnable pair
+(`\dot{I}` comes out with `limUpp=0`):
 
 ```python
 from math_omml import latex_to_omml_safe    # convert + fix phasor dots + self-check
@@ -100,7 +99,7 @@ paragraph._p.append(el)     # paragraph is a python-docx Paragraph
 ```
 
 Without the `sys.path.insert` line the same import raises `ModuleNotFoundError`
-— measured from the repository root with no `scripts/` on the path.
+when `scripts/` is not on the path.
 
 ## Working on an unpacked document
 
@@ -137,7 +136,7 @@ packing a document that lost its carry-over.
 
 `unpack` treats the archive as untrusted input and refuses every entry that
 would land outside the target directory, raising `UnsafeArchiveError` before
-anything is written. The refused shapes, each one exercised by the test suite:
+anything is written. The refused shapes:
 
 - **`..` traversal** — `../escape.txt`, and the backslash spelling
   `..\..\evil.txt` (the `zipfile` layer normalises it to `../../evil.txt` on
@@ -218,7 +217,7 @@ omitting it tries auto-detection (`_print_check`, `scripts/table_width.py:703-71
 | Render + lint the layout (PDF, page PNGs, page-fill report) | `python scripts/docx_preview.py in.docx --pdf out.pdf --pages png/ --lint --json` |
 | Check / strip the provenance an exported PDF carries | `python scripts/pdf_scrub.py out.pdf --check` (exit 3 if dirty), then `python scripts/pdf_scrub.py out.pdf -o clean.pdf` |
 
-Common commands (each one checked against `--help` on this machine, exit `0`):
+Common commands:
 
 ```bash
 python scripts/docx_mathify.py in.docx -o out.docx --report conv.md --tex formulas.tex
@@ -319,19 +318,19 @@ separate defaults, and they are mutually exclusive on the command line:**
 | `--fix-formulas` | OMML channel — LaTeX / linear formulas → native Office Math (runs `docx_mathify`) | off |
 
 They read like a `+`/`-` pair but write different destinations
-(`fix_formulas` / `omml_formulas`), so passing both used to switch the marker
-pass off *and* hand raw `_xx_` markers to the OMML converter — which then failed
-while the CLI still exited `0`. It is now an argparse conflict, exit `2`. Without
-`-o`, `apply --to` rewrites the target in place and writes a `<file>.bak` first;
-with `-o`, the `--to` file is left byte-for-byte alone.
+(`fix_formulas` / `omml_formulas`), so passing both at once would switch the
+marker pass off *and* hand raw `_xx_` markers to the OMML converter; it is
+refused as an argparse conflict, exit `2`. Without `-o`, `apply --to` rewrites
+the target in place and writes a `<file>.bak` first; with `-o`, the `--to` file
+is left byte-for-byte alone.
 
 **`--fix-formulas` passes `docx_mathify`'s exit code back up, including `3`.** The
 OMML channel runs mathify in place, and `3` there means "the document was written,
 but at least one formula is still linear text" — the one exit that combines an
 artifact with a non-zero code. Reporting `0` for that would hand a half-converted
-file to the caller as finished, so `apply` now returns exactly what mathify
-returned: `1` and `2` unchanged, and `3` as `3`. Only `0` collapses back to `0`.
-`--no-fix-formulas` never calls mathify, so it behaves as before.
+file to the caller as finished, so `apply` returns exactly what mathify
+returns: `1` and `2` unchanged, and `3` as `3`. Only `0` collapses back to `0`.
+`--no-fix-formulas` never calls mathify and does not run the OMML channel.
 
 **The marker channel keeps a run's full formatting when it splits it.** Each
 fragment receives a deep copy of the original `w:rPr` (fonts, bold/italic, size,
@@ -353,9 +352,8 @@ content are skipped, not rewritten, and excluded from the repaired count.
 `font`, `size_pt`, `bold`, which style the runs that carry the page number:
 `font` and `size_pt` reach both the literal runs and the field runs, while
 `bold` reaches the field runs holding the digits only when it is truthy — the
-table below is the precise statement. The last three used to raise `ValueError` the
-moment you set them; they now apply, and on a mixed-script footer `font` binds all
-four `w:rFonts` slots (`ascii` / `hAnsi` / `eastAsia` / `cs`) so a Chinese
+table below is the precise statement. All three apply, and on a mixed-script
+footer `font` binds all four `w:rFonts` slots (`ascii` / `hAnsi` / `eastAsia` / `cs`) so a Chinese
 `第 X 页　共 Y 页` prefix does not fall back to the theme's East Asian face while the
 digits use the font you asked for. (The separator here is the same full-width
 space, U+3000, that the `zh` template uses — see the templates section above.)
@@ -366,26 +364,25 @@ mix of literal runs (`"Page "`, `" of "`, a Chinese prefix/suffix) and field run
 (the `PAGE` / `NUMPAGES` fields — the digits themselves plus their begin /
 separate / end plumbing). The literal runs go through `run.font.bold`, which is
 three-state; the field runs go through `_rpr()`, which tests `if bold:` and is
-therefore two-state. Measure it on one footer with `font` and `size_pt` held
-constant and the difference is visible in the XML:
+therefore two-state. With `font` and `size_pt` held constant, the difference is
+visible in the XML:
 
-| `bold` | literal runs | field runs (the digits) | `word/footer1.xml` | `<w:b` |
-|---|---|---|---|---|
-| `true` | `run.font.bold = True` → `<w:b/>` | `<w:b w:val="1"/>` **and** `<w:bCs w:val="1"/>` on all ten | 4232 bytes | 22 — 12 `w:b` (one per run) plus 10 `w:bCs` |
-| `false` | `run.font.bold = False` → `<w:b w:val="0"/>`, an explicit *off* | **nothing written**; `False` and "unset" take the same branch | 3912 bytes | 2 — the literal runs only |
-| omitted | nothing written, the run keeps inheriting | nothing written | 3880 bytes | 0 |
+| `bold` | literal runs | field runs (the digits) |
+|---|---|---|
+| `true` | `run.font.bold = True` → `<w:b/>` | `<w:b w:val="1"/>` **and** `<w:bCs w:val="1"/>` on every field run |
+| `false` | `run.font.bold = False` → `<w:b w:val="0"/>`, an explicit *off* | **nothing written**; `False` and "unset" take the same branch |
+| omitted | nothing written, the run keeps inheriting | nothing written |
 
-Those three numbers are the whole point: `false` and omitted differ by 32 bytes
-(16 per literal run) and are **not equivalent**, and neither one un-bolds the page
-number **digit**. The digits sit in field runs, and a field run only ever receives
+`false` and omitted are therefore **not equivalent**: only `false` writes the
+explicit off on the literal runs, and neither one un-bolds the page number
+**digit**. The digits sit in field runs, and a field run only ever receives
 `w:b` when `bold` is truthy — so on a footer whose `Footer` style is bold,
 `"bold": false` suppresses bold on `"Page "` and `" of "` while the number stays
-bold, which looks like a bug and is the documented behaviour. Either turn bold off
-at the style, or leave `bold` truthy and let both kinds be bold. (The
-`section_break` keys `header_bold` / `footer_bold` are a different story: those
-write plain text runs with no fields in them, so `false` there is a real explicit
-off — measured, one `<w:b w:val="0"/>` on the only run — and does mean "not
-bold".)
+bold. That is the documented behaviour, not a bug. Either turn bold off at the
+style, or leave `bold` truthy and let both kinds be bold. (The `section_break`
+keys `header_bold` / `footer_bold` are a different story: those write plain text
+runs with no fields in them, so `false` there is a real explicit off — it writes
+`<w:b w:val="0"/>` on the run — and does mean "not bold".)
 
 | `type` | Fields |
 |---|---|
@@ -404,10 +401,9 @@ bold".)
 | `toc` | optional `instr` — default `TOC \o "1-3" \h \z \u`; pass `TOC \h \c "图"` for a table of figures. **A field**: Word must update it (F9) before any entry exists |
 
 **The spec is validated before a single paragraph is built, and an unknown key
-or an unknown block type is an error, not a no-op.** `{"blockz": [...]}` used to
-build a valid, empty document, print `"blocks": 0` and exit `0`, so the author
-had no way to see that the content never went in. It now exits `2` with one line
-naming the offending key and, when it is close enough, a "did you mean" hint:
+or an unknown block type is an error, not a no-op.** An unknown key exits `2`
+with one line naming the offending key and, when it is close enough, a "did you
+mean" hint:
 
 ```
 spec: unknown key "blockz" (did you mean "blocks"?); valid keys here: blocks, footer, footer_page_numbers, header, page, styles
@@ -419,29 +415,19 @@ retry without wondering whether half a document exists. Values are not clamped
 either: an out-of-range value is reported with the range it would have been
 clamped into.
 
-**A spec key must be the name the target command actually reads, and that is not
-free.** The validator only proves a key is spelled as *this* table spells it; the
-builder then hands the value to `cmd_ref` / `cmd_caption` through a namespace
-object, and those read it with `getattr(args, "name", default)` — an idiom that
-cannot distinguish "absent" from "false". A mismatched name is therefore a
-**silent no-op**: measured before it was fixed, `{"type": "crossref", "target":
-"g1", "hyperlink": false}` still produced a document containing
-`<w:hyperlink>`, with `exit 0` and `{"ok": true}`, because the spec's
-positive `hyperlink` key was never read and `cmd_ref` consulted only the
-negative `no_hyperlink`.
+**The spec's `hyperlink` key is a positive opt-in and defaults to false**,
+matching the CLI: an omitted key or an explicit `false` writes the bare field /
+bare static run, and only explicit `"hyperlink": true` wraps the reference in
+`<w:hyperlink>`. The builder sets the negative alias `no_hyperlink` only when
+the spec explicitly spells out `"hyperlink": false`; an omitted key leaves both
+flags false, which is the bare default. `cmd_ref` reads the positive switch and
+rejects both flags being set at once. The builder supplies the names
+`cmd_ref` / `cmd_caption` read through `getattr(args, "name", default)`, an
+idiom that cannot distinguish "absent" from "false"; a spec key that does not
+match the name the command reads would therefore be a silent no-op, so keep the
+spelling consistent with this table.
 
-That history fixes the current rule. The spec's `hyperlink` key is a positive
-opt-in and defaults to **false**, matching the CLI: an omitted key or an
-explicit `false` writes the bare field / bare static run, and only explicit
-`"hyperlink": true` wraps the reference in `<w:hyperlink>`. The builder sets
-the negative alias `no_hyperlink` only when the spec explicitly spells out
-`"hyperlink": false`; an omitted key leaves both flags false, which is still the
-bare default. `cmd_ref` reads the positive switch and rejects both flags being
-set at once. `tests/test_create_crossref_args.py` still guards the whole set by
-parsing the `getattr` names out of `docx_crossref.py` and failing if the
-builder stops supplying one.
-
-**Spec types are checked, not truth-tested.** `hyperlink`, `static`, `no_mergeformat`, `superscript` and `own_paragraph` must be real JSON booleans; strings such as `"false"`, numbers, `null` and other truthy/falsy values are rejected. `format` must be one of the eight strings below and `vert_align` one of `normal`, `baseline`, `superscript`, `subscript`. Spec validation reports the offending key at exit `2` with `ok: false`, without writing an output file. On the CLI, `ref --format` may be omitted (or `None` uses the default); an explicit empty, wrong-case or unknown value is a usage error, not a silent fallback. Static references declared in a `docx_create` batch are resolved after every block has been built, against the final bookmark set and in source order (so a static reference may precede its caption in the same or an earlier paragraph). They count in the final dangling/resolved report. An auto-derived empty static display value raises a usage error (exit `2`, `ok: false`, no save); a missing target with an explicit `cached` value is caught by final validation (exit `1` and no output). Field-mode and direct single-reference calls remain immediate. Numeric `header` / `footer` values of `0`, `0.0` or a negative number are now written as their text; only an absent or `null` key omits that header/footer part.
+**Spec types are checked, not truth-tested.** `hyperlink`, `static`, `no_mergeformat`, `superscript` and `own_paragraph` must be real JSON booleans; strings such as `"false"`, numbers, `null` and other truthy/falsy values are rejected. `format` must be one of the eight strings below and `vert_align` one of `normal`, `baseline`, `superscript`, `subscript`. Spec validation reports the offending key at exit `2` with `ok: false`, without writing an output file. On the CLI, `ref --format` may be omitted (or `None` uses the default); an explicit empty, wrong-case or unknown value is a usage error, not a silent fallback. Static references declared in a `docx_create` batch are resolved after every block has been built, against the final bookmark set and in source order (so a static reference may precede its caption in the same or an earlier paragraph). They count in the final dangling/resolved report. An auto-derived empty static display value raises a usage error (exit `2`, `ok: false`, no save); a missing target with an explicit `cached` value is caught by final validation (exit `1` and no output). Field-mode and direct single-reference calls remain immediate. Numeric `header` / `footer` values of `0`, `0.0` or a negative number are written as their text; only an absent or `null` key omits that header/footer part.
 
 **`bottom_border: false` is an explicit suppression, not a no-op.** On a
 paragraph it removes any direct `w:pBdr`; the style chain is then inspected
@@ -449,7 +435,7 @@ nearest-first, and if an inherited style would still paint a bottom border, an
 explicit `<w:pBdr><w:bottom w:val="nil"/></w:pBdr>` is written in schema order
 to stop it. An inherited `nil`/`none` already suppresses the line, and an
 ordinary paragraph with no inherited bottom border gains no empty `pBdr`.
-`true` and the other border settings behave as before.
+`true` and the other border settings keep their normal behaviour.
 
 `styles[]` entries take `font`, `font_east_asia`, `size_pt`, `bold`, `italic`,
 `color`, `base`, and `outline_level` — the last one writes
@@ -545,8 +531,8 @@ is a single invisible character, which is the expected reading, not damage. Same
 trick and same reason as `insert_formula` rule 2 and the `docx_mathify` cell
 branch.
 
-**(b) One equation that fails does not abort the document.** Measured on a spec
-whose third formula is `\frac`:
+**(b) One equation that fails does not abort the document.** For example, when
+the third formula is `\frac`, the payload looks like this:
 
 ```json
 {"ok": false,
@@ -572,18 +558,17 @@ conclude nothing was written, so read `output`.**
 
 **(c) Conversion needs `latex2mathml` *and* `MML2OMML.XSL`.** `math_omml` is
 imported inside the block handler on purpose, so `docx_create` still imports and
-every formula-free spec still works on a machine that has neither. Measured with
-`MML2OMML_XSL` pointing at a nonexistent file: three `latex` blocks, three
-entries in `formula_failures`, the document written with all three equations left
-as LaTeX text, exit `3` — the same outcome `docx_mathify` gives when the XSL is
-missing.
+every formula-free spec still works on a machine that has neither. When
+`MML2OMML_XSL` points at a nonexistent file, each `latex` block produces an
+entry in `formula_failures`, the document is written with those equations left
+as LaTeX text, and the exit code is `3` — the same outcome `docx_mathify` gives
+when the XSL is missing.
 
-One calibration, because it costs an hour otherwise: **`latex2mathml` tolerates a
-missing closing brace.** `\frac{a` converts into a perfectly normal `m:oMath`;
-what actually raises is `\frac`, `\sqrt`, `\left(`, `x^{`, `\mathrm`,
-`\overline{`, and the empty string. Do not use `\frac{a` as the broken sample in
-a test or a validation step — it passes, and the test that uses it is green for
-the wrong reason.
+A caveat that can cost an hour: **`latex2mathml` tolerates a missing closing
+brace.** `\frac{a` converts into a perfectly normal `m:oMath`; what actually
+raises is `\frac`, `\sqrt`, `\left(`, `x^{`, `\mathrm`, `\overline{`, and the
+empty string. Do not use `\frac{a` as an example of broken input in a validation
+step — it passes while the formula is still malformed.
 
 ### Headings are black by default
 
@@ -600,8 +585,7 @@ theme blue when nobody asked for blue.
 
 This is a **default, not a lock**. A `styles[]` entry that gives `color` wins,
 because the neutralising pass runs first — the same door the in-place modify
-above opened. Heading 9 keeps its italic; only `Subtitle` was in scope for that
-change.
+above opened. Heading 9 keeps its italic; only `Subtitle` loses its italic.
 
 ### Making a table stay on one page
 
@@ -617,14 +601,13 @@ still break across pages.** `keep_together` is a request, not a guarantee; it
 helps the 8-row table that would otherwise lose its last two rows, and does
 nothing for a 60-row table that cannot fit on a page in the first place.
 
-`table_caption` followed immediately by a `table` is now **linked by default**,
+`table_caption` followed immediately by a `table` is **linked by default**,
 with no key to set: the caption paragraph gets `keep_with_next` and the table's
-first row gets `cantSplit`, so a one-line caption stops being orphaned at the
-bottom of the previous page. Anything between them — a paragraph, a page break,
-another table — breaks the linkage, because "right after" is measured on the
-block list, not guessed. This linkage changes the layout of spec files written
-before it existed, which is the point; if you need the old behaviour, put a
-paragraph between the caption and the table.
+first row gets `cantSplit`, so a one-line caption is not orphaned at the bottom
+of the previous page. Anything between them — a paragraph, a page break, another
+table — breaks the linkage, because "right after" is evaluated on the block
+list, not guessed. The linkage changes the caption's layout; to keep a caption
+unlinked from the table, put a paragraph between them.
 
 ### Sizing an image relative to the text block
 
@@ -680,8 +663,8 @@ report = toc.build_static_toc(doc, levels=(1, 2, 3), pages=["1", "3", "7"],
 
 Each entry is `title<TAB>page` in style `toc 1/2/3`, with a right tab stop at the
 text-block width and a dot leader. The width comes from
-`docx_create.content_width_mm(section)` — never hard-code it, because the six
-test volumes genuinely differ (170 mm vs 160 mm).
+`docx_create.content_width_mm(section)` — never hard-code it, because the text-block width differs between
+page setups (for example 170 mm vs 160 mm).
 
 The flags worth knowing:
 
@@ -711,10 +694,10 @@ table of contents the user brought along with the built-in `toc 1` style is left
 alone unless `adopt_unmarked=True` is passed.
 
 
-`numbered_list` really numbers now. The previous version applied Word's
-`List Number` *style*, which carries no `numPr`, so the paragraphs rendered with
-no numbers at all; it now defines an `abstractNum` + `num` and attaches a real
-`numId`. Pass the same `num_id` to two blocks to continue one sequence, or call
+`numbered_list` writes a real numbering definition: it defines an `abstractNum`
++ `num` and attaches a real `numId` to each numbered paragraph. (Word's
+`List Number` *style* alone carries no `numPr` and renders unnumbered.) Pass the
+same `num_id` to two blocks to continue one sequence, or call
 `docx_numbering.py restart` to break it.
 
 ```json
@@ -755,12 +738,11 @@ in any spelling. They reach `w:rPr` at their schema position through
 silently drops.
 
 **A table cell and a header/footer line are plain text.** `header` / `rows`
-take strings or numbers, and anything else exits `2` instead of being written
-into the cell as its Python repr — the failure mode where `{"text": "x",
-"bold": true}` pasted into a cell produced the literal `{'text': 'x', 'bold':
-True}` with exit `0`. Rich text belongs in a `paragraph` block's `runs`, and a
-formula inside a table cell is not supported (use a `latex` block). The same
-applies to `header` / `footer` at the top level and inside `section_break`.
+take strings or numbers, and anything else exits `2` rather than being written
+into the cell as its Python repr (for example, `{'text': 'x', 'bold': True}`).
+Rich text belongs in a `paragraph` block's `runs`, and a formula inside a table
+cell is not supported (use a `latex` block). The same applies to `header` /
+`footer` at the top level and inside `section_break`.
 
 ## Numbering and cross-references
 
@@ -838,10 +820,10 @@ shape Word itself writes for an ordinary cross-reference. `\h` is a field
 switch that tells Word to treat the recalculated result as a hyperlink; it is
 not a `<w:hyperlink>` element in the package. `--hyperlink` additionally
 wraps the whole field in `<w:hyperlink w:anchor="...">`, providing a real
-clickable shell that does not depend on a field update. Measured through Word
-COM: the bare default leaves `Document.Hyperlinks.Count` at `0`, while the
-opted-in wrapper reports each reference with `SubAddress` equal to its bookmark
-name. `--no-hyperlink` remains a compatibility alias for the bare default and
+clickable shell that does not depend on a field update. Through Word COM, the
+bare default leaves `Document.Hyperlinks.Count` at `0`, while the opted-in
+wrapper exposes each reference with `SubAddress` equal to its bookmark name.
+`--no-hyperlink` remains a compatibility alias for the bare default and
 is mutually exclusive with `--hyperlink`; passing both is a usage error (exit
 `2`). `--static` follows the same rule: one bare `<w:r>` by default,
 `<w:hyperlink>` around it only with `--hyperlink`.
@@ -919,20 +901,14 @@ survives to the PDF depends on which of two shapes you asked for.
 | Add a figure above it | renumbering is automatic | re-run the command |
 
 Both shapes are bare by default; `--hyperlink` is the opt-in wrapper for either
-one. The middle row is the one that bites. Measured on Word 16.0, full
-`Fields.Update()` then PDF export, spans read back with PyMuPDF:
-
-```
-field + \* MERGEFORMAT     '1'  sz 7.0  y 197.18     raised 2.52 pt, half size
-field, --no-mergeformat    '1'  sz 11.0 y 199.70     the superscript is gone
---static                   '1'  sz 7.0  y 197.18     identical to row 1
-body text                  sz 11.0 y 199.70          the baseline, for reference
-```
+one. The middle row is the one that bites: after a full `Fields.Update()` and
+PDF export, a field without `\* MERGEFORMAT` loses its raised superscript,
+while the default field and `--static` keep it.
 
 So `MERGEFORMAT` is not decoration: without it Word re-renders the field result
 from the bookmark target and the raised look is lost on the next update — which
 is exactly what a PDF export performs. It is written by default; `--no-mergeformat`
-turns it off and is only for reproducing that failure.
+turns it off knowingly.
 
 `--static` is for when you want the look to be **structural** rather than
 dependent on a switch — for example when something else in the pipeline rebuilds
@@ -1014,13 +990,12 @@ Two entry points share one engine (`math_omml.py`):
   per-paragraph table for spans that took the no-layout tier. `--inplace` writes
   a `<name>.bak.docx` first; `--inplace` together with `-o` is a usage error
   (exit `2`), because the write target would be ambiguous. So is `-o` together
-  with `--dry-run` (exit `2`): dry-run writes nothing, so the path `-o` names can
-  never be produced — accepting it silently meant echoing a destination that was
-  never created.
+  with `--dry-run` (exit `2`): dry-run writes nothing, so the path `-o` names could
+  never be produced; accepting it would echo a destination that is never created.
 - **`insert_formula.py` — single.** Takes LaTeX and drops one equation into an
   unpacked document at an anchor.
 
-**P47 batch and linear-conversion behaviour.** Equation numbering requires at
+**Batch and linear-conversion behaviour.** Equation numbering requires at
 least one non-newline whitespace separator before the trailing `(N)`, and the
 remaining stripped text must be a complete formula (balanced groups, actual
 operands and operators, no trailing operator or backslash). Thus `y=sin(2)` and
@@ -1033,14 +1008,14 @@ environment, a prefix before the environment goes into the first row's left
 column and a suffix after it into the last row's right column (with no right
 column, the suffix follows on the left); spacing is preserved. Splices add a
 space only where a letter meets a digit or two digits meet, without discarding
-source spaces. Mathify now checks at entry that source, output, report, TeX
+source spaces. Mathify checks at entry that source, output, report, TeX
 output and `--inplace` backup paths do not collide (using same-file identity
 for existing paths and normalised absolute paths otherwise); a collision is a
 single-line `error: 输出路径冲突：…` exit `2` before any directory or file is
-written. `--inplace` alone still has its independent backup. The
-`_mark_commands` guard is at `scripts/docx_mathify.py:570`.
+written. `--inplace` alone has its independent backup. The
+`_mark_commands` guard is at `scripts/docx_mathify.py:611`.
 
-`linear_to_latex.py` now treats both ASCII `-` and Unicode minus U+2212 as
+`linear_to_latex.py` treats both ASCII `-` and Unicode minus U+2212 as
 binary operators at the right boundary; unary `+`/`-` start an expression or
 follow an operator and bind only to the immediately following factor (so
 `a-b/c` keeps the fraction and `-b/c` puts the sign on the numerator).
@@ -1049,11 +1024,13 @@ Unicode Greek letter becomes its command under the accent, and bracketed or
 parenthesised groups stay whole. Unattached or unknown combining marks are
 preserved rather than swallowed.
 
+For a plain numeric coefficient, an implicit factor written directly after it stays outside the fraction: `E_k=1/2mv^2` → `E_{k}=\frac{1}{2}mv^{2}`, `x=1/2at^2` → `x=\frac{1}{2}at^{2}`, and `E=3/2kT` → `E=\frac{3}{2}kT`. When the whole product is meant to be the denominator, put parentheses around it: `1/(2mv^2)` → `\frac{1}{2mv^{2}}` and `1/(2πfC)` → `\frac{1}{2\pi fC}`. The parentheses matter for physical reciprocals: without them, `1/2πfC` is read with coefficient precedence, as `(1/2)·π·f·C`, and `1/4πε_0` as `(1/4)·π·ε_0`. Write `1/(2πfC)` or `1/(4πε_0)` to keep the whole product in the denominator.
+
 `insert_formula.py` has three rules, and each one exists to stop a silent
 misfire rather than to be polite:
 
 - **An anchored insert reports where it landed.** After writing, the script
-  looks the new paragraph up in the tree and appends the measured coordinate to
+  looks the new paragraph up in the tree and appends the resulting coordinate to
   stdout — `at body[3]` for a body-level anchor, `at tc[1]` for one that went
   into a table cell. The index is the container's own child index (counted with
   `w:sectPr` and `w:tbl` included), which is what makes it checkable against
@@ -1131,20 +1108,17 @@ does not and stays a fraction.
 
 One consequence worth knowing when you read the intermediate output: a spacing
 command (`\,` `\;` `\:` `\!` `\ `) is **one token**, not a backslash plus
-punctuation. (`\qquad` and `\quad` are word-form commands and were always one
-token; since P30 `\qquad` rewrites to two control spaces — 2 NBSP — while each
-of the other positive spacing commands still yields one. Since P35-A `\!` yields
-exactly what `\,` yields — one control space, one NBSP, ≈3.0pt at Times New
-Roman 12pt, with the two constructions measuring 2.976 and 3.000pt — and
-increments `stats["negspace_as_thin_space"]`: OMML has no negative-spacing
-primitive, and all five mechanisms tried for real tightening failed, so what
-comes out is a thin-space marker that keeps its direction and loses no
-information rather than a "tighten" that actually pushes the operands apart. The
-plain-text fallback chain (`docx_mathify._PLAIN_CMD`) lands the same NBSP, and
-`tests/test_negspace_entry_parity.py` pins the two chains together.)
+punctuation. (`\qquad` and `\quad` are word-form commands and are one token
+each; `\qquad` rewrites to two control spaces — 2 NBSP — while each of the
+other positive spacing commands yields one. `\!` yields exactly what `\,`
+yields — one control space, one NBSP — and increments
+`stats["negspace_as_thin_space"]`: OMML has no negative-spacing primitive, so
+what comes out is a thin-space marker that keeps its direction and loses no
+information rather than a "tighten" that pushes the operands apart. The
+plain-text fallback chain (`docx_mathify._PLAIN_CMD`) lands the same NBSP, so
+the two chains stay in step.)
 
-Since P36-A the family also covers the five alphabetically spelled aliases and a
-bare `~`. `\negthinspace`, `\negmedspace` and `\negthickspace` land exactly what
+The family also covers the five alphabetically spelled aliases and a bare `~`. `\negthinspace`, `\negmedspace` and `\negthickspace` land exactly what
 `\!` lands — one NBSP, counted in the same `stats["negspace_as_thin_space"]` —
 while `\medspace` lands what `\:` lands and `\thickspace` lands what `\;` lands:
 each width has one product, so an alias and its canonical spelling cannot drift
@@ -1154,14 +1128,14 @@ because a literal NBSP in math mode is swallowed by `latex2mathml` (`a\xa0b`
 comes out as two adjacent `<mi>`) and the gap vanishes; inside those groups it
 becomes a literal NBSP, because a control space there prints its own backslash
 into `mtext` (`a\&#xA0;b` in the deliverable). `docx_mathify._PLAIN_CMD` lands
-the same NBSP for every one of these spellings, so the two chains stay
-byte-identical.
+the same NBSP for every one of these spellings, so the two chains produce
+the same result.
 
 It has to be one token, or the operand scan of a fraction pulls the backslash
 into the denominator and the brace closes early — `1/2 m/s` would come out as
-`\frac{1}{2\},\text{m/s}`, whose denominator renders as the literal `2},`. That
-was a live bug until this round; the shape that triggers it is "a fraction
-followed by a unit string", which is most of a physics hand-out.
+`\frac{1}{2\},\text{m/s}`, whose denominator renders as the literal `2},`. The
+triggering shape is "a fraction followed by a unit string", common in physics
+hand-outs.
 
 The chain has three steps, and skipping one leaves half a formula:
 
@@ -1173,18 +1147,17 @@ linear text --(linear_to_latex)--> LaTeX --(latex2mathml)--> MathML --(MML2OMML.
 carrying `xmlns:m`, ready to append into a `w:p`. `assert_legal()` rejects the
 
 `raw_spacing=True` keeps `\qquad`, `\quad`, `\,`, `\;`, `\:` and `\!` as literal
-LaTeX (the XSLT then drops them), and since P36-A the same goes for `\medspace`,
+LaTeX (the XSLT then drops them), and the same goes for `\medspace`,
 `\thickspace` and the three `\neg*` names — the flag bypasses `keep_spacing()`
 entirely, so none of the aliases is rewritten on this path.
 **Exception:** `\hspace{W}`, `\hspace*{W}`, `\enspace`, `\hskip W` and `\kern W`
 are always expanded to NBSP + `w:spacing` regardless of this flag —
 `expand_explicit_spaces()` runs unconditionally before the `raw_spacing`
-branch (`expand_explicit_spaces` at `math_omml.py:726`;
-`keep_spacing` at `math_omml.py:955`). That spacing is measured **in Word**: `w:spacing` is a
-Word-only property, so LibreOffice ignores it outright (the −60 and −120 twip
-cases produce the same 3.434pt gap) and WPS 12.1.0.29161 keeps only the NBSP
-base width (2.977pt against Word's 2.976pt). The ≤0.1pt figure is therefore a
-Word statement and does not carry to other renderers.
+branch (`expand_explicit_spaces` in `math_omml.py`;
+`keep_spacing` in `math_omml.py`). That spacing is **Word-specific**: `w:spacing` is a
+Word-only property, so LibreOffice ignores it outright and WPS keeps only the
+NBSP base width. The ≤0.1pt accuracy figure is therefore a Word statement and
+does not carry to other renderers.
 two structures that make Word say "the file may be corrupted": a nested
 `<m:oMath>` inside `m:num` / `m:den` / `m:e` / `m:sub` / `m:sup` / `m:deg` /
 `m:fName` / `m:lim`, and an `m:rad` missing its `m:e`.
@@ -1194,9 +1167,9 @@ two structures that make Word say "the file may be corrupted": a nested
 `docx_mathify` places every recognised span in one of three tiers. The order is
 fixed: master switch, then the no-layout tier, then the script tier, then OMML.
 
-| Tier | Test | Output | Example |
+| Tier | Criterion | Output | Example |
 |---|---|---|---|
-| Structural formula | contains a command from `_STRUCTURAL_CMDS` (43 entries: `\frac`, `\sqrt`, `\int`, `\sum`, `\begin{`, `\left`, `\overline`, …) | OMML equation object | `x^2/16+y^2/9=1`, `v=s/t` |
+| Structural formula | contains a command from `_STRUCTURAL_CMDS` (`\frac`, `\sqrt`, `\int`, `\sum`, `\begin{`, `\left`, `\overline`, …) | OMML equation object | `x^2/16+y^2/9=1`, `v=s/t` |
 | Plain script | no structural command, and at least one `^` or `_` | ordinary run + `w:vertAlign` — a real Word superscript, restored to full size by `Ctrl+Shift+=` | `a=9.8m/s2`, `10^-7` |
 | No layout needed | no structural command, no `^`/`_`, exactly one `=`, a single ASCII letter on the left, a number plus an optional unit on the right | ordinary text run | `s=10km`, `t=2h`, `m=5kg`, `v=3m/s` |
 
@@ -1205,13 +1178,13 @@ whitelist, not "any letters": each factor must be a member of
 `linear_to_latex.UNITS`. That is why `y=2x` and `n=2t` stay equations — they are
 function relations, not "2 metres" and "2 tonnes" — and why `v=s/t` stays a real
 fraction (`t` is deliberately absent from `UNITS`). `x=3` lands here too, as
-`plain_equation` rather than `plain_quantity`. Current conservatism: `T=25℃`
+`plain_equation` rather than `plain_quantity`. By design, `T=25℃`
 (no `℃` in `UNITS`) and Greek quantity symbols (`η=80%`) stay equations.
 
 ### What the plain tier costs
 
 A span that drops to the plain tier loses its math italic — `s` becomes upright.
-That is an accepted trade decided on 2026-11-07, not an outstanding defect:
+That is an accepted trade-off, not a defect:
 where nothing needs two-dimensional layout, something expressible as text should
 not become an equation object. An equation object means opening the formula
 editor to change one character, losing shape when pasted elsewhere, and a line
@@ -1233,12 +1206,12 @@ Two module-level constants in `docx_mathify.py`:
 | `NO_LAYOUT_NEEDED` | `True` | only the no-layout tier stops; the plain-script tier still applies |
 
 `NO_LAYOUT_NEEDED` sits *inside* `MIXED_SUPERSCRIPT`: turning the master switch
-off stops both, which is what keeps "`MIXED_SUPERSCRIPT = False` equals the old
-behaviour" true.
+off stops both. Setting `MIXED_SUPERSCRIPT = False` therefore routes every span
+to OMML.
 
-Two defects in source-text handling were fixed alongside these tiers (consecutive
-Unicode superscripts, and a unit after an exponent read as a fraction); both are
-written up in [formula-guide](references/formula-guide.md#two-defects-fixed-in-this-round).
+Source-text handling covers consecutive Unicode superscripts and keeps a unit
+after an exponent from being read as a fraction; see the
+[formula guide](references/formula-guide.md).
 
 Equation font defaults to **Times New Roman**. Override with the `MATH_FONT`
 environment variable (`MATH_FONT="Cambria Math"` restores Word's default look;
@@ -1248,21 +1221,21 @@ Set `MATH_FONT_EASTASIA` independently to control only the CJK glyph slot inside
 equations (`w:rFonts/@w:eastAsia`). Leave it unset to mirror `MATH_FONT`; set it to
 a specific font name (e.g. `"SimSun"`) to override just the East-Asian face; set it
 to `""` to omit the attribute entirely and let Word inherit from the surrounding
-style. This works even when `MATH_FONT` is empty — P34 fixed a boundary where
-`math_font()` returning `None` caused an early return that skipped the East-Asian
-slot altogether (`MATH_FONT_EASTASIA` handling, `math_omml.py:91–140`).
+style. This works even when `MATH_FONT` is empty: `MATH_FONT_EASTASIA` is still
+applied when `math_font()` returns `None`, instead of returning early and
+skipping the East-Asian slot (`math_omml.py:91–140`).
 
 ### Function names and differentials come out upright
 
 Word sets a letter in a math zone *italic* — a lone letter is a variable. Digits,
 operators and function names are not, and must stand upright. `latex2mathml`
 supplies `m:sty val="p"` for `\sin` / `\log` / `\mathrm{...}` and Microsoft's
-stylesheet adds no more, so `\max\{x,y\}` used to arrive as a single run holding
+stylesheet adds no more, so `\max\{x,y\}` would arrive as a single run holding
 the literal text `max{x,y}`, italic in Word.
 
-`latex_to_omml_lxml()` now repairs this on every conversion (it is layout
+`latex_to_omml_lxml()` repairs this on every conversion (it is layout
 correctness, not a switch): `split_runs_for_upright()` classifies each run's
-characters and rebuilds it as segments, giving digit runs, operators and the 34
+characters and rebuilds it as segments, giving digit runs, operators and the
 whitelisted function names their own `m:rPr/m:sty val="p"`.
 
 **The mechanism is splitting, not annotating.** `m:sty` is run-level, and one run
@@ -1273,18 +1246,44 @@ which is worse than leaving both italic. Any post-processing you write has to cu
 
 Practical consequence for how you write LaTeX: `\mathrm{max}` is still the
 recommended spelling — it states the intent to every other renderer and to a human
-reading the `.tex` — but it is no longer the *only* correct one. `\max\{x,y\}` and
-`\mathrm{max}\{x,y\}` now produce segment-for-segment identical OMML and render to
-the same pixels in Word (measured: 0 differing pixels; before the pass the two
-forms differed in several hundred to several thousand pixels depending on the
-rasterisation DPI — 371 at 72 dpi, 1195 at 150 dpi on a 1275x1650 page). `\text{max}`
-also works, but forces `m:nor` — body-text style — so the glyph
-is upright by accident rather than by meaning.
+reading the `.tex` — but it is not the *only* correct one. `\max\{x,y\}` and
+`\mathrm{max}\{x,y\}` produce segment-for-segment identical OMML and render
+identically in Word. `\text{max}` also works, but forces `m:nor` — body-text
+style — so the glyph is upright by accident rather than by meaning.
 
 `UPRIGHT_FUNCS` deliberately omits `E`: in engineering and physics it is nearly
 always EMF or energy, and uprighting it wholesale would break far more formulas
 than the rare `E[·]` operator would gain. A run that already carries `m:nor` or a
 non-empty `m:sty` is skipped whole, so `\text{...}` and upstream decisions survive.
+
+**Linear input before OMML.** `linear_to_latex` also writes supported bare
+function names as LaTeX commands when their boundary is clear, so `sinθ`,
+`coshθ`, and `arcsin(x)` reach OMML as upright operators. Longer names win
+first: `sinh`, `cosh`, `tanh`, and the supported `arcsin`, `arccos`, `arctan`
+are not clipped to a short prefix. A bounded shorthand also handles one
+uppercase factor, optionally followed by `s`, directly before the function:
+`Fcosθ` → `F\cos\theta`, `Fscosθ` → `Fs\cos\theta`, `Fscoshθ` →
+`Fs\cosh\theta`. The factors stay italic, the operator is upright, and writing
+`Fs\cosθ` directly gives the same operator. Existing `\cos`, `\mathrm{cos}`,
+and `\text{cos}` forms are not rewritten again.
+
+`mgsinθ`, `mvcosθ`, ordinary identifiers (`basinθ`, `xcosθ`, `xcos(x)`), and
+other mixed forms such as `Fscosineθ` are not guessed. Within this shorthand,
+ASCII letters directly after the name are not an argument boundary either, so
+`Fscosx` stays as written. When the boundary is uncertain, make it explicit with
+`Fs\cosθ`, `Fs cosθ`, or `Fs*cosθ`.
+
+**Matrix input.** A handwritten semicolon matrix such as
+`[a_{1},b_{1};a_{2},b_{2}]` becomes a native matrix when it has multiple rows
+with equal, non-empty columns. Braced script support covers a single simple
+ASCII alphanumeric script directly attached to an ASCII letter or digit base;
+different bases may each carry one (`[a_{1}b^{2},c;d,e]`). Existing unbraced
+forms such as `a_1^2` and `a^2_1` keep working. Repeated scripts, braced/bare
+mixes, parenthesised bases, and other complex or malformed entries keep the
+existing textual fallback. Bare-function recognition for matrix markup covers
+only this linear shorthand and `bmatrix` / `pmatrix`, not arbitrary raw LaTeX
+or every matrix environment. See the [formula guide](references/formula-guide.md)
+for examples and fallback cases.
 
 ### `cases` and matrices are the same object in OMML
 
@@ -1303,7 +1302,7 @@ document goes with it. The mapping is positional: only tables with two or more
 columns produce an `m:m`, and those map 1:1 in document order. If the counts
 disagree the function changes nothing and records the reason in
 `stats["cases_align_skipped"]`, because a guessed off-by-one would silently
-left-align a matrix and no test would catch it.
+left-align a matrix.
 
 One boundary that breaks the tidy mental model: the mapping is not 1:1 with MathML
 `mtable` elements. A `pmatrix` wrapping a `cases` gives two `mtable`s but one `m:m`
@@ -1332,7 +1331,7 @@ not a preference.
 In JSON the backslash is doubled, so a `docx_create` spec writes
 `"latex": "\\frac{a}{b} = c"` — that is the same one backslash after decoding.
 Full tables, the per-command breakdown and the downstream behaviour:
-[formula-guide](references/formula-guide.md#latex-in-python-source-must-be-a-raw-string).
+[formula-guide](references/formula-guide.md).
 
 ### Body font and equation font are two layers
 
@@ -1410,7 +1409,7 @@ for a residual `$`, not trusting `失败 0`. Never write a display equation as
 `insert_formula.py --display`), which never goes near a marker layer. A lone
 currency `$` in prose needs no escape either — `单价 $5 一件` survives untouched,
 while `\$` leaves a visible backslash on the page. Full mechanism and the batch
-check: [formula-guide](references/formula-guide.md#doubled-dollars-are-not-a-marker).
+check: [formula-guide](references/formula-guide.md).
 
 ### Phasor dots need a correction pass
 
@@ -1431,19 +1430,15 @@ Three layers, so nothing is misread:
    wrapper is conversion + `fix_phasor_dots` + a second `assert_legal`, so
    `\dot{I}` arrives as `m:acc` and `limUpp == 0` holds; `docx_mathify`,
    `insert_formula` and the `docx_create` `latex` block all go through it.
-   Reaching for the bare `latex_to_omml_lxml` is now a deliberate choice, and its
+   Reaching for the bare `latex_to_omml_lxml` is a deliberate choice, and its
    docstring opens with a ⚠️ saying so: pure conversion, no dot repair, no
    post-processing. Take that path only when you want the untouched OMML for a
    pass of your own — and then run `fix_phasor_dots(el)` yourself, which is also
    where you can assert `limUpp == 0` as a self-check.
 
-Measured baselines:
-
-```
-İ=U/Z 成立                   → 修正相量点 1 / oMath=1 limUpp=0 acc=2 TNR=16
-电流 İ_{L}+İ_{C} = İ 成立     → 修正相量点 3 / oMath=1 limUpp=0 acc=6
-İ_{L}+İ_{C}（无运算符，不转） → oMath=0   ← 正常：find_math_spans 要求有运算符/等式
-```
+Running `docx_mathify` on a document containing `\dot{I}` reports each
+correction on its summary line as `修正相量点 N 处`, and the resulting equation
+carries `limUpp=0`.
 
 Self-check: `python scripts/fix_phasor_dot.py`.
 
@@ -1457,71 +1452,45 @@ operator** arrives as a delimiter with an empty first slot:
 ```
 
 Word draws that empty `m:e` as an empty box **inside** the brackets. Nothing else
-is wrong, which is why it survives review: the formula is right, the fraction is a
-real fraction, `docx_mathify` prints a clean summary and exits `0`, and before
-this round `docx_validate` had no OMML check at all — a document with ten empty
-boxes validated `{"ok": true}`.
+is wrong: the formula is right, the fraction is a real fraction, and
+`docx_mathify` prints a clean summary and exits `0`. The input shape is therefore
+worth knowing even though the converter below rewrites it.
 
-Two corrections to the obvious reading of the bug:
+Two points about the scope:
 
 1. **Not a round-bracket problem.** `\left[-x\right]`, `\left|-x\right|` and
-   `\left\{-x\right\}` each produce one empty `m:e`.
+   `\left\{-x\right\}` each produce one empty `m:e` before the wrap pass.
 2. **Not a `\left`/`\right` problem either.** A bare `(-\frac{y}{x})` produces
    `m:d` and the empty slot just the same — only `\left…\right` sets
-   `fence="true"` on the `mo`, and the XSL does not read that attribute. So
-   there is no bracket style to switch to: both spellings broke, and the single
-   pass described below clears both. No group has to be rewritten by hand.
+   `fence="true"` on the `mo`, and the XSL does not read that attribute. There
+   is no bracket style to switch to; the single pass described below clears both
+   spellings. No group has to be rewritten by hand.
 
-Measured on the 1.3.0 pipeline (`latex_to_omml_safe`, counting `m:d` / empty `m:e`
-/ `m:sepChr`):
+`latex_to_omml_safe()` runs `wrap_leading_unary_in_delim()` before the transform,
+so none of these shapes reaches a delivered document in the broken form. The
+inputs it covers are the unary signs `−` / `-` / `+` / `±` / `∓` at the head of a
+delimiter group, whether written `\left(…\right)` or plain `(…)`, and likewise
+for square brackets, braces and absolute-value bars. After the pass each
+affected group has a single non-empty `m:e`.
 
-| LaTeX | empty `m:e` | `sepChr` |
-|---|---|---|
-| `\left(x\right)` / `\left(x+y\right)` / `\left(\frac{a}{b}\right)` | 0 | `''` / `'+'` / `''` |
-| `\left(-x\right)` | **1** | `'−'` |
-| `\left(-x y\right)` | **1** | `'−'` |
-| `\left(-1\right)` | **1** | `'−'` |
-| `\left(-\frac{y}{x}\right)` | **1** | `'−'` |
-| `\left(+\frac{a}{b}\right)` | **1** | `'+'` |
-| `\left(\mp x\right)` | **1** | `'∓'` |
-| `\left[-x\right]` / `\left\{-x\right\}` | **1** | `'−'` |
-| `(-\frac{y}{x})` / `(-x)` / `[-x]` / `\{-x\}` | **1** | `'−'` |
-| `\left(\right)` | **1** (and now rejected by `assert_legal`) | `''` |
-| `\left(-x+y\right)` | 0 | `'+'` |
-| `(-\frac{a}{b}+1)` | 0 | `'+'` |
-| `(-x,\ y)` | 0 | `','` |
-| `\left(-1+2\right)` / `\left(-\infty\right)` / `\left(\pm x\right)` | 0 | `''` |
-| `\left[-(a+b)\right]` / `\left(\frac{-y}{x}\right)` | 0 | `''` |
-
-The `sepChr` column is the **post-pass** value. Three of the clean rows —
-`\left(-x+y\right)`, `(-\frac{a}{b}+1)` and `(-x,\ y)` — held a single slot and an
-empty `sepChr` before the pass; the readings above are what they become after it.
-
-Absolute-value groups are no exception: `\left| -x \right|` and the bare
-`|-x|` each produce one empty `m:e`. The double-bar spellings behave the same
-way — `\left\|-x\right\|`, `\|-x\|` and `\left\Vert -x\right\Vert` all measure
-`['', 'x']` with `sepChr='−'` before the pass and `['−x']` with `''` after it.
-(The pipe character splits a Markdown table cell, so these live here rather than in
-the table above.) Groups that do not produce an `m:d` at all —
-`\left.\frac{a}{b}\right|` and `\left\langle -x\right\rangle` — are outside this
-entirely.
-
-The last five rows explain why the trigger is narrower than "a leading sign":
-with a `+` (or `,`) further along, the XSL takes **that** as the separator and the
-minus stays in the first slot — `(-\frac{a}{b}+1)` measures `sepChr='+'`,
-`(-x,\ y)` measures `','`, and both keep zero empty slots.
+The trigger is narrower than "a leading sign": with a `+` or `,` further along
+at top level, the XSL already has a real separator, so the minus stays in the
+first slot and the group needs no wrap — `(-\frac{a}{b}+1)` keeps `sepChr='+'`
+and `(-x,\ y)` keeps `','`. Groups that do not produce an `m:d` at all —
+`\left.\frac{a}{b}\right|` and `\left\langle -x\right\rangle` — are outside
+this entirely. Absolute-value bars behave like the other delimiters; the double
+forms `\left\|-x\right\|`, `\|-x\|` and `\left\Vert -x\right\Vert` are
+covered too.
 
 `\left(\right)` is the one shape the wrap pass cannot help: there is no second
-item to pair a sign with. It does not ship silently either — `assert_legal()` now
-raises on the empty slot, so the conversion fails loudly instead of writing a box
-into the document.
+item to pair a sign with. `assert_legal()` raises on that empty slot, so the
+conversion fails loudly instead of writing a box into the document.
 
-**So there is nothing to change at the keyboard.** After the upgrade, a
-`\left(…\right)` group and a plain `(…)` group both convert with **zero** empty
-slots: keep writing whichever reads better, and do not add braces or strip
-`\left`/`\right` to dodge it. The only shape the check still rejects is a group
-that is genuinely empty — `()` or `\left(\right)` — and there the repair is content,
-not a different bracket.
+**There is nothing to change at the keyboard.** A `\left(…\right)` group and a
+plain `(…)` group both convert with **zero** empty slots: keep writing whichever
+reads better, and do not add braces or strip `\left`/`\right` to dodge it. The
+only shape the check rejects is a group that is genuinely empty — `()` or
+`\left(\right)` — and there the repair is content, not a different bracket.
 
 **The cause is in the stylesheet, not in this skill.** Feed the MathML that
 `latex2mathml` produces straight into Microsoft's `MML2OMML.XSL`, with no skill
@@ -1545,16 +1514,13 @@ item where it saw two, emits no separator, and a group that was broken becomes a
 single non-empty `m:e`. Both spellings go through the pass, so both reach zero empty
 slots; the count accumulates in `stats["delim_wraps"]`.
 
-Groups the pass never touches come out byte-identical: `\left(a+b\right)` was
-`sepChr='+'` with two slots and still is, `\left(a,\ b\right)` was `','` and still is.
-Three other clean groups **do** get rewrapped, and only their structure moves:
-before the pass each was one slot holding the whole body with an empty
-`sepChr`; after it each is two slots with the group's real operator as the
-separator — `\left(-x+y\right)` `['−x+y'], ''` → `['−x','y'], '+'`,
-`(-\frac{a}{b}+1)` `['−a/b+1'], ''` → `['−a/b','1'], '+'`,
-`(-x,\ y)` `['−x, y'], ''` → `['−x',' y'], ','`. Word draws all three the same
-either way; the empty separator was never a rendering feature, just the shape the
-transform defaults to when no slot boundary exists yet.
+Groups the pass never touches keep their structure: `\left(a+b\right)` keeps
+`sepChr='+'` with two slots, and `\left(a,\ b\right)` keeps `','`. Groups that
+already carry a real operator separator are normalised into two slots with that
+operator as the separator — `\left(-x+y\right)` becomes `['−x','y'], '+'`,
+`(-\frac{a}{b}+1)` becomes `['−a/b','1'], '+'`, and `(-x,\ y)` becomes
+`['−x',' y'], ','`. Word draws these the same either way; the wrapper removes
+empty slots without changing how the formula renders.
 
 **To check a document you already shipped**, count `m:d` elements that own an
 empty `m:e`:
@@ -1571,38 +1537,30 @@ bad = [d for d in root.iter("{%s}d" % M)
 print(len(bad))          # 0 is what you want
 ```
 
-`docx_validate` now reports the same condition as an `omml_empty_slot` issue
+`docx_validate` reports the same condition as an `omml_empty_slot` issue
 (reported, never fatal: `ok` and the exit code are unchanged), and
 `assert_legal()` treats an empty `m:e` inside `m:d` as a third structural error
 alongside the `m:oMath`-nesting and `m:rad` cases, so a freshly converted formula
 cannot reach a document unnoticed. Full mechanism, the wider matrix and the
 adjacent traps:
-[formula-guide](references/formula-guide.md#a-unary-sign-at-the-head-of-a-delimiter-group).
+[formula-guide](references/formula-guide.md).
 
 ### Control sequences that OMML cannot express
 
-A LaTeX source is full of commands that only mean something to a typesetting
-engine: `\eqno`, `\nonumber`, `\textwidth`, `\hline`, `\newpage`. OMML has no structure
-for any of them, and until this round the converter chain had no opinion about
-them either. `latex2mathml` turns an unrecognised control sequence into literal
-text, `MML2OMML.XSL` copies that text into an `m:t` run, and Word then draws the
-backslash and the command name **inside** the equation. The formula is otherwise
-correct: the fraction is a real fraction and the document opens normally.
+A LaTeX source can contain commands that only mean something to a typesetting
+engine: `\eqno`, `\nonumber`, `\textwidth`, `\hline`, `\newpage`. OMML has no
+structure for any of them. Left alone, `latex2mathml` turns an unrecognised
+control sequence into literal text, `MML2OMML.XSL` copies that text into an
+`m:t` run, and Word then draws the backslash and the command name **inside** the
+equation. The formula is otherwise correct: the fraction is a real fraction and
+the document opens normally.
 
-**The defect is that nothing complained.** Measured on a four-paragraph document
-carrying `\eqno`, `\nonumber` and `\textwidth`, with both guard layers patched out:
-
-| Reading | Value |
-|---|---|
-| `docx_mathify` summary line | `… 失败 0 …` — the failure field reads zero |
-| `docx_mathify` exit code | `0` |
-| `docx_validate` | `ok: true`, and no `omml_latex_residue` key at all |
-| `m:t` runs whose entire text is a backslash command | **3** (`\eqno`, `\nonumber`, `\textwidth`) |
-
-Every check in the toolkit was green while the deliverable carried three literal
-commands. The same document with the guards in place reports
-`失败 3（拒收 3，转换 0）`, exits `3`, and reads back zero backslash runs. That is what
-this round is about: a silent delivery defect, not a missing feature.
+**The toolkit refuses such commands instead of letting them through silently.**
+Without the guards the summary would read `失败 0`, the exit code would be `0`,
+`docx_validate` would return `ok: true`, and the equation would contain literal
+backslash commands in its `m:t` runs. With the guards, a document carrying
+`\eqno`, `\nonumber` and `\textwidth` reports `失败 3（拒收 3，转换 0）`, exits `3`,
+and reads back zero backslash runs.
 
 **Three layers, each answering a question the others cannot.**
 
@@ -1690,27 +1648,26 @@ Spacing and rules — `MML2OMML.XSL` has no `mspace` template, so this family sw
 | Command | Write instead |
 |---|---|
 | `\rule` | Drop it; a horizontal rule is a paragraph or table border, a fraction is `\frac`, an overline is `\overline{…}` |
-| `\hspace` | Legal simple-size forms (`\hspace{W}`, `\hspace*{W}`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (accuracy ≤0.1pt **in Word** — `w:spacing` is a Word-only property, so LibreOffice and WPS do not reproduce it and the figure must not be extrapolated); unsupported forms (mu units, `plus`/`minus` stretch, malformed widths, **a zero or negative width**) are still refused at layer 1. `\!` now produces exactly what `\,` produces and counts in `stats["negspace_as_thin_space"]`: OMML has no negative-spacing primitive |
-| `\hskip` | Legal simple-size forms (`\hskip W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are still refused at layer 1 (`\!` yields the same as `\,`, P35-A) |
-| `\kern` | Legal simple-size forms (`\kern W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are still refused at layer 1 (`\!` yields the same as `\,`, P35-A) |
-| `\mspace` | Drop it; that is the MathML spelling (`\mspace{1mu}`) and this chain only knows the LaTeX family — use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space (`\!` yields the same as `\,`, P35-A) |
-| `\enspace` | Legal simple-size form (fixed 0.5em) is **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt **in Word**); it is no longer refused |
-| `\medspace` | Rewritten to one NBSP before `latex2mathml`, exactly what `\:` produces — both are 4mu, and the chain keeps one product per width rather than one per spelling (P36-A) |
-| `\thickspace` | Rewritten to one NBSP, exactly what `\;` produces — both are 5mu (P36-A) |
-| `\negthinspace` | Rewritten to one NBSP, byte-identical to `\!`, counted in `stats["negspace_as_thin_space"]`; OMML has no negative-spacing primitive, so the marker is kept rather than inverted (P35-A; this spelling added in P36-A) |
-| `\negmedspace` | Same product as `\negthinspace` and `\!` — one NBSP, one increment of the same counter. The three negative widths are not told apart, because no OMML mechanism produces real tightening (P36-A) |
-| `\negthickspace` | Same product as `\negthinspace` and `\!` — one NBSP, one increment of the same counter (P36-A) |
-| `~` | The LaTeX non-breaking space, not a command: one NBSP on both chains. In math mode it is rewritten to a control space first, because `latex2mathml` drops a literal NBSP there; inside `\text{}` / `\textrm{}` it stays a literal NBSP, because a control space would print its own backslash into `mtext`. `\~{n}` is the tilde accent and is left alone (P36-A) |
+| `\hspace` | Legal simple-size forms (`\hspace{W}`, `\hspace*{W}`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (accuracy ≤0.1pt **in Word** — `w:spacing` is a Word-only property, so LibreOffice and WPS do not reproduce it and the figure does not apply to them); unsupported forms (mu units, `plus`/`minus` stretch, malformed widths, **a zero or negative width**) are refused at layer 1. `\!` produces exactly what `\,` produces and counts in `stats["negspace_as_thin_space"]`: OMML has no negative-spacing primitive |
+| `\hskip` | Legal simple-size forms (`\hskip W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are refused at layer 1 (`\!` yields the same as `\,`) |
+| `\kern` | Legal simple-size forms (`\kern W`) are **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt); unsupported forms (stretch/shrink components, malformed widths) are refused at layer 1 (`\!` yields the same as `\,`) |
+| `\mspace` | Drop it; that is the MathML spelling (`\mspace{1mu}`) and this chain only knows the LaTeX family — use `\qquad` (2em), `\quad` (1em), `\,` (3/18em), `\;`, `\:` or the control space (`\!` yields the same as `\,`) |
+| `\enspace` | Legal simple-size form (fixed 0.5em) is **auto-converted** to NBSP + `w:spacing` before `latex2mathml` (≤0.1pt **in Word**) |
+| `\medspace` | Rewritten to one NBSP before `latex2mathml`, exactly what `\:` produces — both are 4mu, and the chain keeps one product per width rather than one per spelling |
+| `\thickspace` | Rewritten to one NBSP, exactly what `\;` produces — both are 5mu |
+| `\negthinspace` | Rewritten to one NBSP, byte-identical to `\!`, counted in `stats["negspace_as_thin_space"]`; OMML has no negative-spacing primitive, so the marker is kept rather than inverted |
+| `\negmedspace` | Same product as `\negthinspace` and `\!` — one NBSP, one increment of the same counter. The three negative widths are not told apart, because no OMML mechanism produces real tightening |
+| `\negthickspace` | Same product as `\negthinspace` and `\!` — one NBSP, one increment of the same counter |
+| `~` | The LaTeX non-breaking space, not a command: one NBSP on both chains. In math mode it is rewritten to a control space first, because `latex2mathml` drops a literal NBSP there; inside `\text{}` / `\textrm{}` it stays a literal NBSP, because a control space would print its own backslash into `mtext`. `\~{n}` is the tilde accent and is left alone |
 
-`\hspace*{1em}` needs no row of its own: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`, so it hits the same row (measured, not read off the regex).
+`\hspace*{1em}` needs no row of its own: `_CMD_RE`'s `(\*?)` accepts the star and the name is still `hspace`, so it takes the same path.
 
 **A zero width is refused, not approximated.** One NBSP is the narrowest unit
 this chain can emit, so `\hspace{0pt}` would come out as one NBSP with
-`w:spacing="0"` — measured 3.000pt at Times New Roman 12pt, a 3pt gap where
-the author asked for none. A width of `0` or a negative one therefore takes the
-same refusal path as an unknown unit, and the layer-1 message names the width
-as the reason (the command itself is supported). To remove a gap, delete the
-command.
+`w:spacing="0"` — a visible gap where the author asked for none. A width of `0`
+or a negative one therefore takes the same refusal path as an unknown unit, and
+the layer-1 message names the width as the reason (the command itself is
+supported). To remove a gap, delete the command.
 
 Boxes — no OMML structure exists:
 
@@ -1723,7 +1680,7 @@ Macros and fine layout adjustments — nothing on the Word side corresponds:
 
 | Command | Write instead |
 |---|---|
-| `\renewcommand` | Drop it; `latex2mathml` does not expand it (measured: the whole string leaks), so write commands that convert |
+| `\renewcommand` | Drop it; `latex2mathml` does not expand it and the whole string leaks into the output, so write commands that convert |
 | `\settowidth` | Drop it; it measures a LaTeX layout length and has no OMML equivalent — control width with table column widths |
 | `\ignorespaces` | Drop it; spacing is controlled directly by the source text |
 | `\unskip` | Drop it; it removes a LaTeX spacing node that OMML does not have |
@@ -1745,20 +1702,20 @@ Interoperating with the surrounding prose:
 | `\qed` | Drop it; end a proof with `\square` / `\Box`, or type the tombstone character in the body text |
 
 **Five more names are legal or illegal depending on position, so they are not on
-that list.** This is also why a name-based blacklist cannot work: the same name
-converts cleanly in one place and leaks in another. Measured in both directions:
+that list.** A name-based blacklist cannot work: the same name converts cleanly
+in one place and leaks in another.
 
-| Name | Legal only when | Illegal use, measured |
+| Name | Legal only when | Illegal use |
 |---|---|---|
 | `\limits`, `\nolimits` | immediately after a big operator (`bigop_prefix`) | `x\nolimits` reports `\nolimits` and gives `m:t` `['x', '\nolimits']` |
 | `\middle` | inside an unclosed `\left`/`\right` pair (`left_right`) | bare use reports it and raises |
 | `\def`, `\newcommand` | defined **and** then referenced (`macro_use`) | defined but never used reports it and produces an **empty** formula |
 
-The allowed side, measured on the same build: after a big operator, a subscripted
-`\sum` with `\nolimits` converts with no report at all; inside a real delimited group
+The allowed forms work as expected: after a big operator, a subscripted
+`\sum` with `\nolimits` converts with no report; inside a real delimited group
 the `\middle` form converts with no report; `\def`+`\foo{1}` followed by `\foo` converts to
 `['1']`, and so does `\newcommand`+`{`+`\x`+`}{1}` followed by `\x`. The big operators the rule
-knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py:1022`).
+knows are exactly those in `BIG_OPERATORS` (`scripts/math_omml.py`).
 
 Two details worth knowing before you edit a formula:
 
@@ -1781,7 +1738,7 @@ Two details worth knowing before you edit a formula:
 
 **`\label`, `\eqref` and `\ref`: know which entry point the guard is for.** In the
 whole-document chain `docx_mathify` strips these three before the LaTeX is
-analysed (`_mark_commands`, `scripts/docx_mathify.py:570`, runs before `_analyze`),
+analysed (`_mark_commands`, `scripts/docx_mathify.py:611`, runs before `_analyze`),
 so they become numbering atoms and never reach the converter — layer 1 neither
 sees them nor needs to. The guard is the **single-formula** defence:
 `insert_formula` and a `latex` block in `docx_create` have no such pre-pass, and
@@ -1789,25 +1746,21 @@ there `\label` would go all the way to the converter as literal text. For number
 a whole document use the numbering segment or `\tag`; for a cross-reference use
 `docx_crossref`.
 
-**Six boundaries: the first two closed in P29, the other four still stand.** All
-six were measured with both layers off; the last four are still not fixed by this
-round, and each is pinned by a test so it does not read as a new bug:
+**Six conversion boundaries worth knowing.**
 
-1. **`\rule` and `\mspace` are refused before conversion; the other four have a pre-pass since P32-D.**
-   `\rule{1em}{2pt}` alone used to give an empty `m:t`, and `a \rule{1em}{2pt} b` used to
-   give `['a','b']` — the rule simply vanished; `a \hspace{1em} b` likewise came back
-   `['a','b']` with the space gone. All of it was conversion distortion rather than a
-   leak, so neither layer reported it, and `\hspace` was in neither the command table
-   nor the context rules. P29 put all six names into layer 1's refusal table.
-   Since P32-D, `\hspace` / `\hskip` / `\kern` / `\enspace` have a pre-pass that
-   expands their legal simple-size forms to NBSP + `w:spacing` before layer 1 runs
-   (accuracy ≤0.1pt in Word), so only the illegal forms (mu units, `plus`/`minus`
-   stretch, malformed widths) still reach the refusal table. `\rule` and `\mspace`
-   remain unconditionally refused. They are wrong in every position, so they stay
+1. **`\rule` and `\mspace` are refused before conversion; the other four have a pre-pass.**
+   `\hspace` / `\hskip` / `\kern` / `\enspace` expand their legal simple-size
+   forms to NBSP + `w:spacing` before layer 1 runs (accuracy ≤0.1pt in Word), so
+   only the illegal forms (mu units, `plus`/`minus` stretch, malformed widths,
+   zero or negative widths) reach the refusal table. `\rule` and `\mspace` are
+   unconditionally refused: they are wrong in every position, so they stay
    name-based and need no context rule. The starred form goes through the same
-   pre-pass: `_CMD_RE`'s `(\*?)` eats the star and the name is still `hspace`.
-2. **Documents already carrying the damage are caught by `docx_validate`.** A new
-   check, `omml_empty_omath`, reports one `warning` (with `count`) for every `<m:oMath>`
+   pre-pass: `_CMD_RE`'s `(\*?)` accepts the star and the name is still `hspace`.
+   Left unguarded, `\rule` and `\mspace` vanish from the output without leaving
+   a trace, and `\hspace` loses its space; neither is a literal command leak, so
+   layer 1 is where these names are stopped.
+2. **Documents already carrying the damage are caught by `docx_validate`.** The
+   `omml_empty_omath` check reports one `warning` (with `count`) for every `<m:oMath>`
    that has zero children; `ok` and the exit code do not move, because Word opens these
    files and merely draws a blank where the formula should be. Same division of labour
    as `omml_latex_residue`: the converter refuses the cause, the health check inspects
@@ -1821,20 +1774,20 @@ round, and each is pinned by a test so it does not read as a new bug:
 5. **`\limits` is inconsistent between positions.** At top level it is eaten (`x`+`\limits`
    becomes `['x']`); inside `\text{}` it leaks as `a\limits`, invisible to layer 2.
    Layer 1 keeps the name for this reason alone.
-6. **A bare `\middle` raised an exception nobody could read.** `latex2mathml` raised
-   `ExtraLeftOrMissingRightError` with `str(e) == ''` and empty `e.args`. Layer 1
-   now replaces that with a message that says what to write instead.
+6. **A bare `\middle` gets a readable error.** `latex2mathml` raises
+   `ExtraLeftOrMissingRightError` with `str(e) == ''` and empty `e.args`; layer 1
+   replaces that with a message that says what to write instead.
 
-The criterion behind layer 2 is documented in full, together with the measured
-comparison of the three candidate rules — why "the whole `m:t` is a command"
-misses text mode, and why "a backslash anywhere" flags every Windows path:
-[formula-guide](references/formula-guide.md#how-residue-is-recognised).
+The criterion behind layer 2 is documented in full, together with why the three
+candidate rules differ — why "the whole `m:t` is a command" misses text mode,
+and why "a backslash anywhere" flags every Windows path:
+[formula-guide](references/formula-guide.md).
 
 **Two kinds of failure, and the summary line tells them apart.** Every failure
-`docx_mathify` records now carries a kind. `latex_guard` means the source text
+`docx_mathify` records carries a kind. `latex_guard` means the source text
 holds a command OMML cannot express — **fix the document**. `convert` means the
 converter itself raised — **check the environment** (a missing `MML2OMML.XSL`,
-a syntax error, illegal structure). One run of each, measured:
+a syntax error, illegal structure). Example output for each kind:
 
 ```text
 $ python scripts/docx_mathify.py report.docx --out report-fixed.docx
@@ -1858,9 +1811,8 @@ Both kinds exit `3` and the output document is written either way. Three rules
 about that line:
 
 - **The parenthetical appears only when there are failures.** A clean run prints
-  `失败 0` and nothing more, byte-identical to the previous release (a test pins
-  this), so anything that parses the line keeps working.
-- **No new exit code.** D-024 stands: partial success is `3`, and the kind is
+  `失败 0` and nothing more, so anything that parses the line keeps working.
+- **One partial-success exit code.** Partial success is `3`, and the kind is
   carried by the `FAIL[guard]` / `FAIL[convert]` prefix on stdout and by the
   failure record — never by the process status.
 - **Up to ten lines per kind on stdout**; the rest live in the file named by
@@ -1880,7 +1832,7 @@ walking a file that may have been written a year ago, so it reports and never
 blocks: `ok` stays `true` and the exit code does not move. It scans `<m:t>` only,
 never `<w:t>` — a backslash in body text is legitimate content (`C:\Users\me` in a
 paragraph is correct) — and on a clean document it grows no key at all. The issue
-it adds has this shape, measured:
+it adds has this shape:
 
 ```json
 {"severity": "warning", "code": "omml_latex_residue", "count": 2, "samples": ["\\zzz", "\\eqno"]}
@@ -1889,12 +1841,11 @@ it adds has this shape, measured:
 `count` is the number of `m:t` runs that are wrong — the number a caller acts on —
 and `samples` names the first three distinct commands, so the report says *which*
 without dumping the document. Both sides split the run on whitespace and anchor
-the **token**: against three candidates that is the only rule which catches
-text-mode residue (5 of 5) without flagging a single legitimate path-bearing
-formula (0 of 3) — one accepted blind spot instead of three false positives. One
-new false-positive class comes with it: a path fragment that stands alone as its
-own word, `\text{见 \Users 目录}` → token `\Users`, measured as reported. It is a
-warning, not a failure, and cheaper than missing text mode altogether.
+the **token**: this catches text-mode residue without flagging legitimate
+path-bearing formulas. The trade-off is a false-positive class: a path fragment
+that stands alone as its own word, `\text{见 \Users 目录}` → token `\Users`, is
+reported. It is a warning, not a failure, and cheaper than missing text mode
+altogether.
 
 ### A bare `_` or `^` left in body text
 
@@ -1928,6 +1879,16 @@ Run it on anything you are about to deliver:
 python scripts/docx_validate.py report.docx
 ```
 
+## Reading equations and choosing paragraph styles
+
+Plain `docx_read --text`, `--blocks` and `--md` calls include native Office Math (OMML) in authored order across body paragraphs, table cells, text boxes, headers and footers. Inline `m:oMath` is wrapped as `⟦…⟧`; display `m:oMathPara` uses `⟦⟦…⟧⟧`. Inside the boundaries, equations are rendered to a deterministic, readable linear notation such as `\frac{…}{…}`, `\sqrt{…}`, scripts and matrix rows. This is a text view, not a lossless serializer or guaranteed compilable LaTeX: visual choices such as fraction bars and operator limits are not encoded. Unrecognised OMML is traversed for its text instead of being discarded. Markdown tables retain ordinary cell escaping, so backslashes are doubled and pipes are escaped in raw table source.
+
+Legacy MathType / Equation Editor OLE objects are binary and their mathematics is not decoded. At each formula-class `Equation.*`, `DSMT4*` or `MathType*` object, ordinary reads show `[legacy equation: MathType OLE]` so a reader can tell that a formula is present but unresolved. Convert such objects separately before expecting their contents. Other embedded object types do not get this placeholder. Formula-free paragraphs keep their existing text representation.
+
+`docx_read --revisions` reports comment tracks from actual `w:comment` elements in the comments story, not merely from a retained empty comments part.
+
+For `docx_edit style`, `insert --style` and `insert-many --style`, paragraph styles are resolved against the document's stored names and IDs, with names taking priority and ASCII case differences tolerated. For example, a package storing `w:name="Heading 1"` with style ID `Heading1` accepts `--style "Heading 1"`; the written `w:pStyle` uses the document's actual style ID. Matching is not fuzzy. When the package omits the Normal definition and marks no other paragraph style as its default, requesting `Normal` clears an explicit `w:pStyle`, allowing Word's built-in Normal fallback to apply. If the package marks another paragraph style as its default instead, requesting the missing `Normal` fails explicitly rather than silently assigning that other style. An empty style name is always rejected. An unknown style still fails, and a non-paragraph style is still rejected when a paragraph style is required.
+
 ## Editing a table cell without destroying its formatting
 
 `set-cell` writes a *flat string* into a cell. Templates are rarely flat: one
@@ -1951,7 +1912,7 @@ So `set-cell` defaults to `mode: "preserve"` and reports what it had to do:
 |---|---|---|
 | Cell holds exactly one writable run | The run's text is replaced; its `rPr` is untouched | `preserve` |
 | Cell holds several runs | The first writable run receives the text; the rest are **removed**; `vertAlign` is stripped from that run when it carries one, so the new text does not inherit a stray subscript | `preserve` + `warnings` |
-| `--replace-cell` | Old behaviour, exactly: clear, one paragraph, one run, no formatting | `replace-cell` |
+| `--replace-cell` | Clear, one paragraph, one run, no formatting | `replace-cell` |
 
 A run is *not writable* when it is a field (`w:fldChar` / `w:instrText`), a
 drawing, or a picture — those are left alone rather than clobbered, because
@@ -1972,8 +1933,8 @@ the same XML-order walk of visible runs, including runs inside `hyperlink`,
 and moved-from runs (`w:del`, `w:moveFrom`) and field instruction text
 (`w:instrText`) are excluded; complex-field control runs remain listed as
 fields with empty text and their result runs are kept. `text` always equals
-the concatenated visible run texts. `--text`, `--blocks` and `--md` are
-unchanged and may not see text hidden inside non-hyperlink wrappers.
+the concatenated visible run texts. `--text`, `--blocks` and `--md` follow
+separate paths and may not see text hidden inside non-hyperlink wrappers.
 `mixed_format: true` means "a flat string cannot express this cell"
 — either pass `--replace-cell` on purpose, or rewrite the cell contents through
 `python-docx` with a deep copy of the run you want to keep (see
@@ -2009,7 +1970,7 @@ converted into a usage error — before any paragraph is added.
 
 Paragraphs appear in array order before the original anchor. The JSON report
 has `inserted` (count), `inserted_at` (the body positions of the inserted
-paragraphs, each measured after insertion, in order) and `texts` (the inserted
+paragraphs, each position determined after insertion, in order) and `texts` (the inserted
 paragraph texts). On an empty body all paragraphs are added from index `0`
 onward.
 
@@ -2049,9 +2010,9 @@ python scripts/docx_edit.py char-format in.docx --find "关键词" --bold --ital
 
 **Scope is an anchor string, and every occurrence is formatted.** `--find`
 matches against the text of each paragraph (body, tables, nested tables, headers
-and footers) and every occurrence counts — measured on two paragraphs each
-holding `重点`: `{"occurrences": 2, "runs_changed": 2,
-"paragraphs_touched": 2, "paragraphs_searched": 8}`. There is no `--index`:
+and footers) and every occurrence counts; the JSON reports `occurrences`,
+`runs_changed`, `paragraphs_touched` and `paragraphs_searched` for the call.
+There is no `--index`:
 `docx_read --runs` numbers paragraphs across body *and* cells *and* boxes while
 `doc.paragraphs` numbers body paragraphs only, so "index 7" would mean two
 different paragraphs in the same tool pair. Text is also the durable selector —
@@ -2059,8 +2020,8 @@ an edit shifts every later position, and a shifted position still "works" while
 formatting the wrong line.
 
 **Runs are split when the anchor is only part of one**, so the characters
-around it keep the formatting they had. Measured on `本段包含重点两个字，其余不变。`
-after `--find 重点`: `--runs` reports three runs, `本段包含` / `重点` /
+around it keep the formatting they had. For example, after `--find 重点` on
+`本段包含重点两个字，其余不变。`, `--runs` reports three runs: `本段包含` / `重点` /
 `两个字，其余不变。`, and only the middle one carries the new properties. A run
 that cannot be split (it also holds a tab, a break, a field or a drawing) is
 refused rather than formatted whole, because "highlight a bit more text than you
@@ -2077,22 +2038,17 @@ darkYellow green lightGray magenta none red white yellow
 
 **Spelling is free, the value is not.** `darkMagenta`, `DARK_MAGENTA`,
 `dark_magenta` and the python-docx member name `VIOLET` all normalize to
-`darkMagenta` — measured: `--highlight violet` exits `0` and stores
-`w:highlight w:val="darkMagenta"`. The command takes the alias route on purpose:
+`darkMagenta`; `--highlight violet` exits `0` and stores
+`w:highlight w:val="darkMagenta"`. The command takes the alias route:
 `WD_COLOR_INDEX` has 18 members of which only 16 are legal here (`AUTO` writes
-`default`, `INHERITED` writes nothing) **and it is missing `darkMagenta`**, which
-is the colour this feature was asked for; `VIOLET` writes it under a name nobody
-uses. So the enum is read for its `xml_value` as an alias source, never used as
-the gate — the 17-value list is.
+`default`, `INHERITED` writes nothing) **and it has no `darkMagenta` member**;
+`VIOLET` writes that colour under a different name. The enum is read for its
+`xml_value` as an alias source, never used as the gate — the 17-value list is.
 
 The report echoes the **normalized** value both inside `applied` and at top level,
-so confirming what actually landed does not require opening the XML:
-
-```json
-{"find": "重点", "occurrences": 2, "runs_changed": 2, "paragraphs_touched": 2,
- "paragraphs_searched": 8, "applied": {"highlight": "darkMagenta", "color": "00A0FF", "bold": true},
- "highlight": "darkMagenta", "color": "00A0FF", "bold": true, "ok": true, "output": "out.docx"}
-```
+so confirming what actually landed does not require opening the XML. Alongside
+the count fields, `applied` and the top-level keys both carry the normalized
+`highlight` / `color` / `bold` values that were written.
 
 `--color` takes six hex digits with or without `#` (`FF0000`, `#00a0ff`) or
 `auto`; it is upper-cased on write (`#00a0ff` lands as `00A0FF`) and replaces a
@@ -2102,7 +2058,7 @@ RGB twin at render time.
 ### `--highlight none` and `--highlight inherit` are not the same thing
 
 Both leave the page looking unhighlighted on a plain run, which is exactly why
-the difference has to be stated. Measured on a run that already carries
+the difference has to be stated. For a run that already carries
 `w:highlight w:val="yellow"`:
 
 | Flag | `w:rPr` after the call | Meaning |
@@ -2116,9 +2072,9 @@ there. `none` is a deliberate removal. Both are legal *values* of `--highlight`;
 neither writes a fake `w:val`.
 
 For bold and italic the same three-state logic applies, with `w:val="0"` as the
-explicit off: `--bold` writes `<w:b/>`, `--no-bold` writes `<w:b w:val="0"/>`
-(measured: `<w:rPr><w:b w:val="0"/><w:highlight w:val="yellow"/></w:rPr>`), and
-omitting both writes nothing. Only the Latin twin `w:b` / `w:i` is written, never
+explicit off: `--bold` writes `<w:b/>`, `--no-bold` writes
+`<w:b w:val="0"/>` (for example `<w:rPr><w:b w:val="0"/><w:highlight w:val="yellow"/></w:rPr>`),
+and omitting both writes nothing. Only the Latin twin `w:b` / `w:i` is written, never
 `w:bCs` — a `w:bCs` that disagrees with `w:b` is its own kind of surprise.
 
 ### Refusals: `exit 2`, one line on stderr, nothing written
@@ -2126,16 +2082,17 @@ omitting both writes nothing. Only the Latin twin `w:b` / `w:i` is written, neve
 Every rejection below happens **before** `doc.save()`, so the input file is
 byte-for-byte unchanged and stdout stays empty:
 
-| Case | stderr (measured) |
+| Case | stderr |
 |---|---|
 | a value outside the 17 | `error: --highlight 'purple' is not a legal w:highlight value; legal: black, blue, cyan, … (any spelling, e.g. darkMagenta / DARK_MAGENTA / dark_magenta)` |
 | an anchor no run carries | `error: char-format --find '不存在的字': no run in the document carries this text. Searched 8 paragraph(s) across body, tables, headers and footers (text boxes and tracked-change content are out of scope, as for every other run-level writer).` |
 | no format flag at all | `error: char-format needs at least one format to set: --highlight, --color, --bold/--no-bold, --italic/--no-italic` |
 | `--color` that is not hex | `error: --color 'red' is not a colour: expected 6 hex digits (FF0000 or #00a0ff) or 'auto'` |
 
-A misspelt colour used to be written verbatim, which produced a document that
-validates, opens, and shows **no highlight at all** — nothing to explain why. An
-anchor that matches nothing is refused for the same reason `replace` is
+A misspelt colour is refused rather than written verbatim: written verbatim it
+would produce a document that validates, opens, and shows **no highlight at
+all** — nothing to explain why. An anchor that matches nothing is refused for
+the same reason `replace` is
 (see [Never rewrite text through a shell string
 replacement](#4-never-rewrite-text-through-a-shell-string-replacement)): a silent
 zero looks like success.
@@ -2150,7 +2107,7 @@ python scripts/docx_edit.py char-format in.docx --find "重点" --highlight dark
 python scripts/docx_read.py out.docx --runs
 ```
 
-Measured read-back after the split: the run that held `重点` reports
+After the split, the run that held `重点` reports
 `{"text": "重点", "highlight": "darkMagenta", "color": "00A0FF", "bold": true}`,
 and its two neighbours report `null` for all three. That null-in-the-neighbours
 part is the real check — it is what proves the split did not bleed formatting
@@ -2163,42 +2120,40 @@ A text box's paragraphs are not body paragraphs. They live in
 `w:drawing`) or `v:textbox` (inside a VML `w:pict`) — never a direct child of
 `w:body`. So `doc.paragraphs` does not list them, `body.iterchildren()` does not
 reach them, and `Paragraph.text` stops at its own `w:r` children: **every mode
-that walks body paragraphs reads such a document as empty**. Measured on a real
-annotation file: 43 comments, all in floating boxes, and `--text` / `--blocks` /
-`--runs` each reported zero of them — the reason a `python-docx` sweep once
-concluded "43 coloured boxes, no annotation text".
+that walks body paragraphs alone reads such a document as empty**: a file whose
+annotations live only in floating boxes looks blank to `--text` / `--blocks` /
+`--runs` unless the reader descends into `w:txbxContent`.
 
-All read modes now cover them:
+All read modes cover them:
 
 | Mode | Where the box text appears |
 |---|---|
-| `--text` | a separate `textboxes` key (one string per box); `body` keeps its old meaning |
+| `--text` | a separate `textboxes` key (one string per box); `body` keeps its meaning |
 | `--blocks` | a `textbox` block right after the paragraph that anchors it, with `index` / `flavor` / `text` / `paragraphs` |
 | `--runs` | the box's own paragraphs, each carrying `textbox: <n>` and a `path` of `body textbox[<n>]` |
 | `--md` | the box text as a quoted (`>`) block |
 
-Body paragraphs and table cells are untouched by this: on a document with no
-boxes, the block list is what it was, `body` keeps its meaning, and every
-per-paragraph run field is unchanged — the only additions are an empty
-`textboxes` list and a `textbox: null` field on each `--runs` record. That last
-part is why "unchanged" must not be read as "byte-identical": `--runs` gained a
-key, so its output is a **superset**, not the same bytes.
+**Body paragraphs and table cells are untouched by this.** On a document with no
+boxes, the block list and `body` keep their existing shape, and every
+per-paragraph run field keeps its value; the only additions are an empty
+`textboxes` list and a `textbox: null` field on each `--runs` record. The
+`--runs` output therefore remains a **superset** of the earlier shape, not the
+same bytes.
 
 Indices move in a document that *does* have boxes, and that is unavoidable:
 a `textbox` block is inserted after its host paragraph, so every entry after the
-insertion point shifts down (measured: six plain paragraphs numbered 0-5; four
-boxes anchored inside paragraph 1 moved paragraph 5 from index `4` to `12`,
-because each box contributes its own paragraph record plus a `textbox` block). It
-is worth knowing before you cache an index across an edit — the block's `type` /
-`text` / `style` keys are the stable part, not its position.
+insertion point shifts down — each box contributes its own paragraph record plus
+a `textbox` block, so a later entry can move by more than one slot. It is worth
+knowing before you cache an index across an edit — the block's `type` / `text` /
+`style` keys are the stable part, not its position.
 
 Two things to know when you read the output:
 
 - **One box, one entry.** Word and WPS write a box as an
   `mc:AlternateContent` holding an `mc:Choice` (DrawingML) **and** an
   `mc:Fallback` (VML) that both carry the same text. The reader takes the
-  Choice when it has text and falls back only when it does not, so a 43-box
-  document reports **43**, not 86. If you write your own traversal, collapse
+  Choice when it has text and falls back only when it does not, so each box is
+  reported once, not twice. If you write your own traversal, collapse
   that pair or you will silently double every count.
 - **`index` is the box ordinal**, shared by `--blocks` and `--runs`, so the two
   modes name the same box with the same number.
@@ -2226,7 +2181,7 @@ current state, then `sync` to derive grid widths from the cell widths, `set
 usable text width (`--content-width`, default 14.6 cm = A4 minus 3.17 cm
 margins).
 
-`sync` now checks the table's widths instead of copying the first `tcW` it
+`sync` checks the table's widths instead of copying the first `tcW` it
 sees. It expands every row across `gridSpan` and requires positive integer
 dxa `tcW` values covering all columns; rows are combined as prefix-sum
 constraints (allowing unequal widths when the rows genuinely agree).
@@ -2275,11 +2230,10 @@ is deliberate: an unreadable body means the file is broken, while an unreadable
 header must not make this editing tool fail on a document every other check
 passed.
 
-> Before v1.3.11 only the body was read. A document whose header was 楷体 and
-> whose body was 宋体 came back reporting "正文 4 标题 1" with the header
-> untouched, exit `0`, and nothing on stderr. Formulas inside headers were
-> missed the same way. In the corpus, 21 documents carry header or footer text
-> and one of them carries an equation in its header — not a corner case.
+> Header, footer, footnote and endnote parts are ordinary parts of the package and
+> often carry text and formulas. A document whose header was 楷体 and whose body
+> was 宋体 would otherwise report a clean run with the header untouched, exit `0`
+> and nothing on stderr; formulas inside headers would be missed the same way.
 
 1. **Duplicate children inside `w:rPr` are illegal.** `w:rPr` is an
    `xsd:sequence` and most of its children declare `maxOccurs="1"`, so a second
@@ -2341,7 +2295,7 @@ older file, or a template written by another tool:
 python scripts/fix_zoom.py in.docx [-o out.docx] [--percent 120]
 ```
 
-Three things the script gets right that a naive patch does not:
+What the script handles that a naive patch does not:
 
 - A `<w:zoom>` that already carries `w:percent` is returned untouched. Adding a
   second `percent` would be a duplicate attribute — malformed XML, worse than
@@ -2359,8 +2313,8 @@ Three things the script gets right that a naive patch does not:
   `nothing to do` and exits `0` rather than inventing the part.
 
 The pure entry point is `fix_settings_xml(xml, percent) -> tuple[str, int]`: XML
-in, `(patched_xml, sites_changed)` out, no file I/O, which is what the tests
-import directly instead of shelling out.
+in, `(patched_xml, sites_changed)` out, no file I/O, so it can be called
+directly instead of shelling out.
 
 ## Merging two documents
 
@@ -2492,23 +2446,8 @@ no environment variable switches it on, and neither `pdf_export.ps1` nor
 
 ## Workflow: the checks after every save
 
-Four rules, each earned by a real delivery that went wrong. A reading-annotation
-assignment was laid out in Word and had to be handed over. The author had this
-toolkit in hand, used none of its checkers, and instead looped *PDF → PNG → look
-at the picture → measure a y coordinate by hand* for **a dozen rounds of
-rework**. One `--lint` run on the finished file then named the same defects he
-had been chasing by eye:
-
-```
-lint: 2 issue(s), 5 page(s)
-lint: sparse_pages=[3, 5] blank_pages=[]
-  warning sparse-page page 3: fill_ratio 0.213 < 0.40 (content covers 21.3% of the page height; …)
-  warning sparse-page page 5: fill_ratio 0.117 < 0.40 (content covers 11.7% of the page height; …)
-```
-
-Twelve rounds of hand-measuring; one command said the same thing. Current builds
-also print `content_width_mm` on that first `lint:` line. The order below is by
-return per second spent.
+Four checks, each guarding a failure mode that is easy to miss. The order below
+runs from the highest return on effort to the most specific:
 
 ### 1. Lint after every save — highest priority
 
@@ -2537,9 +2476,8 @@ not a warning to accept:
 
 **`exit 0` does not mean the layout is fine.** Lint findings are *output*, not
 failure: `main()` prints the report and returns `0` whatever the severities were.
-Measured on a one-page file whose last line held a lone `脚`: the run printed
-`warning orphan-last page 1 ends with a lone '脚' on its last line` and still
-exited `0`. So grep the report — `sparse_pages`, `blank_pages`, `issues` — and
+For example, an `orphan-last` warning still leaves the exit code at `0`. So grep
+the report — `sparse_pages`, `blank_pages`, `issues` — and
 never gate on the exit code. This is the same trap `docx_validate` documents from
 the other side: there, `1` *is* the answer.
 
@@ -2555,11 +2493,9 @@ against the rendered first line.
 `python-docx` walks one tree, and it silently skips the others. `paragraph.runs`
 covers **direct runs only**: `w:txbxContent` (text-box content) and
 `mc:AlternateContent` (compatibility wrapper) are not on that path and are
-dropped without an error. Measured on the same annotation file: **43 comments,
-every one inside a floating box**, and a `paragraph.runs` sweep read **0** of
-them — which was then reported as "43 coloured boxes, no annotation text". The
-core deliverable got diagnosed as the main defect and the fix advice was built on
-that. It was wrong advice, produced by a correct-looking loop.
+dropped without an error. A `paragraph.runs` sweep can therefore return zero
+runs for a document that is full of annotations in floating boxes; a zero from
+that loop measures the loop, not the file.
 
 Cross-read the three modes instead:
 
@@ -2569,7 +2505,7 @@ python scripts/docx_read.py FILE.docx --text     # body text + a separate textbo
 python scripts/docx_read.py FILE.docx --runs     # per-paragraph runs, textbox: <n>
 ```
 
-All three now reach floating boxes — `--text` carries a `textboxes` key,
+All three reach floating boxes — `--text` carries a `textboxes` key,
 `--blocks` emits a `textbox` block, `--runs` tags each box paragraph with
 `textbox: <n>`. The mechanics, the `mc:Choice` / `mc:Fallback` double-count trap
 and the shared box ordinal are in [Floating text boxes](#floating-text-boxes);
@@ -2593,8 +2529,7 @@ sound? It catches an **empty `<w:drawing/>`** (Word refuses to open the file),
 (`missing-style`), a run property carrying a value Word will not accept
 (`invalid-run-property` / `nonstandard-run-property`, below), and the footer
 checks: a floating footer box too narrow to hold its line
-(`footer-textbox-overflow` — measured on a 4.56 pt box asked to carry 121 pt of
-text), a footer with no PAGE field (`footer-no-page-field`), an unreadable footer
+(`footer-textbox-overflow`), a footer with no PAGE field (`footer-no-page-field`), an unreadable footer
 part. Cross-reference anchors add two warnings, `dangling-ref` and
 `orphan-ref-bookmark`, described next.
 
@@ -2615,7 +2550,7 @@ package opens and the cached text still renders.
   silent.
 
 Both scans cover the body only — the same scope as
-`docx_crossref.check_crossref_anchors`. As of P47 both use the shared
+`docx_crossref.check_crossref_anchors`. Both use the shared
 `collect_ref_field_targets` scanner: complex fields are followed as a stack of
 `w:fldChar` frames, `w:instrText` contributes only to the top frame, `separate`
 ends the instruction phase and `end` pops a complete frame for parsing.
@@ -2637,7 +2572,7 @@ that split, and the difference is whether the file opens:
 | `invalid-run-property` | **error** (exit `1`) | the value makes Word **refuse to open the whole package** — `文件可能已经损坏`, COM `Documents.Open` → `com_error` `0x800A1529`. Every relationship in such a file still resolves and python-docx still opens it, so no other check in the tool can see it |
 | `nonstandard-run-property` | **warning** (exit `0`) | the value is outside the schema but Word **opens the file and re-interprets** it. Real, worth naming, not a rejection |
 
-Measured counter-examples, one per direction:
+Counter-examples, one per direction:
 
 - `w:highlight="purple"` → **the file does not open**. `invalid-run-property`.
   The same applies to `DARK_MAGENTA`, `Magenta`, `FF0000`, `darkMagento`,
@@ -2651,7 +2586,7 @@ Measured counter-examples, one per direction:
 `docx_edit`, `docx_template` and `docx_mathify`, and `ok: false` makes them
 refuse the document. Calling `w:color="red"` an error therefore rejects a file
 that Word opens fine — the validator becomes the defect. The split is the whole
-design point: **severity is decided by Word's measured behaviour, never by the
+design point: **severity is decided by how Word actually behaves, never by the
 schema**, because schema and Word disagree in *both* directions:
 
 | Value | In the schema? | Word opens? | Verdict |
@@ -2663,14 +2598,12 @@ schema**, because schema and Word disagree in *both* directions:
 default value of `--vert-align`: rejecting it would reject the repository's own
 output. `ants` is the opposite trap — a schema-legal value listed as legal while
 Word refuses the package, which is the one outcome a validator must never
-produce. Both were measured with Word 16.0 COM, one freshly built document per
-value.
+produce.
 
 `missing-style` stays an **error** even though Word opens the file, and the
 distinction is worth knowing: Word does not merely re-read an unknown style id,
-it *substitutes* a different style on save (measured: `NoSuchStyleXyz` came back
-as `aa`), so the page is silently re-formatted. That is content loss, not a
-spelling difference.
+it *substitutes* a different style on save, so the page is silently
+re-formatted. That is content loss, not a spelling difference.
 
 It is a **structure** check, not a layout check. A file can come back
 `{"ok": true, "issues": []}` and still have three half-empty pages and an image
@@ -2686,9 +2619,8 @@ stderr and empty stdout. That asymmetry is deliberate and is spelled out under
 
 `-replace` in PowerShell, and `.Replace()` on any .NET string, **return the input
 unchanged when nothing matches** and report nothing. A script that logs
-`saved: …` after the call proves only that the call returned. On one file this
-failed silently **at least six times**; it was noticed because the log line read
-wrong, not because anything raised. Multi-line text, CJK, and indented blocks
+`saved: …` after the call proves only that the call returned. The failure can
+repeat silently because nothing raises. Multi-line text, CJK, and indented blocks
 break the match most easily — an invisible difference of whitespace or a soft
 line break is enough.
 
@@ -2698,9 +2630,9 @@ Use a precise single-point replacement:
 python scripts/docx_edit.py replace FILE.docx --find "OLD EXACT TEXT" --replace "NEW" -o OUT.docx
 ```
 
-Then read the count. `docx_edit.py` reports `{"replacements": n, …}` and,
-measured, a `--find` that matches nothing still exits `0`, still writes the
-output file, and still claims `"ok": true` — with `"replacements": 0`. The count
+Then read the count. `docx_edit.py` reports `{"replacements": n, …}`; a
+`--find` that matches nothing exits `0`, writes the output file, and claims
+`"ok": true` — with `"replacements": 0`. The count
 is the only signal the replacement happened, so **read the text back**: `--text`
 or `--runs` on the output, and confirm the old string is gone and the new one is
 present. An editor's exact-match edit or an agent's `edit` tool is equally fine;
@@ -2725,25 +2657,23 @@ No Word, no COM, no Office licence:
 
 > **LibreOffice is not Word at delivery time.** The same `.docx` breaks lines at
 > different words, fills a page differently, and can even change page count
-> between the two renderers. Measured when this gap was reported: one delivered
-> document came out **6 pages** through `docx_preview.py` and **5 pages** through
-> `pdf_export.ps1`. Measured again while writing this line on a fresh sample:
-> page count agreed at 3, but page 1 held **36 text lines under LibreOffice
-> against 31 under Word** — the breaks moved. **Judge the delivered layout from
-> the `pdf_export.ps1` PDF** — page breaks, page count, fill — and use preview to
+> between the two renderers. **Judge the delivered layout from the
+> `pdf_export.ps1` PDF** — page breaks, page count, fill — and use preview to
 > look at layout fast and to run the structural lint, which measures geometry
 > instead of trusting a renderer.
 >
-> **And it cannot see `m:sty` at all.** LibreOffice ignores the upright marker, so an
-> italic `max` and an upright `max` rasterise to the *same pixels* through preview
-> (measured XOR count: 0 at every DPI tried). Through `pdf_export.ps1` the same pair
-> differs by several hundred to several thousand pixels depending on the
-> rasterisation DPI — 371 at 72 dpi, 1195 at 150 dpi on a 1275x1650 page — so quote
-> a pixel count only together with its page size and DPI. Equation glyph
-> shape — upright letters, integral size, delimiter height — is settled only on the
-> Word-exported PDF; preview tells you an equation exists, sits in the right
-> paragraph, and was not promoted to a display equation. The per-feature numbers
-> are in [formula-guide](references/formula-guide.md#checking-a-formula-what-each-renderer-can-and-cannot-tell-you).
+> **And it does not see `m:sty` at all.** LibreOffice ignores the upright
+> marker, so an italic `max` and an upright `max` rasterise to the *same pixels*
+> through preview. Through `pdf_export.ps1` the same pair renders differently.
+> Equation glyph shape — upright letters, integral size, delimiter height — is
+> settled only on the Word-exported PDF; preview tells you an equation exists,
+> sits in the right paragraph, and was not promoted to a display equation. The
+> per-feature notes are in [formula-guide](references/formula-guide.md).
+>
+> **A scanned book's printed page number is not the PDF page index.** Front matter
+> carries its own numbering, so book page 137 can be PDF page 149 — find the
+> formula by its equation number or the heading around it, never by offsetting the
+> printed number.
 >
 > **A scanned book's printed page number is not the PDF page index.** Front matter
 > carries its own numbering, so book page 137 can be PDF page 149 — find the
@@ -2769,7 +2699,7 @@ python scripts/docx_preview.py in.docx --lint --json
 | `--gaps` | also report absolute white space in mm: `text_bottom_mm`, `tail_gap_mm`, `head_gap_mm`, `top_margin_mm`, plus `next_page_lead` and `gap_pages` |
 | `--max-tail-gap MM` | a page whose body ink stops more than this above the text block's bottom is a `gap_page` (default `60`) |
 | `--skip-last-page-gap` | do **not** report the final page's tail white. Off by default: whether an ending page counts as "half empty" is a judgement, not a measurement |
-| `--no-header-band` | count running headers as body ink (the pre-P18 reading). Only for reproducing an old report |
+| `--no-header-band` | count running headers as body ink (legacy behaviour). Only for reproducing an older report |
 | `--timeout SECONDS` | soffice conversion timeout (default `180`) |
 | `--json` / `--text` | one JSON object, or human-readable lines (the default) |
 
@@ -2801,23 +2731,14 @@ removed first, or the answer is meaningless:
 - **header**: a block ending above the **text-block top** is a running header.
 
 The header cut is anchored on the document's own top margin, not on a fixed
-fraction of the page height. That distinction is measured, not stylistic: on A4
-a 12 % band ends at 101 pt, while a legitimate first body line above a 36 pt top
-margin ends at 92 pt — a fraction-based cut silently deletes the first line of
-every tightly-margined document. Pinned by
-`tests/test_preview_header_band.py::test_a_body_line_near_the_top_is_not_mistaken_for_a_header`.
+fraction of the page height. A fraction-based cut would silently delete the
+first line of every tightly-margined document.
 
 The numbers reconcile, and that is how you check them rather than trust them:
 
 ```
 top_margin_mm + head_gap_mm == y of the first body line, in mm
 ```
-
-On `source-snapshot/test_unpack/test_input.docx`: `24.99 + 9.56 = 34.55 mm`,
-which is exactly where the body's first line starts (97.9 pt). Before the header
-cut, that same page reported `head_gap_mm = −9.76` — the running header
-(`TEST HEADER`, ending 12 pt above the text-block top) was being counted as body
-ink.
 
 When no top margin is available the header cut is skipped rather than guessed.
 The asymmetry is deliberate: an escaped header shows up as a *negative*
@@ -2841,7 +2762,7 @@ a function, never at module level, so importing the module never needs PyMuPDF.
 
 ## Library modules
 
-**`_bootstrap.py` is the one pure library**: no `__main__`, no argparse, imported
+**`_bootstrap.py` and `docx_input.py` are the two pure libraries**: no `__main__`, no argparse. `_bootstrap.py` is imported
 by every other script before argument parsing. The seven modules below also exist
 to be imported — six ship a one-line `__main__` self-description and
 `fix_phasor_dot` ships a self-check, so all seven answer a bare run without doing
@@ -2860,6 +2781,8 @@ outside `scripts/` is a `ModuleNotFoundError`, not a typo; see
 | `docx_utils.py` | `wtag` / `register_all` / `insert_ordered` / `fix_child_order` / `cm_to_dxa` / `FONT_TNR`, `FONT_HEITI`, `FONT_SONG` |
 | `encoding.py` | `_fix_stdio()` / `harden_stream()` — UTF-8 stdio on Windows, with a verification step and a `TextIOWrapper` fallback; `STDIO_MODE` / `STDIO_MODES` report the branch that ran |
 | `minidom_compat.py` | `defusedxml.minidom` with a stdlib fallback |
+
+`docx_input.py` is the standard-library-only input-guard leaf: `InputError` and `_check_input(path)` preserve the three input diagnostics, and `docx_read` re-exports both. Lightweight CLIs import this leaf rather than loading `python-docx` on their import-only and help paths.
 
 `docx_common.py` deliberately is **not** in that table: it has a real argparse
 surface (`--api` prints the helpers it exports), so it counts as a CLI.
@@ -2880,8 +2803,8 @@ you genuinely want the stdio fix without the rest.
 
 ## Reference notes
 
-The body of this file covers the decisions. Measured detail — recipes, trap
-lists, schema quotes — lives in `references/`, loaded only when you need it.
+The body of this file covers the decisions. Detailed notes — recipes, trap
+lists, schema quotes — live in `references/`, loaded only when you need it.
 
 | File | Read it when |
 |---|---|
@@ -2896,10 +2819,9 @@ lists, schema quotes — lives in `references/`, loaded only when you need it.
 ## Layout
 
 ```
-scripts/     flat, imported by bare module name — 29 .py + 1 .ps1 = 30 files (28 CLIs, 1 pure library)
+scripts/     flat, imported by bare module name — 30 .py + 1 .ps1 = 31 files (28 CLIs, 2 pure libraries)
 references/  longer how-to notes, loaded on demand — 7 files
 tools/       Word COM acceptance helper; --page-probe lives here, in word_accept.py
-tests/       pytest suite — 134 .py (132 test_*.py + _helpers.py and _omml.py helpers)
 ```
 
 ## Where a write lands, and what protects it
@@ -2948,26 +2870,23 @@ document](#working-on-an-unpacked-document).
 
 ## Writer fingerprints in a delivered file
 
-A document built by this toolkit used to announce the toolkit. `python-docx` copies
-its template's `docProps/core.xml` and `docProps/app.xml` verbatim and adds
-nothing, so every file carried the same signature:
+A document built with bare `python-docx` carries its template's signature.
+`python-docx` copies its template's `docProps/core.xml` and `docProps/app.xml`
+verbatim and adds nothing, so every file carries the same signature:
 
 | Where | What the template leaves |
 |---|---|
 | `core.xml` | `creator` = `python-docx`, description "generated by python-docx", an empty `<dc:title/>`, `2013-12-23T23:15:00Z` for both timestamps |
 | `app.xml` | `Application` = `Microsoft Macintosh Word`, `AppVersion` = `14.0000`, and `Words` / `Characters` / `Lines` / `Paragraphs` / `CharactersWithSpaces` all `0` |
-| `docProps/thumbnail.jpeg` | the template thumbnail (8,324 B) plus its relationship in `_rels/.rels` |
-| the package | `word/stylesWithEffects.xml` (438,131 B), a `customXml` store, four template rsids, a `<w:zoom w:val="bestFit"/>` that carries no `w:percent` |
+| `docProps/thumbnail.jpeg` | the template thumbnail plus its relationship in `_rels/.rels` |
+| the package | `word/stylesWithEffects.xml`, a `customXml` store, four template rsids, a `<w:zoom w:val="bestFit"/>` that carries no `w:percent` |
 
-Two things are wrong with a `0` under `Words` in a file full of text. It is false
-— absent means "not known", `0` means "measured, and empty" — and it is the one
-field a reader will spot first, because Word itself rewrites those counts on every
-save (a Word 16 save of a comparable document says Words 16 / Characters 97 /
-Paragraphs 1). The same goes for the rest: no author wrote `python-docx` there, and
-no Word 16 writes `stylesWithEffects`. The `bestFit` it does write always carries a
-`w:percent` of its own — the missing attribute, not the value, is the fingerprint
-(a Word 16 probe in "fit to page" view produced
-`<w:zoom w:val="bestFit" w:percent="138"/>` by itself).
+A `0` under `Words` in a file full of text is misleading: absent means "not
+known", `0` reads as "measured, and empty". Word rewrites those counts on every
+save, so the zeros stand out, just as the `python-docx` creator and
+`stylesWithEffects` do — Word writes neither in a document it saves. The `bestFit`
+Word writes carries a `w:percent` of its own; the missing attribute, not the
+value, is the fingerprint.
 
 **Every writer cleans up after itself, and you do not have to call anything.**
 `docx_utils.finalize_output()` is invoked right after each save — the ten
@@ -2981,13 +2900,11 @@ document this skill just built has no author yet, so it also drops
 percent-less `bestFit` zoom. The editing CLIs deliberately do **not** — removing a
 part from a file somebody is already working on is a different decision.
 
-What that changes, measured on the P37-C sample (three paragraphs, one table):
-**17 parts / 827,420 B → 13 parts / 387,858 B**, every part the pass did not touch
-byte-identical, zip entry order and compression preserved, text and tables
-identical, and Word 16 agreeing on paragraph / table / word / page counts before and
-after. `docx_validate` still returns `{"ok": true}` on both — fingerprints are a
-delivery concern, not a well-formedness one — and adds one
-`metadata-fingerprint` **warning** that lists the markers it found.
+The structural pass drops only template leftovers: parts the pass does not touch
+stay as they were, zip entry order and compression are preserved, and the text and
+tables are identical. `docx_validate` returns `{"ok": true}` whether or not the
+fingerprints are present — they are a delivery concern, not a well-formedness one
+— and adds one `metadata-fingerprint` **warning** that lists the markers it found.
 
 To check one by hand, or to write your own name into an inherited file, use the
 CLI rather than a Python session:
@@ -3017,7 +2934,7 @@ Three environment variables, all optional:
 
 | Variable | Effect |
 |---|---|
-| `DOCX_META_SCRUB=off` (`0` / `no` / `false`, case-insensitive) | skips the metadata pass and writes **not one byte**; a byte comparison under test stays meaningful |
+| `DOCX_META_SCRUB=off` (`0` / `no` / `false`, case-insensitive) | skips the metadata pass and writes **not one byte**; a byte comparison stays meaningful |
 | `DOCX_DETEMPLATE=off` | skips the structural pass on `docx_create`; it never turns one on by itself |
 | `DOCX_META_NOW=YYYY-MM-DDTHH:MM:SSZ` | pins `created` / `modified`, which is what makes an output reproducible; a malformed value is ignored rather than failing the write |
 
@@ -3040,15 +2957,15 @@ present, the relationships resolve, the XML matches the schema's element order,
 no `<w:drawing/>` is empty, and python-docx can open it. That is worth knowing,
 and it is not the same as "this document looks right".
 
-**It is legal XML, not healthy layout.** Two defects measured on this toolkit's
-own output, both of which came back `{"ok": true, "issues": []}`:
+**It is legal XML, not healthy layout.** Either of these can come back
+`{"ok": true, "issues": []}`:
 
-- a table **19.05 cm wide on a 16 cm text block** — overflows the margins, Word
-  draws it off the page, and nothing in the package is malformed;
-- a **floating-textbox footer** whose box is 4.56 pt wide — the page number is
-  clipped the moment it reaches two digits, and again every part is valid.
+- a table wider than the text block — it overflows the margins and Word draws it
+  off the page, while nothing in the package is malformed;
+- a **floating-textbox footer** whose box is too narrow for its line — the page
+  number is clipped the moment it reaches two digits, and again every part is valid.
 
-So a green `docx_validate` is a necessary condition, not a delivery check. Ask
+So a passing `docx_validate` is a necessary condition, not a delivery check. Ask
 the layout-aware commands separately:
 
 | Question | Command |
@@ -3074,13 +2991,13 @@ trusted.
 **The error goes both ways**, which matters because a reader will treat
 `overflow: false` as "measured, and it fits":
 
-| case | model says | real | effect |
-|---|---|---|---|
-| CJK at the box's limit | ~11 % **low** | wider | 85 pt box, `第 12 页　共 12 页` needs 90 pt → reports `ok`, clips on paper |
-| Roman numerals | ~80 % **high** | narrower | 10 pt box, `iii` is 7.48 pt but is reported as an error |
+| case | model error | effect |
+|---|---|---|
+| CJK at the box's limit | underestimates the width | a box that passes the check can still clip on paper |
+| Roman numerals | overestimates the width | a narrow box whose text actually fits is reported as an error |
 
 So treat the verdict as **reliable at the extremes and unreliable at the
-boundary**: a 4.56 pt box holding an 88 pt line is a real finding, while a box
+boundary**: a box far too narrow for its contents is a real finding, while a box
 within a few points of the estimate should be confirmed by rendering one page
 (`docx_preview.py --pages`). The `usable_width_pt` (box minus insets) is
 included for exactly that comparison.
@@ -3095,10 +3012,10 @@ the report is what makes the difference explicit.
 When a document comes back from Word with stale cross-references, the reflex is
 `doc.Fields.Update()`. That is a **document-wide, ordered** recalculation, not a
 refresh of one thing: it walks every field in body order and rewrites each
-result — `SEQ` counters included. On a document whose captions were fine, a
-global update can therefore *change* the numbering (with two caption families
-whose counters were interleaved by hand, a full update is what swaps 表 3 and
-表 4), and it also drops any field result that was hand-formatted where the
+result — `SEQ` counters included. A global update can therefore *change*
+numbering that was already correct (if two caption families were interleaved by
+hand, a full update can swap 表 3 and 表 4), and it also drops any field result
+that was hand-formatted where the
 instruction does not pin the format (`\* MERGEFORMAT`; see the superscript table
 above).
 
@@ -3213,6 +3130,6 @@ has a problem" is `docx_validate`'s job and exits `1` instead.
   than one run.
 - **`exit 0` is not evidence the document is right.** Read the output back —
   `docx_read.py --runs` for a filled template, `docx_validate.py` before
-  handing anything over — and open it in a real renderer at least once. Four
-  separate silent-damage modes got through a green run in P13; see
-  `references/editing-traps.md`.
+  handing anything over — and open it in a real renderer at least once. See
+  [`references/editing-traps.md`](references/editing-traps.md) for failure modes
+  that stay silent while every check passes.
