@@ -550,10 +550,11 @@ def test_omml_explicit_or_symbolic_controls_stay_whole(src, num, den):
 
 
 # ---------------------------------------------------------------------------
-# Real representative DOCX through docx_mathify -> native OMML + TeX manifest
+# Synthetic physics examples through docx_mathify -> native OMML + TeX manifest
 # ---------------------------------------------------------------------------
 
-def test_real_docx_mathify_keeps_physics_factors_with_the_fraction(tmp_path):
+@needs_omml
+def test_synthetic_docx_mathify_keeps_physics_factors_with_the_fraction(tmp_path):
     from docx import Document
     import docx_mathify
 

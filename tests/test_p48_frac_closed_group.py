@@ -551,6 +551,7 @@ def test_omml_with_phasor_accepts_protected_script_expression():
 # Linearize -> mathify DOCX -> OMML regression on a synthetic document
 # ---------------------------------------------------------------------------
 
+@needs_omml
 def test_synthetic_docx_mathify_keeps_protected_scripts_as_native_omml(tmp_path):
     from docx import Document
     import docx_mathify
