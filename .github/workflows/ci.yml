@@ -399,7 +399,26 @@ jobs:
           python - "$log" "$collect_log" <<'PY'
           import pathlib, re, sys
 
-          MIN_PASSED = 3431                        # monotone floor, measured on a clean clone
+          MIN_PASSED = 4511                        # monotone floor, measured on a clean clone
+                                                   # 2026-12-17 PR#20 real four-leg GitHub Actions run:
+                                                   # 49852649115, all success; head
+                                                   # edc4d68e4cffc10441f002e1baf7ccf9a27fe8c2.
+                                                   # ubuntu-latest py3.10: 4511 passed, 1053 skipped;
+                                                   # 0 failed, 0 errors; accounted == collected == 5564.
+                                                   # ubuntu-latest py3.12: 4511 passed, 1053 skipped;
+                                                   # 0 failed, 0 errors; accounted == collected == 5564.
+                                                   # windows-latest py3.10: 4531 passed, 1037 skipped;
+                                                   # 0 failed, 0 errors; accounted == collected == 5568.
+                                                   # windows-latest py3.12: 4531 passed, 1037 skipped;
+                                                   # 0 failed, 0 errors; accounted == collected == 5568.
+                                                   # Floor = actual WEAKEST leg only (ubuntu): +1080
+                                                   # passed = collected 4435 -> 5564 (+1129) minus
+                                                   # extra skips 1004 -> 1053 (+49). Windows: 3451 ->
+                                                   # 4531 passed (+1080), 4439 -> 5568 collected
+                                                   # (+1129), 988 -> 1037 skipped (+49). Only real
+                                                   # hosted-runner readings set the floor, never local
+                                                   # or simulated results.
+                                                   # Previous floor 3431 (2026-12-15 PR#18):
                                                    # 2026-12-15 PR#18 four legs: ubuntu 3431/1004
                                                    # (both pythons; accounted == collected == 4435),
                                                    # windows 3451/988 (both; accounted == collected
