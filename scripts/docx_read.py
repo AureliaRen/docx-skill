@@ -40,7 +40,8 @@ from docx.text.run import Run
 # Native Office Math (OMML) is not a w:r, so Paragraph.text skips it; legacy
 # MathType/Equation OLE is a binary object, not transcribable text.  The pure
 # helper module linearizes OMML and marks only formula-class OLE at its spot.
-from docx_math_text import render_paragraph_text
+from docx_math_text import (render_paragraph_text, render_run_text,
+                            select_textbox_branch, select_visible_branch)
 
 # The stdlib-only guards live in docx_input; re-export the same objects here so
 # ``from docx_read import InputError`` and identity checks keep their contract.
@@ -100,11 +101,8 @@ _WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 _V = "urn:schemas-microsoft-com:vml"
 
 _W_P = "{%s}p" % _W
-_W_T = "{%s}t" % _W
 _TXBX = "{%s}txbxContent" % _W
 _MC_ALT = "{%s}AlternateContent" % _MC
-_MC_CHOICE = "{%s}Choice" % _MC
-_MC_FALLBACK = "{%s}Fallback" % _MC
 
 
 def _enclosing_box(el):
@@ -139,65 +137,46 @@ def _collect_boxes(node, found: list) -> None:
     ``mc:AlternateContent`` is where the counting goes wrong. Word and WPS wrap
     one box in a Choice (DrawingML) + Fallback (VML) pair, and **both branches
     carry the same text**, so walking the tree naively reports the box twice.
-    The rule here is the one the format implies: exactly one branch is the box
-    Word renders, so exactly one branch is read -- ``mc:Choice`` when it carries
-    text, otherwise ``mc:Fallback``.
+    The selection rule lives in ``docx_math_text.select_textbox_branch``,
+    using the same Choice/fallback order as paragraph/run handling: Choices are
+    tried in authored order, tracked deletions/moveFrom are not visible, native
+    OMML is content, then Fallback; all-blank keeps the first Choice. Its box
+    probe looks through the drawing/pict wrapper it is about to read. Exactly
+    one branch is descended into, so a Choice/Fallback duplicate still yields
+    one box and a hidden first Choice can no longer mask a readable Fallback.
     """
-    for child in node.iterchildren():
-        tag = child.tag
-        if not isinstance(tag, str):
-            continue
-        if tag == _MC_ALT:
-            branch = _preferred_branch(child)
-            if branch is not None:
-                _collect_boxes(branch, found)
-        elif tag == _TXBX:
+    # Explicit depth-first stack: deep foreign wrappers and nested
+    # AlternateContent must not consume the Python call stack.  The append
+    # marker runs before descending the box's own children, just as the former
+    # recursive implementation appended first and then collected nested boxes.
+    stack = [("visit", node)]
+    while stack:
+        action, child = stack.pop()
+        if action == "append":
             found.append(child)
-            # A box inside a box is a box of its own; its text is not the
-            # outer box's text (``_own_paragraphs`` keeps them apart).
-            _collect_boxes(child, found)
-        else:
-            _collect_boxes(child, found)
+            continue
+        children = list(child.iterchildren())
+        for item in reversed(children):
+            tag = item.tag
+            if not isinstance(tag, str):
+                continue
+            if tag == _MC_ALT:
+                branch = select_textbox_branch(item)
+                if branch is not None:
+                    stack.append(("visit", branch))
+            elif tag == _TXBX:
+                # A box inside a box is a box of its own; its text is not the
+                # outer box's text (``_own_paragraphs`` keeps them apart).
+                stack.append(("visit", item))
+                stack.append(("append", item))
+            else:
+                stack.append(("visit", item))
 
 
 def _boxes_in(node) -> list:
     found: list = []
     _collect_boxes(node, found)
     return found
-
-
-def _preferred_branch(alt):
-    """The single branch of an ``mc:AlternateContent`` that should be read.
-
-    ``mc:Choice`` wins whenever it actually carries box text; an empty (or
-    box-less) Choice falls through to ``mc:Fallback``, because "the branch Word
-    renders" is not the same question as "the branch that has the content" --
-    a Choice whose box was emptied still leaves the Fallback's text readable.
-    Both branches are never returned, so the count stays one per box.
-    """
-    choice = fallback = None
-    for child in alt.iterchildren():
-        if child.tag == _MC_CHOICE and choice is None:
-            choice = child
-        elif child.tag == _MC_FALLBACK and fallback is None:
-            fallback = child
-    for candidate in (choice, fallback):
-        if candidate is not None and _branch_has_text(candidate):
-            return candidate
-    return choice if choice is not None else fallback
-
-
-def _branch_has_text(node) -> bool:
-    """Does this ``mc:Choice`` / ``mc:Fallback`` carry any non-blank ``w:t``?
-
-    A shape test, not a full read: the question here is only "which branch is
-    worth descending into", and answering it must not need a document object
-    (``_preferred_branch`` is called while no box record exists yet).
-    """
-    for t in node.iter(_W_T):
-        if (t.text or "").strip():
-            return True
-    return False
 
 
 def _box_flavor(content) -> str:
@@ -612,11 +591,19 @@ def _rpr_color(rpr):
 
 
 def describe_run(run) -> dict:
-    """One run as JSON-able fields: text, character formatting, field/drawing."""
+    """One run as JSON-able fields: text, character formatting, field/drawing.
+
+    Runs with neither AlternateContent nor native OMML keep python-docx
+    ``Run.text`` exactly.  Runs containing inline/nested AlternateContent or
+    native OMML (also through run wrappers) use the shared mixed-walk
+    reconstruction, while the original run element and its formatting remain
+    in place.  ``extract_runs``/``--runs`` (body, tables and text boxes) all
+    build their records through this function.
+    """
     r_el = run._r
     rpr = r_el.find(_RPR)
     return {
-        "text": run.text,
+        "text": render_run_text(r_el, run.text),
         "vert_align": _rpr_vert_align(rpr),
         "bold": _rpr_flag(rpr, "b"),
         "italic": _rpr_flag(rpr, "i"),
@@ -689,26 +676,48 @@ def _iter_paragraphs_annotated(container, table_path=(), seen_cells=None):
     straight from "this cell is the trap" to the ``set-cell --table/--row/--col``
     that would touch it.
 
-    Merged cells are visited once: ``row.cells`` repeats the same ``w:tc`` for
-    every grid column it spans, and emitting it twice would double every run in
-    it. Identity of the ``w:tc`` element is the dedupe key -- that is the same
-    object ``table.cell(r, c)`` returns, so a caller that acts on the reported
-    indices still lands on the cell that was described.
+    Merged cells are visited once: ``row.cells`` repeats the same underlying
+    ``w:tc`` for every grid position it spans, and emitting it twice would
+    double every run in it. The dedupe key is the ``w:tc`` node's unique path
+    in the document tree -- the same identity used by ``_box_key``. An
+    ``id(cell._tc)`` is unsafe here: lxml materialises temporary proxies on
+    demand, and once one is released its integer id can be reused by the next
+    cell, which silently skips an unrelated cell. The tree path names the
+    underlying XML node independently of proxy lifetime; that node is also
+    what ``table.cell(r, c)`` resolves to, so a caller acting on the reported
+    first-seen indices still lands on the cell that was described.
     """
     if seen_cells is None:
         seen_cells = set()
-    for para in container.paragraphs:
-        yield para, _table_path_label(table_path), table_path
-    for t_index, table in enumerate(container.tables):
-        for r_index, row in enumerate(table.rows):
-            for c_index, cell in enumerate(row.cells):
-                marker = id(cell._tc)
-                if marker in seen_cells:
-                    continue
-                seen_cells.add(marker)
-                yield from _iter_paragraphs_annotated(
-                    cell, table_path + ((t_index, r_index, c_index),),
-                    seen_cells)
+    # Lazy cell identity checks plus an explicit stack: nested tables preserve
+    # the former recursive document order without consuming Python frames.
+    stack = [("container", container, table_path)]
+    while stack:
+        action = stack.pop()
+        kind = action[0]
+        if kind == "paragraph":
+            yield action[1], _table_path_label(action[3]), action[3]
+            continue
+        if kind == "cell":
+            cell, path = action[1], action[2]
+            tc = cell._tc
+            marker = tc.getroottree().getpath(tc)
+            if marker in seen_cells:
+                continue
+            seen_cells.add(marker)
+            stack.append(("container", cell, path))
+            continue
+        current, path = action[1], action[2]
+        pending = []
+        for para in current.paragraphs:
+            pending.append(("paragraph", para, None, path))
+        for t_index, table in enumerate(current.tables):
+            for r_index, row in enumerate(table.rows):
+                for c_index, cell in enumerate(row.cells):
+                    pending.append((
+                        "cell", cell,
+                        path + ((t_index, r_index, c_index),)))
+        stack.extend(reversed(pending))
 
 
 def extract_runs(doc) -> dict:
@@ -770,31 +779,49 @@ def _iter_visible_runs(p_el):
     reported a paragraph whose text and runs disagreed, and a
     ``mixed_format`` computed from only part of the paragraph.
 
-    The walk stops at each ``w:r``: its children are run content, and a
-    ``w:drawing`` there may carry a text box (``w:txbxContent``) whose own
-    paragraphs are *not* this paragraph. ``w:instrText`` never reaches the
-    output either -- ``Run.text`` reads only rendered run content (``w:t``,
-    ``w:tab``, ``w:br``, ...), so field instructions contribute no text.
-    Deleted revisions (``w:del`` / ``w:moveFrom``) are pruned whole.
+    The walk yields each ``w:r`` once and keeps its XML element/formatting;
+    ``describe_run`` then obtains its text.  For a run containing inline
+    AlternateContent or native OMML, ``render_run_text`` uses this same mixed
+    walk (including nested branches, whitespace-only fallback and math via
+    inline wrappers); a run with neither signal keeps python-docx
+    ``Run.text`` verbatim.
+    A ``w:drawing`` in a run may carry a text box (``w:txbxContent``) whose own
+    paragraphs are *not* this paragraph.  Ordinary ``Run.text`` ignores field
+    instructions and drawings; those runs without AlternateContent keep that
+    exact behaviour.  Deleted revisions (``w:del`` / ``w:moveFrom``) are pruned
+    whole at paragraph level.
+
+    ``mc:AlternateContent`` is resolved by
+    ``docx_math_text.select_visible_branch``, the same mixed-walk visibility
+    used to render paragraphs: first readable Choice in authored order (native
+    OMML and legacy equation placeholders are signals), otherwise Fallback.
+    Content inside a nested drawing/picture is not host-paragraph run text.
     """
-    def walk(node):
-        for child in node.iterchildren():
-            tag = child.tag
+    # Explicit depth-first stack preserves document order for arbitrarily
+    # deep wrapper/alternate nesting without recursing through Python frames.
+    stack = [("visit", p_el)]
+    while stack:
+        action, child = stack.pop()
+        if action == "yield":
+            yield child
+            continue
+        children = list(child.iterchildren())
+        for item in reversed(children):
+            tag = item.tag
             if not isinstance(tag, str):
                 continue  # comments / processing instructions
             if tag == _W_R:
-                yield child
+                stack.append(("yield", item))
             elif tag == _MC_ALT:
-                branch = _preferred_branch(child)
+                branch = select_visible_branch(item)
                 if branch is not None:
-                    yield from walk(branch)
+                    stack.append(("visit", branch))
             elif tag == _W_SDT:
-                content = child.find(_W_SDT_CONTENT)
+                content = item.find(_W_SDT_CONTENT)
                 if content is not None:
-                    yield from walk(content)
+                    stack.append(("visit", content))
             elif tag in _RUN_WRAPPERS:
-                yield from walk(child)
-    yield from walk(p_el)
+                stack.append(("visit", item))
 
 
 def _run_record(index, para, label, table_path, textbox) -> dict:

@@ -1883,6 +1883,8 @@ python scripts/docx_validate.py report.docx
 
 Plain `docx_read --text`, `--blocks` and `--md` calls include native Office Math (OMML) in authored order across body paragraphs, table cells, text boxes, headers and footers. Inline `m:oMath` is wrapped as `⟦…⟧`; display `m:oMathPara` uses `⟦⟦…⟧⟧`. Inside the boundaries, equations are rendered to a deterministic, readable linear notation such as `\frac{…}{…}`, `\sqrt{…}`, scripts and matrix rows. This is a text view, not a lossless serializer or guaranteed compilable LaTeX: visual choices such as fraction bars and operator limits are not encoded. Unrecognised OMML is traversed for its text instead of being discarded. Markdown tables retain ordinary cell escaping, so backslashes are doubled and pipes are escaped in raw table source.
 
+Formula and mixed-text reading normally uses its existing path. If deeply nested equations, branches or text boxes exceed Python's recursion depth, it finishes the same text rules with an explicit work stack instead of raising a recursion error. This does not change the interpreter limit or truncate content. It applies to text reading, not XML parsing: the parser's own depth limit, the memory needed by a large result and the cost of first attempting the ordinary path on very deep input still apply.
+
 Legacy MathType / Equation Editor OLE objects are binary and their mathematics is not decoded. At each formula-class `Equation.*`, `DSMT4*` or `MathType*` object, ordinary reads show `[legacy equation: MathType OLE]` so a reader can tell that a formula is present but unresolved. Convert such objects separately before expecting their contents. Other embedded object types do not get this placeholder. Formula-free paragraphs keep their existing text representation.
 
 `docx_read --revisions` reports comment tracks from actual `w:comment` elements in the comments story, not merely from a retained empty comments part.
@@ -1939,6 +1941,8 @@ separate paths and may not see text hidden inside non-hyperlink wrappers.
 — either pass `--replace-cell` on purpose, or rewrite the cell contents through
 `python-docx` with a deep copy of the run you want to keep (see
 `references/editing-traps.md`).
+
+Table cells are inventoried once per actual cell: repeated grid references shared by a horizontal or vertical merge count once, nested tables are still visited recursively, and ordinary tables neither lose nor duplicate cells because of temporary-object reuse or garbage-collection timing.
 
 Anything the call could not keep is reported on stderr as a `warning:` line and
 in the JSON `warnings` array; `exit 0` alone does not mean the cell came out
@@ -2147,14 +2151,44 @@ a `textbox` block, so a later entry can move by more than one slot. It is worth
 knowing before you cache an index across an edit — the block's `type` / `text` /
 `style` keys are the stable part, not its position.
 
-Two things to know when you read the output:
+Points to know when you read the output:
 
 - **One box, one entry.** Word and WPS write a box as an
   `mc:AlternateContent` holding an `mc:Choice` (DrawingML) **and** an
-  `mc:Fallback` (VML) that both carry the same text. The reader takes the
-  Choice when it has text and falls back only when it does not, so each box is
-  reported once, not twice. If you write your own traversal, collapse
-  that pair or you will silently double every count.
+  `mc:Fallback` (VML) that both carry the same text. The reader takes the first
+  Choice in authored order with visible content, tries Fallback only when no
+  Choice is readable, and keeps the first Choice conservatively when all are
+  blank. Whole `w:del` / `w:moveFrom` branches are not visible, while native
+  OMML counts as content. Ordinary duplicate text is still reported once, and
+  a hidden first branch no longer masks a readable Fallback. If you write your
+  own traversal, collapse that pair or you will silently double every count.
+  This is a deterministic text-reading rule: it does not negotiate every
+  feature named by `Requires` or claim full markup-compatibility support.
+- **Ordinary text branches share the rule.** A paragraph containing
+  `mc:AlternateContent` enters the mixed reader, so `--text` / `--blocks` /
+  `--md`, text-box text APIs and `--runs` select the same plain-text Choice or
+  Fallback instead of dropping content between surrounding runs. When an
+  alternative sits inside a single `w:r`, its visible text is rebuilt with the
+  same mixed rule so paragraph APIs, `--runs` and the CLI agree. Reading does
+  not split the run or rewrite its XML or `w:rPr`, so its formatting is kept;
+  ordinary runs without alternatives retain their existing text behavior.
+  `--runs` still inventories only `w:r`; native formulas contribute linear text
+  to ordinary reads but are not runs. A run that directly contains native
+  Office Math, including through wrapper elements, includes its linear text in
+  authored order in the run inventory and paragraph text without splitting the
+  run or changing its stored formatting. A direct paragraph-level equation with
+  no containing `w:r` remains outside the run inventory; legacy formula OLE
+  placeholders belong to ordinary paragraph text, not run text. Run inventory
+  covers body paragraphs, table cells and text boxes; headers and footers are
+  read as text but are not enumerated by `--runs`.
+- **Formula structure fields keep their slot.** When `mc:AlternateContent`
+  occupies a whole structural slot, the readable branch is placed in that slot.
+  Fraction numerators and denominators, n-ary limits, delimiter content,
+  matrix and equation-array cells or rows, radical degrees and similar slots do
+  not append the chosen content after the parent or render it twice. This
+  covers structural slots and ordinary content; it does not interpret
+  alternatives inside formula property metadata such as `*Pr`, negotiate every
+  `Requires` feature or claim full MCE support.
 - **`index` is the box ordinal**, shared by `--blocks` and `--runs`, so the two
   modes name the same box with the same number.
 
@@ -2469,10 +2503,12 @@ not a warning to accept:
 | `blank_pages` | `blank-page` (error) | a page with neither text nor an image |
 | `table_split` | `table-split` (warning) | a table continues onto the next page. Heuristic, may over-report — read it as "look at this page" |
 | `orphan_last` | `orphan-last` (warning) | the page's last body line holds 1–2 characters (`--max-orphan-chars`) |
-| `image_over_width` | `image-over-width` (error) | an image wider than the text block (`content_width_mm`) |
+| `image_over_width` | `image-over-width` (error) | the visible width of an image on the page exceeds the text block (`content_width_mm`). Width is measured after PDF transforms and active clipping, not from the unclipped placement box. Supported clipping includes convex regions and simple concave regions made from one straight-edged subpath; curves, holes, multiple subpaths, self-intersecting fills, malformed geometry or exhausted interpreter budgets fall back conservatively to the original box |
 | `issues` | `content-width-unknown` (warning) | the document reports no section page width, so image widths **were not checked at all**. A degradation signal, not a defect: `image_over_width` being empty here means "not measured", not "clean" |
 | `issues` | `section-margins-differ` (warning) | sections disagree on margins while the geometry is taken from section 1 only, so `head_gap_mm` / `tail_gap_mm` on later sections are measured against the wrong text-block edges |
 | `gap_pages` (needs `--gaps`) | `tail-gap` (warning) | `tail_gap_mm` over `--max-tail-gap` (default `60`) |
+
+Clip-aware width measurement runs within finite interpreter-local budgets for scan work, cached Form tokens and nested graphics state. Unusually large or deliberately constructed PDFs may therefore fall back to the original box earlier and keep a pre-existing false positive. The fallback affects only the width decision: image counts, blank-page results and other lint fields keep their original meaning. PDF-backend parsing and decompression costs are outside these budgets, which are not a process-wide CPU or memory limit.
 
 **`exit 0` does not mean the layout is fine.** Lint findings are *output*, not
 failure: `main()` prints the report and returns `0` whatever the severities were.

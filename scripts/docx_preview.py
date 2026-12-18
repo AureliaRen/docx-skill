@@ -70,6 +70,7 @@ import argparse
 import contextlib
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -550,7 +551,6 @@ def _ink_ratio(blocks, page_height: float) -> float:
     return round(min(1.0, _merged_height(blocks) / page_height), 3)
 
 
-
 def _last_line(blocks) -> str:
     """The last text line of the page body, stripped.  ``""`` when there is none.
 
@@ -636,7 +636,12 @@ def _tail_gap_mm(blocks, body_bottom_pt: float) -> float | None:
 
 
 def _image_boxes(page) -> list[tuple]:
-    """Bounding boxes of the images placed on this page, in points."""
+    """Raw placement boxes of the images on this page, in points.
+
+    These are the un-clipped boxes reported by MuPDF, kept unchanged for
+    ``image_count`` and ``blank``.  Width checks use
+    :func:`_effective_image_boxes` instead.
+    """
     try:
         infos = page.get_image_info()
     except Exception:
@@ -647,6 +652,1300 @@ def _image_boxes(page) -> list[tuple]:
         if bbox:
             boxes.append(tuple(float(v) for v in bbox))
     return boxes
+
+
+# --------------------------------------------------- clipped image geometry
+# PDF image XObjects paint the unit square transformed by the current CTM.
+# MuPDF's get_image_info()/get_bboxlog() report that full placement even when
+# an enclosing ``W n`` / ``W* n`` clip hides most of it.  The small interpreter
+# below follows only the graphics state that affects an image's visible box:
+# q/Q, cm, clipping paths and Do (including nested Form XObjects).  It is not
+# a renderer: unsupported clip shapes mark the current state unknown and that
+# draw keeps its raw placement box, the pre-existing conservative behaviour.
+
+_GEOM_EPS = 1e-7
+_IDENTITY_MATRIX = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+_MAX_FORM_DEPTH = 32
+_MAX_GEOM_STREAM_BYTES = 16 * 1024 * 1024
+_MAX_GEOM_TOTAL_BYTES = 32 * 1024 * 1024
+_MAX_GEOM_TOKENS = 2_000_000
+# Interpreter-local budgets (one walker, normally one page).  Scan units are
+# bytes examined by the lexer, including opaque strings/arrays/dicts/comments.
+# Cached-token limits bound the lists kept for Forms; token execution is still
+# charged separately for every call.  None of these bound MuPDF's own work.
+_MAX_GEOM_SCAN_UNITS = 2_000_000
+_MAX_GEOM_FORM_TOKENS = 65_536
+_MAX_GEOM_CACHED_TOKENS = 131_072
+_MAX_GEOM_Q_DEPTH = 256
+_MAX_GEOM_OPERANDS = 4096
+_MAX_GEOM_CLIP_VERTICES = 256
+# Retained-footprint limits.  Geometry limits are per walker (page):
+# active vertices span distinct clip polygons referenced by saved q frames
+# and active Form frames plus vertices in paths under construction.  Work
+# units are cumulative and never refunded by Q, pop or a failed allocation;
+# they count clip-intersection operands/results and new geometry allocations.
+# Draw records and cache entries have separate, published-entry limits.
+# These counters bound the interpreter's Python objects, not allocator bytes,
+# MuPDF decompression/parsing or the caller's raw-box and info lists.
+_MAX_GEOM_DRAW_RECORDS = 4096
+_MAX_GEOM_CACHE_ENTRIES = 4096
+_MAX_GEOM_ACTIVE_VERTICES = 4096
+_MAX_GEOM_GEOMETRY_WORK = 65_536
+
+
+class _UnsupportedImageGeometry(Exception):
+    """Internal signal to fall back to raw placement boxes for this page."""
+
+
+class _GeomBudgetExceeded(_UnsupportedImageGeometry):
+    """A charged geometric budget was crossed; never swallow this locally."""
+
+
+def _geom_apply(matrix, x, y):
+    a, b, c, d, e, f = matrix
+    return (a * x + c * y + e, b * x + d * y + f)
+
+
+def _geom_multiply(first, second):
+    """Matrix equivalent to applying *first*, then *second*."""
+    a, b, c, d, e, f = first
+    A, B, C, D, E, F = second
+    return (A * a + C * b, B * a + D * b,
+            A * c + C * d, B * c + D * d,
+            A * e + C * f + E, B * e + D * f + F)
+
+
+def _geom_area(poly):
+    total = 0.0
+    for index, (x1, y1) in enumerate(poly):
+        x2, y2 = poly[(index + 1) % len(poly)]
+        total += x1 * y2 - x2 * y1
+    return total * 0.5
+
+
+def _geom_same(a, b):
+    return abs(a[0] - b[0]) <= _GEOM_EPS and abs(a[1] - b[1]) <= _GEOM_EPS
+
+
+def _geom_clean(poly):
+    out = []
+    for point in poly:
+        if not out or not _geom_same(out[-1], point):
+            out.append(point)
+    if len(out) > 1 and _geom_same(out[0], out[-1]):
+        out.pop()
+    return out
+
+
+def _geom_as_convex_clip(poly):
+    """Return a strictly convex, simple polygon; ``[]`` for an empty path.
+
+    Local turn signs alone do not prove convexity (a pentagram has five
+    same-sign turns yet self-intersects).  Reject zero/uncertain turns,
+    non-convex turns, and any pair of non-adjacent edges that meets or is
+    too close to classify.  ``_UnsupportedImageGeometry`` makes callers keep
+    the raw placement instead of under-estimating the visible geometry.
+    Curves are rejected before they reach this helper.
+    """
+    points = _geom_clean(poly)
+    if len(points) < 3:
+        return []
+    if len(points) > _MAX_GEOM_CLIP_VERTICES:
+        raise _UnsupportedImageGeometry("clip vertex budget")
+    if not all(math.isfinite(x) and math.isfinite(y) for x, y in points):
+        raise _UnsupportedImageGeometry("non-finite clipping path")
+    count = len(points)
+    max_edge_sq = 0.0
+    for index in range(count):
+        a = points[index]
+        b = points[(index + 1) % count]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        max_edge_sq = max(max_edge_sq, dx * dx + dy * dy)
+    tol = _GEOM_EPS * max(1.0, max_edge_sq)
+    signs = set()
+    for index in range(count):
+        prev = points[index - 1]
+        cur = points[index]
+        nxt = points[(index + 1) % count]
+        cross = ((cur[0] - prev[0]) * (nxt[1] - cur[1])
+                 - (cur[1] - prev[1]) * (nxt[0] - cur[0]))
+        if not math.isfinite(cross) or abs(cross) <= tol:
+            raise _UnsupportedImageGeometry("zero or uncertain turn")
+        signs.add(1 if cross > 0 else -1)
+    if len(signs) != 1:
+        raise _UnsupportedImageGeometry("non-convex clipping path")
+
+    def orient(a, b, c):
+        return ((b[0] - a[0]) * (c[1] - a[1])
+                - (b[1] - a[1]) * (c[0] - a[0]))
+
+    for i in range(count):
+        a = points[i]
+        b = points[(i + 1) % count]
+        for j in range(i + 1, count):
+            # Adjacent edges share exactly one expected endpoint.
+            if j == i + 1 or (i == 0 and j == count - 1):
+                continue
+            c = points[j]
+            d = points[(j + 1) % count]
+            sides = (orient(a, b, c), orient(a, b, d),
+                     orient(c, d, a), orient(c, d, b))
+            if any(not math.isfinite(v) or abs(v) <= tol for v in sides):
+                raise _UnsupportedImageGeometry("touching or uncertain edges")
+            if ((sides[0] > 0) != (sides[1] > 0)
+                    and (sides[2] > 0) != (sides[3] > 0)):
+                raise _UnsupportedImageGeometry("self-intersecting clipping path")
+    if abs(_geom_area(points)) <= tol:
+        raise _UnsupportedImageGeometry("uncertain clip area")
+    return points
+
+
+def _geom_segment_hit(a, b, c, d):
+    """Intersection of line a->b with line c->d (used while clipping)."""
+    rx, ry = b[0] - a[0], b[1] - a[1]
+    sx, sy = d[0] - c[0], d[1] - c[1]
+    denom = rx * sy - ry * sx
+    if abs(denom) <= _GEOM_EPS:
+        return b
+    t = ((c[0] - a[0]) * sy - (c[1] - a[1]) * sx) / denom
+    t = min(1.0, max(0.0, t))
+    return (a[0] + t * rx, a[1] + t * ry)
+
+
+def _geom_intersect(subject, clip):
+    """Intersect two convex polygons (Sutherland-Hodgman)."""
+    if not subject or not clip:
+        return []
+    area = _geom_area(clip)
+    if abs(area) <= _GEOM_EPS:
+        return []
+    sign = 1.0 if area > 0 else -1.0
+    out = list(subject)
+    count = len(clip)
+    for index in range(count):
+        if not out:
+            return []
+        a = clip[index]
+        b = clip[(index + 1) % count]
+        ex, ey = b[0] - a[0], b[1] - a[1]
+
+        def side(point):
+            return sign * (ex * (point[1] - a[1]) - ey * (point[0] - a[0]))
+
+        inp = out
+        out = []
+        prev = inp[-1]
+        prev_in = side(prev) >= -_GEOM_EPS
+        for cur in inp:
+            cur_in = side(cur) >= -_GEOM_EPS
+            if cur_in:
+                if not prev_in:
+                    out.append(_geom_segment_hit(prev, cur, a, b))
+                out.append(cur)
+            elif prev_in:
+                out.append(_geom_segment_hit(prev, cur, a, b))
+            prev, prev_in = cur, cur_in
+        out = _geom_clean(out)
+    if len(out) < 3 or abs(_geom_area(out)) <= _GEOM_EPS:
+        return []
+    return out
+
+
+def _geom_bbox(poly):
+    if not poly:
+        return None
+    xs = [p[0] for p in poly]
+    ys = [p[1] for p in poly]
+    box = (min(xs), min(ys), max(xs), max(ys))
+    if box[2] - box[0] <= _GEOM_EPS or box[3] - box[1] <= _GEOM_EPS:
+        return None
+    return box
+
+
+def _geom_signed_area2(poly):
+    """Twice the signed area, evaluated relative to the first vertex."""
+    if len(poly) < 3:
+        return 0.0
+    x0, y0 = poly[0]
+    total = 0.0
+    for index in range(1, len(poly)):
+        ax, ay = poly[index][0] - x0, poly[index][1] - y0
+        bx, by = poly[(index + 1) % len(poly)][0] - x0, poly[(index + 1) % len(poly)][1] - y0
+        total += ax * by - ay * bx
+    return total
+
+
+def _geom_point_segment_dist_sq(point, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length_sq = dx * dx + dy * dy
+    if length_sq == 0.0:
+        return (point[0] - a[0]) ** 2 + (point[1] - a[1]) ** 2
+    t = ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length_sq
+    t = min(1.0, max(0.0, t))
+    px, py = a[0] + t * dx, a[1] + t * dy
+    return (point[0] - px) ** 2 + (point[1] - py) ** 2
+
+
+def _geom_segments_dist_sq(a, b, c, d):
+    return min(_geom_point_segment_dist_sq(a, c, d),
+               _geom_point_segment_dist_sq(b, c, d),
+               _geom_point_segment_dist_sq(c, a, b),
+               _geom_point_segment_dist_sq(d, a, b))
+
+
+def _geom_as_simple_clip(poly, charge=None):
+    """Normalize one all-straight, simple clipping polygon of either turn.
+
+    Consecutive repeated endpoints and exactly collinear vertices between
+    their neighbours are removed.  A numerically uncertain turn/touch raises
+    instead of guessing.  The returned counter-clockwise polygon is used
+    only for the non-convex path, so the frozen convex fast path keeps its
+    original accounting and behaviour.
+    """
+    spend = _geom_no_spend if charge is None else charge
+    points = []
+    for point in poly:
+        spend(1)
+        x, y = float(point[0]), float(point[1])
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise _UnsupportedImageGeometry('non-finite simple clipping path')
+        if points and _geom_same(points[-1], (x, y)):
+            continue
+        points.append((x, y))
+    if len(points) > 1 and _geom_same(points[0], points[-1]):
+        points.pop()
+    if len(points) < 3:
+        raise _UnsupportedImageGeometry('degenerate simple clipping path')
+    if len(points) > _MAX_GEOM_CLIP_VERTICES:
+        raise _UnsupportedImageGeometry('clip vertex budget')
+    while len(points) >= 3:
+        kept = []
+        removed = False
+        count = len(points)
+        for index in range(count):
+            spend(1)
+            prev = points[index - 1]
+            cur = points[index]
+            nxt = points[(index + 1) % count]
+            cross = ((cur[0] - prev[0]) * (nxt[1] - cur[1])
+                     - (cur[1] - prev[1]) * (nxt[0] - cur[0]))
+            if not math.isfinite(cross):
+                raise _UnsupportedImageGeometry('non-finite clipping turn')
+            if cross == 0.0:
+                dot = ((cur[0] - prev[0]) * (nxt[0] - cur[0])
+                       + (cur[1] - prev[1]) * (nxt[1] - cur[1]))
+                if dot <= 0.0:
+                    raise _UnsupportedImageGeometry('overlapping collinear clipping edges')
+                removed = True
+                continue
+            kept.append(cur)
+        points = kept
+        if len(points) < 3:
+            raise _UnsupportedImageGeometry('degenerate simple clipping path')
+        if not removed:
+            break
+    x0, y0 = points[0]
+    scale_sq = max((x - x0) ** 2 + (y - y0) ** 2 for x, y in points)
+    tol = _GEOM_EPS * max(1.0, scale_sq)
+    area2 = _geom_signed_area2(points)
+    if not math.isfinite(area2) or abs(area2) <= max(_GEOM_EPS, tol):
+        raise _UnsupportedImageGeometry('uncertain clipping area')
+    count = len(points)
+    for index in range(count):
+        spend(1)
+        prev = points[index - 1]
+        cur = points[index]
+        nxt = points[(index + 1) % count]
+        cross = ((cur[0] - prev[0]) * (nxt[1] - cur[1])
+                 - (cur[1] - prev[1]) * (nxt[0] - cur[0]))
+        if not math.isfinite(cross) or abs(cross) <= tol:
+            raise _UnsupportedImageGeometry('zero or uncertain simple turn')
+    for i in range(count):
+        a = points[i]
+        b = points[(i + 1) % count]
+        for j in range(i + 1, count):
+            if j == i + 1 or (i == 0 and j == count - 1):
+                continue
+            spend(1)
+            c = points[j]
+            d = points[(j + 1) % count]
+            o1 = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+            o2 = ((b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]))
+            o3 = ((d[0] - c[0]) * (a[1] - c[1]) - (d[1] - c[1]) * (a[0] - c[0]))
+            o4 = ((d[0] - c[0]) * (b[1] - c[1]) - (d[1] - c[1]) * (b[0] - c[0]))
+            if not all(math.isfinite(v) for v in (o1, o2, o3, o4)):
+                raise _UnsupportedImageGeometry('non-finite clipping edge test')
+            if ((o1 > 0.0 and o2 < 0.0) or (o1 < 0.0 and o2 > 0.0)) \
+                    and ((o3 > 0.0 and o4 < 0.0) or (o3 < 0.0 and o4 > 0.0)):
+                raise _UnsupportedImageGeometry('self-intersecting clipping path')
+            if min(abs(o1), abs(o2), abs(o3), abs(o4)) <= tol:
+                spend(1)
+                if _geom_segments_dist_sq(a, b, c, d) <= tol:
+                    raise _UnsupportedImageGeometry('touching or uncertain clipping edges')
+    if area2 < 0.0:
+        points.reverse()
+    return points
+
+
+def _geom_triangulate_simple(points, charge=None):
+    """Ear-clip a validated CCW simple polygon into a complete triangle fan."""
+    spend = _geom_no_spend if charge is None else charge
+    n = len(points)
+    if n < 3 or n > _MAX_GEOM_CLIP_VERTICES:
+        raise _UnsupportedImageGeometry('triangulation size')
+    x0, y0 = points[0]
+    scale_sq = max((x - x0) ** 2 + (y - y0) ** 2 for x, y in points)
+    tol = _GEOM_EPS * max(1.0, scale_sq)
+
+    def cross(a, b, c):
+        return ((b[0] - a[0]) * (c[1] - a[1])
+                - (b[1] - a[1]) * (c[0] - a[0]))
+    indices = list(range(n))
+    triangles = []
+    while len(indices) > 3:
+        m = len(indices)
+        found = False
+        for pos in range(m):
+            spend(1)
+            a = points[indices[pos - 1]]
+            b = points[indices[pos]]
+            c = points[indices[(pos + 1) % m]]
+            if cross(a, b, c) <= tol:
+                continue
+            empty = True
+            for other_pos in range(m):
+                if other_pos in (pos, (pos - 1) % m, (pos + 1) % m):
+                    continue
+                spend(1)
+                p = points[indices[other_pos]]
+                if min(cross(a, b, p), cross(b, c, p),
+                       cross(c, a, p)) >= -tol:
+                    empty = False
+                    break
+            if empty:
+                triangles.append((a, b, c))
+                del indices[pos]
+                found = True
+                break
+        if not found:
+            raise _UnsupportedImageGeometry('no provable ear')
+    spend(1)
+    a, b, c = (points[indices[0]], points[indices[1]], points[indices[2]])
+    if cross(a, b, c) <= tol:
+        raise _UnsupportedImageGeometry('degenerate final ear')
+    triangles.append((a, b, c))
+    spend(n)
+    expected = _geom_signed_area2(points)
+    total = sum(cross(*tri) for tri in triangles)
+    if len(triangles) != n - 2 or abs(total - expected) > tol \
+            or total <= tol:
+        raise _UnsupportedImageGeometry('uncertain triangulation area')
+    return triangles
+
+
+def _geom_clean_exact(poly):
+    """Remove only exact repeated vertices, preserving genuinely thin slivers."""
+    out = []
+    for point in poly:
+        if not out or point[0] != out[-1][0] or point[1] != out[-1][1]:
+            out.append(point)
+    if len(out) > 1 and out[0][0] == out[-1][0] and out[0][1] == out[-1][1]:
+        out.pop()
+    return out
+
+
+def _geom_intersect_keep(subject, clip):
+    """Convex clipping that retains positive tiny overlaps, never snaps them away.
+
+    The clip must be a validated convex polygon in any orientation.  A
+    positive-area result is returned even below the legacy area threshold;
+    only an exactly zero-area/empty intersection is discarded.  Uncertain
+    near-parallel crossing arithmetic raises instead of shrinking the box.
+    """
+    if not subject or not clip:
+        return []
+    # Evaluate twice-area relative to the first vertex: unlike a shoelace
+    # sum around the origin, this keeps the orientation reliable after a
+    # large translation CTM.
+    area2 = _geom_signed_area2(clip)
+    if not math.isfinite(area2) or abs(area2) <= _GEOM_EPS:
+        raise _UnsupportedImageGeometry('uncertain clip operand')
+    sign = 1.0 if area2 > 0.0 else -1.0
+    out = list(subject)
+    for index in range(len(clip)):
+        if not out:
+            return []
+        a = clip[index]
+        b = clip[(index + 1) % len(clip)]
+        ex, ey = b[0] - a[0], b[1] - a[1]
+
+        def side(point):
+            return sign * (ex * (point[1] - a[1]) - ey * (point[0] - a[0]))
+        incoming = out
+        out = []
+        prev = incoming[-1]
+        prev_side = side(prev)
+        prev_in = prev_side >= -_GEOM_EPS
+        for cur in incoming:
+            cur_side = side(cur)
+            cur_in = cur_side >= -_GEOM_EPS
+            if cur_in != prev_in:
+                rx, ry = cur[0] - prev[0], cur[1] - prev[1]
+                denom = rx * ey - ry * ex
+                denom_tol = _GEOM_EPS * max(1.0, math.hypot(rx, ry) * math.hypot(ex, ey))
+                if not math.isfinite(denom) or abs(denom) <= denom_tol:
+                    raise _UnsupportedImageGeometry('uncertain convex edge crossing')
+                t = ((a[0] - prev[0]) * ey - (a[1] - prev[1]) * ex) / denom
+                if not math.isfinite(t):
+                    raise _UnsupportedImageGeometry('non-finite convex crossing')
+                t = min(1.0, max(0.0, t))
+                out.append((prev[0] + t * rx, prev[1] + t * ry))
+            if cur_in:
+                out.append(cur)
+            prev, prev_in = cur, cur_in
+        out = _geom_clean_exact(out)
+    if len(out) < 3:
+        return []
+    area2 = _geom_signed_area2(out)
+    if not math.isfinite(area2):
+        raise _UnsupportedImageGeometry('non-finite convex intersection')
+    if area2 == 0.0:
+        return []
+    return out
+
+
+def _geom_parse_matrix(text):
+    values = [float(v) for v in text.strip().strip('[]').replace(',', ' ').split()]
+    if len(values) != 6 or not all(math.isfinite(v) for v in values):
+        raise _UnsupportedImageGeometry("bad matrix")
+    return tuple(values)
+
+
+def _pdf_name_decode(raw):
+    out = bytearray()
+    index = 0
+    while index < len(raw):
+        if raw[index:index + 1] == b'#' and index + 2 < len(raw):
+            try:
+                out.append(int(raw[index + 1:index + 3], 16))
+                index += 3
+                continue
+            except ValueError:
+                pass
+        out.extend(raw[index:index + 1])
+        index += 1
+    return out.decode('latin-1')
+
+
+def _geom_no_spend(_units):
+    return None
+
+
+def _pdf_skip_literal_string(data, index, spend=None):
+    """*index* points just after '('; return index just after its ')'."""
+    if spend is None:
+        spend = _geom_no_spend
+    depth = 1
+    length = len(data)
+    while index < length and depth:
+        ch = data[index]
+        if ch == 0x5C:  # backslash escapes the next byte
+            step = 2 if index + 1 < length else 1
+            index += step
+            spend(step)
+            continue
+        if ch == 0x28:
+            depth += 1
+        elif ch == 0x29:
+            depth -= 1
+        index += 1
+        spend(1)
+    return index
+
+
+def _pdf_skip_hex(data, index, spend=None):
+    """*index* points just after '<'; return index after '>' or at EOF."""
+    if spend is None:
+        spend = _geom_no_spend
+    length = len(data)
+    while index < length:
+        end = min(length, index + 4096)
+        found = data.find(b'>', index, end)
+        if found >= 0:
+            spend(found - index + 1)
+            return found + 1
+        spend(end - index)
+        index = end
+    return length
+
+
+def _pdf_skip_nested(data, index, open_len, close_seq, spend=None):
+    """Skip an array/dict starting at *index* (after its opening token)."""
+    if spend is None:
+        spend = _geom_no_spend
+    depth = 1
+    length = len(data)
+    open_seq = data[index - open_len:index]
+    close_len = len(close_seq)
+    while index < length and depth:
+        ch = data[index]
+        if ch == 0x25:  # '%' comment
+            while index < length and data[index] not in (0x0A, 0x0D):
+                index += 1
+                spend(1)
+            continue
+        if ch == 0x28:
+            spend(1)
+            index = _pdf_skip_literal_string(data, index + 1, spend)
+            continue
+        if ch == 0x3C and data[index:index + 2] != b'<<':
+            spend(1)
+            index = _pdf_skip_hex(data, index + 1, spend)
+            continue
+        if data[index:index + open_len] == open_seq:
+            depth += 1
+            index += open_len
+            spend(open_len)
+            continue
+        if data[index:index + close_len] == close_seq:
+            depth -= 1
+            index += close_len
+            spend(close_len)
+            continue
+        index += 1
+        spend(1)
+    return index
+
+
+def _pdf_content_tokens(data, charge=None):
+    """Yield (kind, value) tokens from a PDF content stream (bytes).
+
+    Only the lexical structure matters here: strings/arrays/dicts are skipped
+    as opaque operands so parentheses cannot hide or invent an operator.
+    Inline images (BI) are reported as an operator; the interpreter treats
+    them as unsupported and falls back without reading their binary data.
+    With *charge*, every examined byte (including skipped opaque objects
+    and comments) is charged before the lexer advances; over-budget scans
+    stop at the boundary instead of relying on yielded-token count alone.
+    """
+    if isinstance(data, str):
+        data = data.encode('latin-1', 'replace')
+    spend = _geom_no_spend if charge is None else charge
+    ws = b'\x00\t\x0a\x0c\x0d '
+    delims = b'()<>[]{}/%'
+    length = len(data)
+    index = 0
+    while index < length:
+        ch = data[index]
+        if ch in ws:
+            index += 1
+            spend(1)
+            continue
+        if ch == 0x25:  # '%' comment
+            while index < length and data[index] not in (0x0A, 0x0D):
+                index += 1
+                spend(1)
+            continue
+        if ch == 0x2F:  # '/' name
+            start = index + 1
+            index = start
+            spend(1)
+            while index < length and data[index] not in ws and data[index] not in delims:
+                index += 1
+                spend(1)
+            yield ('name', _pdf_name_decode(data[start:index]))
+            continue
+        if ch == 0x28:  # '(' literal string
+            spend(1)
+            index = _pdf_skip_literal_string(data, index + 1, spend)
+            yield ('obj', None)
+            continue
+        if ch == 0x3C:  # '<' hex string or '<<' dictionary
+            if data[index:index + 2] == b'<<':
+                spend(2)
+                index = _pdf_skip_nested(data, index + 2, 2, b'>>', spend)
+            else:
+                spend(1)
+                index = _pdf_skip_hex(data, index + 1, spend)
+            yield ('obj', None)
+            continue
+        if ch == 0x5B:  # '[' array
+            spend(1)
+            index = _pdf_skip_nested(data, index + 1, 1, b']', spend)
+            yield ('obj', None)
+            continue
+        if ch in b'{}])>':
+            index += 1
+            spend(1)
+            yield ('obj', None)
+            continue
+        start = index
+        while index < length and data[index] not in ws and data[index] not in delims:
+            index += 1
+            spend(1)
+        word = data[start:index].decode('latin-1')
+        try:
+            value = float(word)
+        except ValueError:
+            if word in ('true', 'false', 'null'):
+                yield ('obj', None)
+            else:
+                yield ('op', word)
+        else:
+            yield ('num', value)
+
+
+class _GeomPolygon(list):
+    """Tracked clip polygon; list behaviour is kept for geometry helpers."""
+
+    __slots__ = ('refs',)
+
+    def __init__(self, points):
+        super().__init__(points)
+        self.refs = 0
+
+
+class _GeomRegion:
+    """Reference-counted union of convex parts forming one clip region."""
+
+    __slots__ = ('parts', 'refs', 'vertices')
+
+    def __init__(self, parts, owned=False):
+        self.parts = tuple(parts)
+        self.refs = 1 if owned else 0
+        self.vertices = sum(len(part) for part in self.parts)
+
+
+class _ImageClipWalker:
+    """Walk page/Form streams and collect each image draw's clipped box."""
+
+    def __init__(self, doc, page):
+        self.doc = doc
+        self.page = page
+        self.draws = []
+        self._stream_cache = {}
+        self._token_cache = {}
+        self._xobject_cache = {}
+        self._total_stream_bytes = 0
+        # Diagnostics and budgets are per walker (normally one page).  The
+        # token cache holds lexical results only, never graphics state.
+        self._tokens_seen = 0
+        self._scan_units = 0
+        self._lexical_scans = 0
+        self._cached_form_tokens = 0
+        # Footprint diagnostics.  ``_cache_entries`` counts published
+        # dict entries; ``_cache_entry_charges`` also counts a rejected one.
+        self._cache_entries = 0
+        self._cache_entry_charges = 0
+        self._draw_records_seen = 0
+        self._active_geometry_vertices = 0
+        self._peak_geometry_vertices = 0
+        self._geometry_vertices_released = 0
+        self._geometry_work_units = 0
+
+    def _charge_cache_entry(self):
+        """Charge one attempted dict publication, including a rejected one."""
+        self._cache_entry_charges += 1
+        if self._cache_entries >= _MAX_GEOM_CACHE_ENTRIES:
+            raise _UnsupportedImageGeometry('cache entry budget')
+        self._cache_entries += 1
+
+    def _get(self, xref, key):
+        try:
+            return self.doc.xref_get_key(xref, key)
+        except Exception as exc:
+            raise _UnsupportedImageGeometry('xref lookup failed: %s' % exc)
+
+    def _resource_owner(self, xref):
+        current = xref
+        seen = set()
+        while current and current not in seen:
+            seen.add(current)
+            kind, _value = self._get(current, 'Resources')
+            if kind != 'null':
+                return current
+            pkind, pvalue = self._get(current, 'Parent')
+            if pkind != 'xref':
+                break
+            try:
+                current = int(pvalue.split()[0])
+            except (ValueError, IndexError):
+                break
+        raise _UnsupportedImageGeometry('no page resources')
+
+    def _lookup_xobject(self, owner, name):
+        key = (owner, name)
+        if key in self._xobject_cache:
+            return self._xobject_cache[key]
+        kind, value = self._get(owner, 'Resources/XObject/' + name)
+        if kind != 'xref':
+            raise _UnsupportedImageGeometry('unresolved XObject ' + name)
+        try:
+            xref = int(value.split()[0])
+        except (ValueError, IndexError):
+            raise _UnsupportedImageGeometry('bad XObject reference')
+        subtype_kind, subtype = self._get(xref, 'Subtype')
+        if subtype_kind != 'name':
+            raise _UnsupportedImageGeometry('XObject has no subtype')
+        result = (xref, subtype.lstrip('/'))
+        self._charge_cache_entry()
+        self._xobject_cache[key] = result
+        return result
+
+    def _stream(self, xref):
+        if xref not in self._stream_cache:
+            try:
+                data = bytes(self.doc.xref_stream(xref) or b'')
+            except Exception as exc:
+                raise _UnsupportedImageGeometry('stream read failed: %s' % exc)
+            if len(data) > _MAX_GEOM_STREAM_BYTES:
+                raise _UnsupportedImageGeometry('stream byte budget')
+            if self._total_stream_bytes + len(data) > _MAX_GEOM_TOTAL_BYTES:
+                raise _UnsupportedImageGeometry('total stream byte budget')
+            self._total_stream_bytes += len(data)
+            self._charge_cache_entry()
+            self._stream_cache[xref] = data
+        return self._stream_cache[xref]
+
+    def _charge_scan(self, units):
+        """Charge examined source bytes; reject when the running total exceeds budget."""
+        self._scan_units += units
+        if self._scan_units > _MAX_GEOM_SCAN_UNITS:
+            raise _UnsupportedImageGeometry('scan budget')
+
+    def _form_tokens(self, xref, data):
+        """Lex a Form once and cache only its immutable lexical tokens."""
+        cached = self._token_cache.get(xref)
+        if cached is not None:
+            return cached
+        tokens = []
+        self._lexical_scans += 1
+        for token in _pdf_content_tokens(data, self._charge_scan):
+            # Check before retaining each token: both the per-Form list and
+            # the sum across Forms for this walker have explicit ceilings.
+            if len(tokens) >= _MAX_GEOM_FORM_TOKENS:
+                raise _UnsupportedImageGeometry('form token cache budget')
+            if self._cached_form_tokens >= _MAX_GEOM_CACHED_TOKENS:
+                raise _UnsupportedImageGeometry('total cached token budget')
+            tokens.append(token)
+            self._cached_form_tokens += 1
+        self._charge_cache_entry()
+        self._token_cache[xref] = tokens
+        return tokens
+
+    def _charge_geometry_work(self, units):
+        """Charge cumulative work; no operator releases this counter."""
+        self._geometry_work_units += units
+        if self._geometry_work_units > _MAX_GEOM_GEOMETRY_WORK:
+            raise _GeomBudgetExceeded('geometry work budget')
+
+    def _reserve_active_vertices(self, count):
+        self._charge_geometry_work(count)
+        if self._active_geometry_vertices + count > _MAX_GEOM_ACTIVE_VERTICES:
+            raise _GeomBudgetExceeded('active geometry vertex budget')
+        self._active_geometry_vertices += count
+        self._peak_geometry_vertices = max(self._peak_geometry_vertices,
+                                           self._active_geometry_vertices)
+
+    def _intersect_geometry(self, subject, clip):
+        """Intersect convex polygons and charge operands and result."""
+        self._charge_geometry_work(len(subject) + len(clip))
+        result = _geom_intersect(subject, clip)
+        self._charge_geometry_work(len(result))
+        return result
+
+    def _intersect_geometry_reserved(self, subject, clip):
+        """Intersect convex polygons; return with its result vertices reserved.
+
+        The worst-case Sutherland result (subject vertices + clip edges) is
+        reserved before allocating it.  Each side test of the clip-edge passes
+        is charged as work; neither that cumulative charge nor unused reserved
+        vertices can roll back.  On failure no reservation survives.
+        """
+        self._charge_geometry_work(len(clip) * (len(subject) + len(clip) + 1))
+        max_vertices = len(subject) + len(clip)
+        self._reserve_active_vertices(max_vertices)
+        try:
+            result = _geom_intersect_keep(subject, clip)
+            if len(result) > max_vertices:
+                raise _UnsupportedImageGeometry('unexpected convex result size')
+        except BaseException:
+            self._release_vertices(max_vertices)
+            raise
+        self._release_vertices(max_vertices - len(result))
+        return result
+
+    def _acquire_polygon(self, points):
+        """Return a reference-counted polygon/region, reserving storage once."""
+        if isinstance(points, (_GeomPolygon, _GeomRegion)):
+            poly = points
+        else:
+            poly = _GeomPolygon(points)
+        count = poly.vertices if isinstance(poly, _GeomRegion) else len(poly)
+        if poly.refs == 0 and count:
+            self._reserve_active_vertices(count)
+        poly.refs += 1
+        return poly
+
+    def _release_polygon(self, poly):
+        poly.refs -= 1
+        if poly.refs == 0:
+            count = poly.vertices if isinstance(poly, _GeomRegion) else len(poly)
+            self._release_vertices(count)
+
+    def _release_vertices(self, count):
+        self._active_geometry_vertices -= count
+        self._geometry_vertices_released += count
+
+    def _release_state(self, state):
+        poly = state.get('clip')
+        if isinstance(poly, (_GeomPolygon, _GeomRegion)):
+            self._release_polygon(poly)
+        state['clip'] = []
+
+    def _replace_state_clip(self, state, points):
+        """Install a new polygon while keeping accounting transactional."""
+        old = state.get('clip')
+        if isinstance(old, (_GeomPolygon, _GeomRegion)):
+            self._release_polygon(old)
+        state['clip'] = []
+        if points:
+            state['clip'] = self._acquire_polygon(points)
+
+    def _state(self, ctm, clip, unknown=False):
+        if clip:
+            clip = self._acquire_polygon(clip)
+        return {'ctm': ctm, 'clip': clip, 'unknown': unknown}
+
+    def _copy_state(self, state):
+        return self._state(state['ctm'], state['clip'], state['unknown'])
+
+    @staticmethod
+    def _rect_poly(ctm, x0, y0, x1, y1):
+        return [_geom_apply(ctm, x, y) for x, y in
+                ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+
+    def _clip_region_with_convex(self, region, clip_poly):
+        """Intersect every active convex part; return an owned region or None."""
+        held = []
+        try:
+            for subject in region.parts:
+                result = self._intersect_geometry_reserved(subject, clip_poly)
+                if result:
+                    held.append(result)
+        except BaseException:
+            for result in held:
+                self._release_vertices(len(result))
+            raise
+        if not held:
+            return None
+        return _GeomRegion(held, owned=True)
+
+    def _apply_nonconvex_clip(self, state, raw_path):
+        """Normalize and ear-clip one simple concave path under the geometry budgets."""
+        try:
+            points = _geom_as_simple_clip(raw_path, self._charge_geometry_work)
+        except _GeomBudgetExceeded:
+            raise
+        except _UnsupportedImageGeometry:
+            state['unknown'] = True
+            return
+        tri_vertices = 3 * (len(points) - 2)
+        self._reserve_active_vertices(tri_vertices)
+        held = []
+        try:
+            try:
+                triangles = _geom_triangulate_simple(points, self._charge_geometry_work)
+                if len(triangles) != len(points) - 2 \
+                        or sum(len(tri) for tri in triangles) != tri_vertices:
+                    raise _UnsupportedImageGeometry('incomplete triangulation')
+                old = state['clip']
+                subjects = old.parts if isinstance(old, _GeomRegion) else (old,)
+                for subject in subjects:
+                    for triangle in triangles:
+                        result = self._intersect_geometry_reserved(subject, triangle)
+                        if result:
+                            held.append(result)
+            except _GeomBudgetExceeded:
+                raise
+            except _UnsupportedImageGeometry:
+                state['unknown'] = True
+                return
+            new_clip = _GeomRegion(held, owned=True) if held else []
+            old = state.get('clip')
+            if isinstance(old, (_GeomPolygon, _GeomRegion)):
+                self._release_polygon(old)
+            state['clip'] = new_clip
+            held = []  # the published region now owns the reservations
+        finally:
+            self._release_vertices(tri_vertices)
+            for result in held:
+                self._release_vertices(len(result))
+
+    def _apply_clip(self, state, subpaths, has_curve, even_odd):
+        if state['unknown'] or not state['clip']:
+            return
+        if has_curve or len(subpaths) != 1:
+            state['unknown'] = True
+            return
+        try:
+            clip_poly = _geom_as_convex_clip(subpaths[0])
+        except _UnsupportedImageGeometry:
+            self._apply_nonconvex_clip(state, subpaths[0])
+            return
+        if not clip_poly:
+            self._replace_state_clip(state, [])
+            return
+        if isinstance(state['clip'], _GeomRegion):
+            region = self._clip_region_with_convex(state['clip'], clip_poly)
+            old = state['clip']
+            self._release_polygon(old)
+            state['clip'] = region if region is not None else []
+            return
+        clipped = self._intersect_geometry(state['clip'], clip_poly)
+        if len(clipped) > _MAX_GEOM_CLIP_VERTICES:
+            # Intersecting convex polygons can add edges.  Do not let saved
+            # q states accumulate unbounded clip polygons; this scope becomes
+            # unknown (raw for its draws), while an enclosing Q may restore a
+            # known outer scope.
+            self._replace_state_clip(state, [])
+            state['unknown'] = True
+            return
+        try:
+            self._replace_state_clip(state, clipped)
+        except _UnsupportedImageGeometry:
+            state['unknown'] = True
+            raise
+
+    def _record_image(self, state, xref):
+        self._draw_records_seen += 1
+        if len(self.draws) >= _MAX_GEOM_DRAW_RECORDS:
+            raise _UnsupportedImageGeometry('draw record budget')
+        quad = [_geom_apply(state['ctm'], x, y) for x, y in
+                ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))]
+        raw_box = _geom_bbox(quad)
+        if state['unknown']:
+            effective = 'fallback'
+        elif not state['clip']:
+            effective = None
+        elif isinstance(state['clip'], _GeomRegion):
+            effective = None
+            for part in state['clip'].parts:
+                visible = self._intersect_geometry_reserved(part, quad)
+                try:
+                    if visible:
+                        xs = [point[0] for point in visible]
+                        ys = [point[1] for point in visible]
+                        box = (min(xs), min(ys), max(xs), max(ys))
+                        if effective is None:
+                            effective = box
+                        else:
+                            effective = (min(effective[0], box[0]),
+                                         min(effective[1], box[1]),
+                                         max(effective[2], box[2]),
+                                         max(effective[3], box[3]))
+                finally:
+                    if visible:
+                        self._release_vertices(len(visible))
+        else:
+            visible = self._intersect_geometry(quad, state['clip'])
+            effective = _geom_bbox(visible)
+        self.draws.append({'xref': xref, 'raw_bbox': raw_box,
+                           'effective_bbox': effective})
+
+    def _run_form(self, state_data, owner, depth, active_forms):
+        xref = state_data['xref']
+        if depth >= _MAX_FORM_DEPTH or xref in active_forms:
+            raise _UnsupportedImageGeometry('form recursion limit')
+        stream = self._stream(xref)
+        kind, value = self._get(xref, 'Matrix')
+        matrix = _IDENTITY_MATRIX if kind == 'null' else _geom_parse_matrix(value)
+        kind, value = self._get(xref, 'BBox')
+        if kind != 'array':
+            raise _UnsupportedImageGeometry('form has no BBox')
+        bbox = [float(v) for v in value.strip().strip('[]').replace(',', ' ').split()]
+        if len(bbox) != 4 or not all(math.isfinite(v) for v in bbox):
+            raise _UnsupportedImageGeometry('bad form BBox')
+        new_ctm = _geom_multiply(matrix, state_data['state']['ctm'])
+        clip = state_data['state']['clip']
+        unknown = state_data['state']['unknown']
+        owned_clip = None
+        try:
+            if not unknown and clip:
+                form_poly = self._rect_poly(new_ctm, *bbox)
+                try:
+                    form_clip = _geom_as_convex_clip(form_poly)
+                except _UnsupportedImageGeometry:
+                    unknown = True
+                else:
+                    if isinstance(clip, _GeomRegion):
+                        owned_clip = self._clip_region_with_convex(clip, form_clip)
+                        clip = []
+                    else:
+                        clipped = self._intersect_geometry(clip, form_clip)
+                        if len(clipped) > _MAX_GEOM_CLIP_VERTICES:
+                            unknown = True
+                            clip = []
+                        else:
+                            clip = clipped
+            res_kind, _ = self._get(xref, 'Resources')
+            child_owner = xref if res_kind != 'null' else owner
+            tokens = self._form_tokens(xref, stream)
+        except BaseException:
+            if owned_clip is not None:
+                self._release_polygon(owned_clip)
+            raise
+        self._run_stream(tokens, new_ctm, clip, unknown, child_owner,
+                         depth + 1, active_forms | {xref}, owned_clip=owned_clip)
+
+    def _run_stream(self, tokens, ctm, clip, unknown, owner, depth, active_forms,
+                    owned_clip=None):
+        stack = []
+        operands = []
+        subpaths = []
+        current = None
+        current_closed = False
+        path_vertices = 0
+        path_overflow = False
+        has_curve = False
+        pending_clip = None
+        path_charge = 0
+        # Every live frame and its unfinished path are released on normal
+        # return and on every exception.  A Form's saved q frames are local
+        # to this invocation; Q releases one frame immediately at the pop.
+        try:
+            if owned_clip is not None:
+                stack.append({'ctm': ctm, 'clip': owned_clip, 'unknown': unknown})
+                owned_clip = None
+            else:
+                stack.append(self._state(ctm, clip, unknown))
+            # `tokens` is either the page's one-shot charged generator or the
+            # cached Form list.  Fresh locals keep each call independent.
+            for kind, value in tokens:
+                self._tokens_seen += 1
+                if self._tokens_seen > _MAX_GEOM_TOKENS:
+                    raise _UnsupportedImageGeometry('token budget')
+                if kind != 'op':
+                    operands.append((kind, value))
+                    if len(operands) > _MAX_GEOM_OPERANDS:
+                        raise _UnsupportedImageGeometry('operand budget')
+                    continue
+                op = value
+                state = stack[-1]
+                if op == 'q':
+                    if len(stack) - 1 >= _MAX_GEOM_Q_DEPTH:
+                        raise _UnsupportedImageGeometry('graphics state nesting budget')
+                    stack.append(self._copy_state(state))
+                elif op == 'Q':
+                    if len(stack) <= 1:
+                        raise _UnsupportedImageGeometry('unbalanced Q')
+                    self._release_state(stack.pop())
+                elif op == 'cm':
+                    try:
+                        matrix = tuple(float(v[1]) for v in operands[-6:])
+                        if len(matrix) != 6 or any(k != 'num' for k, _ in operands[-6:]) \
+                                or not all(math.isfinite(v) for v in matrix):
+                            raise ValueError
+                    except (ValueError, TypeError):
+                        raise _UnsupportedImageGeometry('bad cm operands')
+                    state['ctm'] = _geom_multiply(matrix, state['ctm'])
+                elif op in ('W', 'W*'):
+                    pending_clip = (op == 'W*')
+                elif op in ('n', 'f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*'):
+                    if pending_clip is not None:
+                        if path_overflow:
+                            raise _UnsupportedImageGeometry('clip vertex budget')
+                        self._apply_clip(state, subpaths, has_curve, pending_clip)
+                    subpaths = []
+                    current = None
+                    current_closed = False
+                    path_vertices = 0
+                    path_overflow = False
+                    has_curve = False
+                    pending_clip = None
+                    if path_charge:
+                        self._release_vertices(path_charge)
+                        path_charge = 0
+                elif op == 're':
+                    try:
+                        x, y, w, h = [float(v[1]) for v in operands[-4:]]
+                        if any(k != 'num' for k, _ in operands[-4:]):
+                            raise ValueError
+                    except (ValueError, TypeError):
+                        raise _UnsupportedImageGeometry('bad re operands')
+                    pts = self._rect_poly(state['ctm'], x, y, x + w, y + h)
+                    if not path_overflow and path_vertices + 4 <= _MAX_GEOM_CLIP_VERTICES:
+                        self._reserve_active_vertices(4)
+                        path_charge += 4
+                        subpaths.append(pts)
+                    else:
+                        path_overflow = True
+                        subpaths = []
+                        if path_charge:
+                            self._release_vertices(path_charge)
+                            path_charge = 0
+                    path_vertices += 4
+                    current = pts[0]
+                    current_closed = True
+                elif op in ('m', 'l'):
+                    try:
+                        x, y = float(operands[-2][1]), float(operands[-1][1])
+                        if operands[-2][0] != 'num' or operands[-1][0] != 'num':
+                            raise ValueError
+                    except (ValueError, TypeError, IndexError):
+                        raise _UnsupportedImageGeometry('bad path operands')
+                    point = _geom_apply(state['ctm'], x, y)
+                    if op == 'l' and current is None:
+                        raise _UnsupportedImageGeometry('l without current point')
+                    if op == 'm':
+                        added = 1
+                    elif current_closed:
+                        added = 2
+                    else:
+                        added = 1
+                    if not path_overflow and path_vertices + added <= _MAX_GEOM_CLIP_VERTICES:
+                        self._reserve_active_vertices(added)
+                        path_charge += added
+                        if op == 'm':
+                            subpaths.append([point])
+                        elif current_closed:
+                            # A line after a closed subpath starts a new subpath at
+                            # the old start point (current after h/re); never splice.
+                            subpaths.append([current, point])
+                        else:
+                            subpaths[-1].append(point)
+                    else:
+                        path_overflow = True
+                        subpaths = []
+                        if path_charge:
+                            self._release_vertices(path_charge)
+                            path_charge = 0
+                    path_vertices += added
+                    current = point
+                    if op == 'm' or current_closed:
+                        current_closed = False
+                elif op in ('c', 'v', 'y'):
+                    has_curve = True
+                    need = {'c': 6, 'v': 4, 'y': 4}[op]
+                    try:
+                        vals = operands[-need:]
+                        if len(vals) != need or any(k != 'num' for k, _ in vals):
+                            raise ValueError
+                        point = _geom_apply(state['ctm'], float(vals[-2][1]), float(vals[-1][1]))
+                    except (ValueError, TypeError):
+                        raise _UnsupportedImageGeometry('bad curve operands')
+                    current = point
+                    current_closed = False
+                elif op == 'h':
+                    if not path_overflow and current is not None and subpaths and subpaths[-1]:
+                        if not current_closed:
+                            start = subpaths[-1][0]
+                            if len(subpaths[-1]) >= 2 and not _geom_same(subpaths[-1][-1], start):
+                                if path_vertices >= _MAX_GEOM_CLIP_VERTICES:
+                                    path_overflow = True
+                                    subpaths = []
+                                    if path_charge:
+                                        self._release_vertices(path_charge)
+                                        path_charge = 0
+                                else:
+                                    self._reserve_active_vertices(1)
+                                    subpaths[-1].append(start)
+                                    path_vertices += 1
+                                    path_charge += 1
+                            current = start
+                            current_closed = True
+                elif op == 'Do':
+                    if not operands or operands[-1][0] != 'name':
+                        raise _UnsupportedImageGeometry('bad Do operand')
+                    name = operands[-1][1]
+                    if owner is None:
+                        raise _UnsupportedImageGeometry('no resource owner')
+                    xref, subtype = self._lookup_xobject(owner, name)
+                    if subtype == 'Image':
+                        self._record_image(state, xref)
+                    elif subtype == 'Form':
+                        self._run_form({'xref': xref, 'state': state},
+                                       owner, depth, active_forms)
+                    else:
+                        raise _UnsupportedImageGeometry('unsupported XObject subtype')
+                elif op == 'BI':
+                    raise _UnsupportedImageGeometry('inline image')
+                operands = []
+        finally:
+            if owned_clip is not None:
+                self._release_polygon(owned_clip)
+            for frame in stack:
+                self._release_state(frame)
+            if path_charge:
+                self._release_vertices(path_charge)
+
+    def walk(self):
+        owner = self._resource_owner(self.page.xref)
+        try:
+            crop = self.page.cropbox
+            width, height = float(crop.width), float(crop.height)
+            if width <= 0 or height <= 0:
+                raise _UnsupportedImageGeometry('empty page box')
+            # get_image_info() uses unrotated coordinates relative to CropBox.
+            # page.cropbox is top-down in the PDF MediaBox frame, so its y0
+            # is measured from the MediaBox top: PDF crop top in user space
+            # is mediabox.y1 - cropbox.y0 (not cropbox.y1).
+            mediabox = self.page.mediabox
+            to_page = (1.0, 0.0, 0.0, -1.0, -float(crop.x0),
+                       float(mediabox.y1) - float(crop.y0))
+            page_clip = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)]
+            contents = bytes(self.page.read_contents() or b'')
+            if len(contents) > _MAX_GEOM_STREAM_BYTES:
+                raise _UnsupportedImageGeometry('page stream byte budget')
+            if len(contents) > _MAX_GEOM_TOTAL_BYTES:
+                raise _UnsupportedImageGeometry('total stream byte budget')
+            self._total_stream_bytes = len(contents)
+            self._lexical_scans += 1
+            tokens = _pdf_content_tokens(contents, self._charge_scan)
+            self._run_stream(tokens, to_page, page_clip, False, owner, 0, set())
+        except Exception as exc:
+            if isinstance(exc, _UnsupportedImageGeometry):
+                raise
+            raise _UnsupportedImageGeometry(str(exc))
+        return self.draws
+
+
+def _effective_image_boxes(page, raw_boxes):
+    """Visible boxes for width checks, one per raw image placement.
+
+    Returns boxes clipped to the page box and the active PDF clipping path.
+    ``None`` marks an image whose visible area is empty (fully clipped).
+    Alignment with MuPDF's image list is verified by count, xref and raw
+    placement box; any mismatch or unsupported stream falls back to the raw
+    boxes, so existing lint behaviour survives unusual PDFs.
+    """
+    if not raw_boxes:
+        return []
+    try:
+        infos = page.get_image_info(xrefs=True)
+        if len(infos) != len(raw_boxes):
+            return list(raw_boxes)
+        doc = getattr(page, 'parent', None)
+        if doc is None:
+            return list(raw_boxes)
+        draws = _ImageClipWalker(doc, page).walk()
+    except Exception:
+        return list(raw_boxes)
+    if len(draws) != len(infos):
+        return list(raw_boxes)
+    effective = []
+    for info, raw, draw in zip(infos, raw_boxes, draws):
+        info_xref = int(info.get('xref', 0) or 0)
+        if info_xref and info_xref != draw['xref']:
+            return list(raw_boxes)
+        check = draw['raw_bbox']
+        if check is not None:
+            mismatch = max(abs(check[i] - raw[i]) for i in range(4))
+            if mismatch > 0.5:
+                return list(raw_boxes)
+        eff = draw['effective_bbox']
+        effective.append(raw if eff == 'fallback' else eff)
+    return effective
 
 
 def _table_boxes(page) -> list[tuple]:
@@ -747,9 +2046,12 @@ def lint_pdf(pdf_path, geometry=None, min_fill: float = DEFAULT_MIN_FILL,
         No text **and** no image.  A full-page figure is therefore not blank
         (it has an image block); a page with only a stray paragraph mark is.
     ``image_over_width``
-        An image wider than the text block, measured against
-        ``content_width_mm`` from the DOCX section.  Needs the geometry; when the
-        document reports no page width the check is skipped and one
+        An image whose **visible** drawing is wider than the text block,
+        measured against ``content_width_mm`` from the DOCX section.  The
+        visible box is the image placement intersected with the active PDF
+        clipping path (and page box); un-clipped placement boxes still drive
+        ``image_count`` / ``blank``.  Needs the geometry; when the document
+        reports no page width the check is skipped and one
         ``content-width-unknown`` warning says so, rather than guessing.
     ``table_split``
         **Heuristic, and it can be wrong both ways.**  A table is reported as
@@ -856,6 +2158,11 @@ def lint_pdf(pdf_path, geometry=None, min_fill: float = DEFAULT_MIN_FILL,
             blocks = _body_blocks(page, header_band=header_band,
                                   body_top_pt=top_pt)
             images = _image_boxes(page)
+            # Width-only geometry must be read before _table_boxes(): MuPDF's
+            # table finder can change the page's reported CropBox as a side
+            # effect, which would misalign a later clip walk with raw boxes.
+            effective_images = (_effective_image_boxes(page, images)
+                                if content_width_pt is not None else None)
             ratio = _fill_ratio(blocks, height)
             ink = _ink_ratio(blocks, height)
             text = "".join(b["text"] for b in blocks)
@@ -921,7 +2228,10 @@ def lint_pdf(pdf_path, geometry=None, min_fill: float = DEFAULT_MIN_FILL,
                        % (number, text_bottom or 0.0, tail_gap, max_tail_gap))
 
             if content_width_pt is not None:
-                for index, box in enumerate(images):
+                # Raw boxes still drive image counting and blank-page semantics.
+                for index, box in enumerate(effective_images):
+                    if box is None:
+                        continue
                     width_pt = box[2] - box[0]
                     if width_pt > content_width_pt + WIDTH_TOLERANCE_PT:
                         width_mm = round(width_pt / PT_PER_MM, 2)

@@ -1100,6 +1100,8 @@ python scripts/docx_validate.py report.docx
 
 `docx_read --text`、`--blocks` 与 `--md` 会在普通读取中按原有次序保留原生 Office Math（OMML），覆盖正文段落、各级表格单元格、文本框、页眉与页脚。行内 `m:oMath` 用 `⟦…⟧` 定界，独立公式 `m:oMathPara` 用 `⟦⟦…⟧⟧` 定界；边界内转成确定、可读的线性记法，例如 `\frac{…}{…}`、`\sqrt{…}`、上下标与矩阵行。它是文本视图，不承诺无损往返或可直接编译的 LaTeX，也不编码分式横线样式、运算符上下限位置等排版选择。未识别的 OMML 继续遍历保留其中的文本。Markdown 表格沿用普通单元格转义：原始表格源码里的反斜杠写两遍、竖线加转义。
 
+公式与混合文本读取在常规输入下沿用原路径；程序化构造的极深嵌套公式、分支或文本框超过 Python 递归深度时，用显式工作栈完成同一套文本规则，不调高解释器递归限额，也不截断内容。它只改善文本读取，不解除 XML 解析器自身的深度限制；大结果仍需线性内存，极深输入也有先尝试普通路径再重算的成本。
+
 旧式 MathType / Equation Editor OLE 是二进制对象，不解读其中的数学内容。普通读取在每个公式类 `Equation.*`、`DSMT4*` 或 `MathType*` 对象的位置输出 `[legacy equation: MathType OLE]`，明确表示「此处有旧式公式，尚未解析」；需要公式内容时另行转换这些对象。其他嵌入对象不加此占位。不含公式的段落保持原有文本表示。
 
 `docx_read --revisions` 以批注故事里有实际 `w:comment` 元素为据，残留的空批注部件不再让 `comments` 或 `has_tracked_changes` 为真。
@@ -1139,9 +1141,11 @@ python scripts/docx_read.py in.docx --runs
 
 它会按段落打印 `mixed_format` 标志，以及每个 run 的 `text` / `vert_align` /
 `bold` / `italic` / `size_pt` / `font` / `is_field` / `is_drawing`，并带一个形如
-`table[0].r0.c0` 的 `path` 供你定位。`--runs` 的 run 清单、`text` 与 `mixed_format` 统一来自按 XML 顺序递归走出的可见 run：覆盖 `hyperlink`、`fldSimple`、`ins`、`moveTo`、`smartTag`、内联 `sdt` 等包装层；排除 `w:del`、`w:moveFrom` 整棵子树及域指令 `w:instrText`（复杂域的 begin/separate/end 控制 run 仍列出并标 `is_field`，结果 run 保留）。`text` 恒等于各可见 run 文本拼接；`--text`、`--blocks`、`--md` 不改，仍可能看不到非 hyperlink 包装层里的文字。`mixed_format: true` 的意思是「一段平字符串
+`table[0].r0.c0` 的 `path` 供你定位。`--runs` 的 run 清单、`text` 与 `mixed_format` 统一来自按 XML 顺序遍历的可见 run：覆盖 `hyperlink`、`fldSimple`、`ins`、`moveTo`、`smartTag`、内联 `sdt` 等包装层；排除 `w:del`、`w:moveFrom` 整棵子树及域指令 `w:instrText`（复杂域的 begin/separate/end 控制 run 仍列出并标 `is_field`，结果 run 保留）。`text` 恒等于各可见 run 文本拼接；`--text`、`--blocks`、`--md` 不改，仍可能看不到非 hyperlink 包装层里的文字。`mixed_format: true` 的意思是「一段平字符串
 表达不了这个格子」——要么明知后果地传 `--replace-cell`，要么用 `python-docx`
 深拷贝要保留的那个 run 再重写（姿势见 `references/editing-traps.md`）。
+
+表格按实际单元格逐格清点：横向或纵向合并共享的重复网格引用只计一次，嵌套表继续递归，普通表不漏格也不因重复引用而重复计数。清点不依赖临时对象的内存地址，也不受垃圾回收时机影响。
 
 凡这次没能保住的，都会在 stderr 打一行 `warning:`，同时进 JSON 的 `warnings`
 数组。**`exit 0` 不等于格子出来跟原来一样。**
@@ -1304,12 +1308,25 @@ body 段落与表格单元格不受影响：无框文档的块序列保持不变
 
 **有框**的文档里序号会平移，这没法避免：`textbox` 块插在宿主段落之后，于是插入点之后的每一条都往下挪——每个框既带来自己的段落记录，又带来一个 `textbox` 块。跨一次编辑缓存 index 之前要知道这件事——稳定的是块的 `type` / `text` / `style` 这几个键，不是它的位置。
 
-读输出时要知道两件事：
+读输出时要知道这些规则：
 
 - **一个框一条**。Word / WPS 把框写成 `mc:AlternateContent`，里面 `mc:Choice`
-  （DrawingML）与 `mc:Fallback`（VML）**各存一份同样的文本**。读者在有文本的
-  Choice 里取，Choice 没文本时才退到 Fallback —— 所以每个框只报一次，不会翻倍。
-  自己写遍历时必须合并这一对，否则每个计数都会静默翻倍。
+  （DrawingML）与 `mc:Fallback`（VML）**各存一份同样的文本**。读者按书写顺序取
+  第一条有可见内容的 Choice，都不可读时才取 Fallback；`w:del` / `w:moveFrom`
+  整支不算可见，原生 OMML 是内容信号；全空白时保守保留首条 Choice。因此普通
+  重复文本仍只报一次，隐藏的首分支也不会挡住可读的 Fallback。自己写遍历时必须
+  合并这一对，否则每个计数都会静默翻倍。这是确定性的文本读取规则，不协商
+  `Requires` 的全部特性，也不等同于完整 MCE 实现。
+- **正文与框的普通文本分支用同一规则**。含 `mc:AlternateContent` 的段落进入
+  混合文本读取，`--text` / `--blocks` / `--md`、文本框文本 API 与 `--runs`
+  对纯文本 Choice / Fallback 取同一支，不会漏掉整段中间内容。单个 `w:r`
+  内部嵌有分支时，也按同一混合规则重建该 run 的可见文本，让段落 API、
+  `--runs` 与 CLI 对账；读取不拆 run、不改写该 run 的 XML 或 `w:rPr`，格式保留。没有分支或数学的普通 run 沿用原文本口径。`--runs` 仍只清点 `w:r`；原生公式计入普通读法的线性文本，但不是 run。若 `w:r` 直接内嵌原生 Office Math（包括经包装元素嵌入），该 run 的清单文本与段落文本都按原顺序包含公式的线性文本，读取不拆 run、不改其保存的格式属性。只存在于段落层、没有承载 `w:r` 的 `m:oMath` 仍不计入 run 清单；旧式公式 OLE 的占位也只进普通段落文本，不进 run 文本。`--runs` 清点正文段落、表格单元格与文本框，页眉页脚可作文本读取，但不在其枚举范围。
+- **公式结构字段内的分支归位**。当整个结构槽由 `mc:AlternateContent` 占据时，
+  先按上面的可读性规则选一支，再放入原字段。分式的分子分母、n 元运算符的
+  上下限、定界符内容、矩阵与方程组的格或行、根式指数等不会把选中内容附在
+  父结构之后或重复渲染。此保证覆盖结构槽与正文内容，不解析公式属性元数据
+  （如 `*Pr`）内的分支，也不声称协商全部 `Requires` 或实现完整 MCE。
 - **`index` 是框的序号**，`--blocks` 与 `--runs` 用同一个号码指同一个框。
 
 分工：`docx_footer.py` 读页眉页脚里的框并量它的几何；`docx_read.py` 读正文里
@@ -1448,10 +1465,12 @@ python scripts/docx_preview.py FILE.docx --lint --text
 | `blank_pages` | `blank-page`（error） | 既无文字也无图片的页 |
 | `table_split` | `table-split`（warning） | 表格跨到了下一页。启发式、允许误报——读成「这页值得看一眼」 |
 | `orphan_last` | `orphan-last`（warning） | 该页正文末行只剩 1–2 个字符（`--max-orphan-chars`） |
-| `image_over_width` | `image-over-width`（error） | 图比版心宽（对照 `content_width_mm`） |
+| `image_over_width` | `image-over-width`（error） | 图在页面上的可见宽度超过版心（对照 `content_width_mm`）。判断按 PDF 绘制经变换与有效裁剪后的可见宽度，不用未扣裁剪的原始放置框。支持的裁剪包括凸区域，以及由单个全直线子路径围成的简单凹区域；曲线、孔洞、多子路径、自交填充、异常或解释器资源预算耗尽时保守沿用原始框 |
 | `issues` | `content-width-unknown`（warning） | 文档没报出节页宽，所以**图片宽度根本没比对**。这是**降级信号**，不是缺陷：此时 `image_over_width` 为空只说明「没量」，不说明「干净」 |
 | `issues` | `section-margins-differ`（warning） | 多个节的边距不一致，而几何只取第 1 节，所以后面几节的 `head_gap_mm` / `tail_gap_mm` 是拿错的正文区边界量出来的 |
 | `gap_pages`（需 `--gaps`） | `tail-gap`（warning） | `tail_gap_mm` 超过 `--max-tail-gap`（默认 `60`） |
+
+裁剪感知宽度只在解释器侧有限预算内运行：扫描工作、缓存的 Form 词法结果和图形状态嵌套都有上限，特别复杂或刻意构造的文件可能更早回退原始框，保留旧有误报。回退只影响图片宽度判断，图片计数、空白页和其它 lint 字段保持原口径。这些限制不涵盖 PDF 后端解析解压的开销，也不是整个进程的 CPU 或内存上界。
 
 **`exit 0` 不代表版面没问题。** lint 的结果是**输出**，不是失败：`main()` 打完报告就返回 `0`，与严重性无关。例如末行只剩一个字时，可能打出 `warning orphan-last page 1 ends with a lone '脚' on its last line`，退出码仍是 `0`。所以要去 grep 报告里的 `sparse_pages`、`blank_pages`、`issues`，**绝不能拿退出码当判据**。这与 `docx_validate` 那一侧是同一个坑的镜像：那边 `1` 才是答案。
 
