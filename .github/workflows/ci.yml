@@ -399,7 +399,26 @@ jobs:
           python - "$log" "$collect_log" <<'PY'
           import pathlib, re, sys
 
-          MIN_PASSED = 4511                        # monotone floor, measured on a clean clone
+          MIN_PASSED = 4683                        # monotone floor, measured on a clean clone
+                                                   # 2026-12-18 PR#21 real four-leg GitHub Actions run:
+                                                   # 50218112844 (pull_request, attempt 1), all success; head
+                                                   # 9628b2c721ddd6870f50affbcea9f377d0a129aa.
+                                                   # ubuntu-latest py3.10: 4683 passed, 1142 skipped;
+                                                   # 0 failed, 0 errors; accounted == collected == 5825.
+                                                   # ubuntu-latest py3.12: 4683 passed, 1142 skipped;
+                                                   # 0 failed, 0 errors; accounted == collected == 5825.
+                                                   # windows-latest py3.10: 4703 passed, 1126 skipped;
+                                                   # 0 failed, 0 errors; accounted == collected == 5829.
+                                                   # windows-latest py3.12: 4703 passed, 1126 skipped;
+                                                   # 0 failed, 0 errors; accounted == collected == 5829.
+                                                   # Floor = actual WEAKEST leg only (ubuntu): +172
+                                                   # passed = collected 5564 -> 5825 (+261) minus
+                                                   # extra skips 1053 -> 1142 (+89). Windows: 4531 ->
+                                                   # 4703 passed (+172), 5568 -> 5829 collected
+                                                   # (+261), 1037 -> 1126 skipped (+89). Only real
+                                                   # hosted-runner readings set the floor, never local
+                                                   # or simulated results.
+                                                   # Earlier gate history follows (preserved):
                                                    # 2026-12-17 PR#20 real four-leg GitHub Actions run:
                                                    # 49852649115, all success; head
                                                    # edc4d68e4cffc10441f002e1baf7ccf9a27fe8c2.
